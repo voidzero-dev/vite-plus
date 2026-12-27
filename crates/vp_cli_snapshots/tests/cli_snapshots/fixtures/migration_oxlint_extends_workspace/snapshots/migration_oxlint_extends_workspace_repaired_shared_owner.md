@@ -36,6 +36,7 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Dependencies installed in <duration>
 • 1 config update applied
 ! Warnings:
+  - Kept oxlint because `vp lint` does not read packages/a/.oxlintrc.json. Scripts that use it still run oxlint. Move the settings to the `lint` block of the Vite config in the same directory, then run `vp migrate` again.
   - Could not migrate packages/a/.oxlintrc.json: Error: ENOENT: no such file or directory, lstat '<workspace>/packages/a/missing.json'. The original config was preserved; use vp lint -c packages/a/.oxlintrc.json until it is migrated manually.
 ```
 
@@ -72,10 +73,12 @@ VITE+ - The Unified Toolchain for the Web
 ● Formatting code...
 ● Code formatted
 ◇ Updated . to Vite+ <version>
-• Node <version>  pnpm
+• Node <version>  pnpm <version>
 • Dependencies:
     vite   → <version>
+✓ Dependencies installed in <duration>
 • 1 config update applied
+• Package manager settings configured
 ```
 
 ## `vp lint --threads=1 index.js`

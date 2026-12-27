@@ -4268,6 +4268,12 @@ export interface BatchRewriteResult {
   warnings: Array<BatchRewriteError>;
 }
 
+/**
+ * Whether a bare `vp dev`, `vp build`, or `vp preview` can pick another package than the one in
+ * this directory, where Vite runs in place.
+ */
+export declare function canPickAnotherPackage(directory: string): boolean;
+
 /** Classify the declaration compiler used by a Vite or standalone tsdown config. */
 export declare function classifyNativePreviewPackConfig(
   source: string,
@@ -4488,6 +4494,17 @@ export declare function findRetainedVitestPackages(
   importRuleConfig: string,
 ): Array<RetainedImportPackage>;
 
+/**
+ * The `declare module 'vitest'` declarations that `rewriteImportsInDirectory` moves when it
+ * gets the same options, and the files that can use them. Empty without such a declaration.
+ */
+export declare function findVitestTypeFiles(
+  root: string,
+  preserveVitestInNuxtPackages: boolean,
+  importRuleConfig?: string | undefined | null,
+  projectDirs?: Array<string> | undefined | null,
+): Array<VitestTypeFile>;
+
 /** Read the same `VP_PACKAGE_MANAGER` override used by `vp install`. */
 export declare function getPackageManagerOverride(): PackageManagerOverride | null;
 
@@ -4561,7 +4578,7 @@ export interface JsCommandResolvedResult {
 }
 
 /** Whether a script has a command that `rewrite_prettier` leaves on Prettier. */
-export declare function keepsPrettier(script: string): boolean;
+export declare function keepsPrettier(script: string, appendsFiles: boolean): boolean;
 
 /**
  * List the simple commands in shell text at any depth, in source order, to find the
@@ -4766,12 +4783,13 @@ export interface RetainedOxcImports {
  * # Arguments
  *
  * * `scripts_json` - The scripts section as a JSON string
+ * * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
  *
  * # Returns
  *
  * * `updated` - The updated scripts JSON string, or `null` if no changes were made
  */
-export declare function rewriteEslint(scriptsJson: string): string | null;
+export declare function rewriteEslint(scriptsJson: string, appendsFiles: boolean): string | null;
 
 /**
  * Rewrite imports in all TypeScript/JavaScript files under a directory
@@ -4787,6 +4805,8 @@ export declare function rewriteEslint(scriptsJson: string): string | null;
  *   specifiers throughout packages that declare `@nuxt/test-utils`
  * * `project_dirs` - Directories of the packages that migration covers; all of
  *   them when omitted
+ * * `kept_vitest_declarations` - Files from `findVitestTypeFiles` whose
+ *   `declare module 'vitest'` stays
  *
  * # Returns
  *
@@ -4810,6 +4830,7 @@ export declare function rewriteImportsInDirectory(
   oxlintOwnerDirs?: Array<string> | undefined | null,
   importRuleConfig?: string | undefined | null,
   projectDirs?: Array<string> | undefined | null,
+  keptVitestDeclarations?: Array<string> | undefined | null,
 ): BatchRewriteResult;
 
 /**
@@ -4831,12 +4852,13 @@ export declare function rewriteNativePreviewPackConfigToTsc(
  * # Arguments
  *
  * * `scripts_json` - The scripts section as a JSON string
+ * * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
  *
  * # Returns
  *
  * * `updated` - The updated scripts JSON string, or `null` if no changes were made
  */
-export declare function rewritePrettier(scriptsJson: string): string | null;
+export declare function rewritePrettier(scriptsJson: string, appendsFiles: boolean): string | null;
 
 /**
  * Rewrite scripts json content using rules from rules_yaml
@@ -5042,6 +5064,16 @@ export declare function upsertJsonConfig(
 
 /** Render the Vite+ header using the Rust implementation. */
 export declare function vitePlusHeader(): string;
+
+export interface VitestTypeFile {
+  path: string;
+  /** The modules of its declarations that `rewriteImportsInDirectory` moves, such as `vitest`. */
+  declarations: Array<string>;
+  /** The `vitest*` and `vite-plus/test*` modules that it imports after the rewrite. */
+  imports: Array<string>;
+  /** It calls a function that test globals can supply, such as `expect`, and does not import it. */
+  mayUseGlobals: boolean;
+}
 
 /** Resolved on-disk category roots from [`vp_shared::EnvConfig`]. */
 export interface VpDirsJs {

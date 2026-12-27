@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
+import { braceExpand } from 'minimatch';
 import type { OxlintConfig } from 'oxlint';
 import { coerce, isLessThan, satisfies, tryParse } from 'verkit';
 
@@ -15,7 +16,7 @@ import {
 } from '../../utils/constants.ts';
 import { isJsonObject, parseJsonObject } from '../../utils/json-value.ts';
 import type { JsonObject, JsonValue } from '../../utils/json.ts';
-import { readJsonFile } from '../../utils/json.ts';
+import { isJsonFile, readJsonFile, readJsonValue } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
@@ -103,6 +104,22 @@ export interface RetainedImportDependencies {
   vitest: ReadonlySet<string>;
   /** Declared bundled dependencies and peers to keep in each package directory. */
   bundled: ReadonlyMap<string, ReadonlySet<string>>;
+  keptTools?: KeptOxcTools;
+}
+
+/**
+ * The configs that a run still moves to Vite configs. The first migration takes `all`. A later run
+ * retries the `pending` ones, and with `--full` it also takes those in the `root`.
+ */
+export type OxcMerges = 'all' | 'root' | 'pending' | 'none';
+
+/** The result of `findKeptOxcTools`. */
+export interface KeptOxcTools {
+  /** The tools (`oxlint`, `oxfmt`) that the commands in each project directory still need. */
+  byProject: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The tools for a command in any directory of the workspace. */
+  inDirectory: (dir: string) => ReadonlySet<string> | undefined;
+  warnings: ReadonlyArray<string>;
 }
 
 export const DISABLED_IMPORT_RULE_CONFIG = JSON.stringify({ enabled: false, overrides: [] });
@@ -611,6 +628,83 @@ export function readPackageJsonIfExists(packageJsonPath: string): DependencyBag 
   }
 }
 
+/** The commands in a scripts or lint-staged record. */
+export function recordCommands(record: JsonValue | undefined): Array<string> {
+  if (!isPlainRecord(record)) {
+    return [];
+  }
+  return Object.values(record)
+    .flatMap((value) => (Array.isArray(value) ? value : [value]))
+    .filter((command): command is string => typeof command === 'string');
+}
+
+export function lintStagedJsonFiles(dir: string): Array<string> {
+  return LINT_STAGED_JSON_CONFIG_FILES.flatMap((name) => {
+    const file = path.join(dir, name);
+    return fs.existsSync(file) && isJsonFile(file) ? [file] : [];
+  });
+}
+
+/** The scripts or the lint-staged rules of a package. */
+export interface CommandRecord {
+  file: string;
+  /** The field of package.json. A lint-staged config file has none. */
+  field?: 'scripts' | 'lint-staged';
+  record: JsonObject;
+}
+
+/** Read the scripts and lint-staged rules of the package in `dir`, also from JSON config files. */
+export function readCommandRecords(dir: string): Array<CommandRecord> {
+  const packageJsonPath = path.join(dir, 'package.json');
+  const pkg: JsonObject | undefined = readPackageJsonIfExists(packageJsonPath);
+  return [
+    ...(['scripts', 'lint-staged'] as const).map((field) => ({
+      file: packageJsonPath,
+      field,
+      record: pkg?.[field],
+    })),
+    ...lintStagedJsonFiles(dir).map((file) => ({ file, record: readJsonValue(file) })),
+  ].flatMap(({ record, ...source }) => (isPlainRecord(record) ? [{ ...source, record }] : []));
+}
+
+/** The name of a script or lint-staged rule in a message. */
+export const commandName = (
+  { file, field }: { file: string; field?: string },
+  key: string,
+  rootDir: string,
+): string => `${[displayRelative(file, rootDir), field].filter(Boolean).join(' ')} "${key}"`;
+
+const toBraces = (options: Array<string>) =>
+  options.length > 1 ? `{${options.join(',')}}` : options[0];
+
+/**
+ * The file types and names in a lint-staged pattern, such as `*.js` and `*.wxs` for
+ * `src/**\/*.{js,wxs}`. A pattern such as `*` has none.
+ */
+export function listFileTypes(pattern: string): Array<string> {
+  // `!dist/**` only leaves files out.
+  if (/^!(?!\()/.test(pattern)) {
+    return [];
+  }
+  let braces = pattern
+    .replaceAll(/\s/g, '')
+    .replaceAll(/\[(\w+)\]/g, (_, letters: string) => toBraces(letters.split('')));
+  // Replace the inner groups first, as in `@(js|ts?(x))`.
+  for (let previous = ''; previous !== braces;) {
+    previous = braces;
+    braces = braces.replaceAll(
+      /([?*@+]?)(?<!!)\(([^()]*)\)/g,
+      (_, quantifier: string, options: string) =>
+        toBraces([...(/[?*]/.test(quantifier) ? [''] : []), ...options.split('|')]),
+    );
+  }
+  const types = braceExpand(braces).map((file) =>
+    path.posix.basename(file).replace(/^.*[*?[\](){}!]/, '*'),
+  );
+  // `*.?([cm])[jt]s?(x)` also gives `*.mtsx`, which no tool supports.
+  return [...new Set(types)].filter((type) => !/^\*[^.]*$|\.[cm][jt]sx$/.test(type));
+}
+
 export function pinnedPackageManagerVersion(pkg: {
   packageManager?: string;
   devEngines?: { packageManager?: unknown };
@@ -768,12 +862,13 @@ export function rewriteScriptMap(
 export function rewritePackageScriptFields(
   pkg: { scripts?: Scripts; 'lint-staged'?: StagedCommands },
   rewrite: NativeScriptRewrite,
+  rewriteStaged = rewrite,
 ): boolean {
   const scripts = pkg.scripts && rewriteScriptMap(pkg.scripts, rewrite);
   if (scripts) {
     pkg.scripts = scripts;
   }
-  const staged = pkg['lint-staged'] && rewriteScriptMap(pkg['lint-staged'], rewrite);
+  const staged = pkg['lint-staged'] && rewriteScriptMap(pkg['lint-staged'], rewriteStaged);
   if (staged) {
     pkg['lint-staged'] = staged;
   }

@@ -87,7 +87,16 @@ import type {
   PreparedOxlintConfigs,
   RetainedImportDependencies,
 } from './shared.ts';
-import { PROVIDER_OVERRIDE_DROP_NAMES, pnpmMajor, updateInstalledPackageCounts } from './shared.ts';
+import {
+  PROVIDER_OVERRIDE_DROP_NAMES,
+  pnpmMajor,
+  updateInstalledPackageCounts,
+  warnMigration,
+} from './shared.ts';
+
+function warnKeptTools({ keptTools }: RetainedImportDependencies, report?: MigrationReport): void {
+  keptTools?.warnings.forEach((warning) => warnMigration(warning, report));
+}
 
 export function rewriteStandaloneProject(
   projectPath: string,
@@ -134,8 +143,9 @@ export function rewriteStandaloneProject(
     { rootDir: projectPath },
     importRuleConfig,
     report,
-    { keepsHooks: !!skipStagedMigration },
+    { keepsHooks: !!skipStagedMigration, merges: 'all' },
   );
+  warnKeptTools(retainedImportDependencies, report);
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
     sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
@@ -286,6 +296,8 @@ export function rewriteStandaloneProject(
       requiredVitestPeer,
       catalogAdditions,
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
+      projectPath,
+      keptTools: retainedImportDependencies.keptTools,
     });
 
     // ensure vite-plus is in devDependencies — but only when it isn't already a
@@ -361,6 +373,7 @@ export function rewriteStandaloneProject(
   rewriteReleaseAgeExclusions(projectPath, packageManager, {
     report,
     npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
+    pnpmVersion: workspaceInfo.downloadPackageManager.version,
   });
   keepVitePress1Vite(
     projectPath,
@@ -469,8 +482,9 @@ export function rewriteMonorepo(
     workspaceInfo,
     importRuleConfig,
     report,
-    { keepsHooks: !!skipStagedMigration },
+    { keepsHooks: !!skipStagedMigration, merges: 'all' },
   );
+  warnKeptTools(retainedImportDependencies, report);
   const workspaceUsesVitest = workspaceUsesVitestDirectly(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
@@ -513,6 +527,11 @@ export function rewriteMonorepo(
       yarnSupportsPreapprovedPackages(workspaceInfo.downloadPackageManager.version),
     );
   }
+  if (workspaceInfo.packageManager === PackageManager.pnpm) {
+    // The root scripts depend on the other packages. Without `packages`, a pnpm-workspace.yaml
+    // that gets the settings of package.json would hide the ones in `workspaces`.
+    ensurePnpmWorkspacePackages(workspaceInfo.rootDir, workspaceInfo.workspacePatterns);
+  }
   rewriteRootWorkspacePackageJson(
     workspaceInfo.rootDir,
     workspaceInfo.packageManager,
@@ -542,7 +561,6 @@ export function rewriteMonorepo(
       usesWebdriverio,
       workspaceInfo.downloadPackageManager.version,
     );
-    ensurePnpmWorkspacePackages(workspaceInfo.rootDir, workspaceInfo.workspacePatterns);
     if (usePnpmWorkspaceSettings && isForceOverrideMode()) {
       migratePnpmOverridesToWorkspaceYaml(workspaceInfo.rootDir, {
         [VITE_PLUS_NAME]: VITE_PLUS_VERSION,
@@ -562,6 +580,7 @@ export function rewriteMonorepo(
   rewriteReleaseAgeExclusions(workspaceInfo.rootDir, workspaceInfo.packageManager, {
     report,
     npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
+    pnpmVersion: workspaceInfo.downloadPackageManager.version,
   });
   keepVitePress1Vite(
     workspaceInfo.rootDir,
@@ -713,6 +732,9 @@ export function rewriteMonorepoProject(
     collectRetainedImportDependencies({ rootDir: projectPath }, undefined, report, {
       keepsHooks: !!skipStagedMigration,
     });
+  if (isSinglePackage) {
+    warnKeptTools(retainedImportDependencies, report);
+  }
   let extractedStagedConfig: Record<string, string | Array<string>> | null = null;
   editJsonFile<{
     devDependencies?: Record<string, string>;
@@ -749,6 +771,8 @@ export function rewriteMonorepoProject(
       requiredVitestPeer,
       catalogAdditions,
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
+      projectPath,
+      keptTools: retainedImportDependencies.keptTools,
       keepTsdown:
         projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext),
     });

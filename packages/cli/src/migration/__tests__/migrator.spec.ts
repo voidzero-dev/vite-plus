@@ -94,6 +94,7 @@ const {
   checkElectronViteVersion,
   hasExistingViteHooksPolicy,
   installGitHooks,
+  mergeStagedConfigToViteConfig,
   preflightGitHooksSetup,
   shouldSkipStagedMigrationForHooks,
   detectLegacyGitHooksMigrationCandidate,
@@ -982,6 +983,87 @@ describe('rewritePackageJson', () => {
   });
 });
 
+const workspaceRootScripts = {
+  dev: 'vite --port 3000',
+  build: 'tsc && vite build',
+  // An existing `vp` command stays.
+  ci: 'vp build && vite build',
+  ui: 'cd packages/ui && vite build',
+};
+
+const migratedWorkspaceRootScripts = (vp: string) => ({
+  dev: 'vp dev --port 3000',
+  build: `tsc && ${vp} build`,
+  ci: `vp build && ${vp} build`,
+  ui: 'cd packages/ui && vp build',
+});
+
+// In a workspace root, `vp build` without arguments can pick another package.
+describe('Vite scripts in a workspace root', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-workspace-root-scripts-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    { name: 'names a root whose plugin supplies the entry', vp: 'vp -C .' },
+    {
+      name: 'names the root if `defaultPackage` is another package',
+      vp: 'vp -C .',
+      hasDefaultPackage: true,
+    },
+    {
+      name: 'names the root if pnpm settings move out of package.json',
+      vp: 'vp -C .',
+      packageManager: PackageManager.pnpm,
+      settings: { pnpm: { overrides: { react: '19.0.0' } } },
+    },
+    { name: 'keeps the root implicit if it has an index.html', vp: 'vp', hasIndex: true },
+    { name: 'keeps the root implicit without other packages', vp: 'vp', members: [] },
+  ])('$name', ({ vp, hasDefaultPackage, hasIndex, members = ['ui'], ...options }) => {
+    const { packageManager = PackageManager.npm, settings } = options;
+    const scripts = workspaceRootScripts;
+    const root = { name: 'root', private: true, workspaces: ['packages/*'], scripts };
+    writePkgAt(tmpDir, { ...root, ...settings });
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      `import { sveltekit } from '@sveltejs/kit/vite';
+export default { ${hasDefaultPackage ? "defaultPackage: './packages/ui', " : ''}plugins: [sveltekit()] };
+`,
+    );
+    if (hasDefaultPackage || hasIndex) {
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), '');
+    }
+    for (const member of members) {
+      writePkgAt(path.join(tmpDir, 'packages', member), { name: member, scripts });
+    }
+    const workspace = {
+      ...makeWorkspaceInfo(tmpDir, packageManager),
+      isMonorepo: true,
+      workspacePatterns: ['packages/*'],
+      packages: members.map((member) => ({ name: member, path: `packages/${member}` })),
+    };
+    const readScripts = (directory: string) =>
+      readJson(path.join(tmpDir, directory, 'package.json')).scripts;
+
+    rewriteMonorepo(workspace, true, true);
+    expect(readScripts('.')).toEqual(migratedWorkspaceRootScripts(vp));
+    for (const member of members) {
+      expect(readScripts(`packages/${member}`)).toEqual(migratedWorkspaceRootScripts('vp'));
+    }
+
+    // The same in a project that already uses Vite+.
+    writePkgAt(tmpDir, root);
+    finalizeCoreMigrationForExistingVitePlus(workspace, true);
+    expect(readScripts('.')).toEqual(migratedWorkspaceRootScripts(vp));
+  });
+});
+
 describe('runtime tsdown scripts in a workspace', () => {
   let tmpDir: string;
 
@@ -1762,6 +1844,49 @@ describe('rewriteEslintPackageJson', () => {
         /^Kept devDependencies in .*plugin\/package\.json .*: eslint \(.*\), @types\/eslint \(.*\), @typescript-eslint\/rule-tester \(.*rule\.test\.ts\)\./,
       ),
     ]);
+  });
+
+  it.each([
+    { type: '*.json', result: 'covers it', kept: true },
+    { type: '*.yml', result: 'covers some of the files', kept: true },
+    { type: '*.css', result: 'does not cover it', kept: false },
+    { type: '*.md', result: 'cannot be loaded', kept: true },
+  ])('handles a rule for $type if the ESLint config $result', async ({ type, kept }) => {
+    const pattern = type.replace(/\w+$/, '{ts,$&}');
+    const pkg = {
+      scripts: { lint: 'eslint .' },
+      devDependencies: { eslint: '^9.0.0', 'eslint-plugin-jsonc': '^2.0.0' },
+      'lint-staged': { [pattern]: ['eslint --fix'], '*.vue': 'eslint --fix' },
+    };
+    const pkgPath = writePkg(pkg);
+    const configPath = path.join(tmpDir, 'eslint.config.js');
+    fs.writeFileSync(
+      configPath,
+      "export default [{ files: ['src/locales/*.yml'] }, { files: ['**/*.js'] }];\n",
+    );
+    installPackage('eslint');
+    writeWorkspaceFile(
+      'node_modules/eslint/bin/eslint.js',
+      "console.log({ 'file.json': '{}', 'file.md': process.exit }[process.argv[3]]?.(2));",
+    );
+    const report = createMigrationReport();
+
+    await migrateEslintToOxlint(tmpDir, false, undefined, undefined, { silent: true, report });
+
+    const converted = 'vp lint --no-error-on-unmatched-pattern --fix';
+    expect(readJson(pkgPath)).toEqual({
+      scripts: { lint: 'vp lint .' },
+      ...(kept && { devDependencies: pkg.devDependencies }),
+      'lint-staged': { [pattern]: [kept ? 'eslint --fix' : converted], '*.vue': converted },
+    });
+    expect(fs.existsSync(configPath)).toBe(kept);
+    expect(report.warnings).toEqual(
+      kept
+        ? [
+            `Kept eslint and its config for package.json lint-staged "${pattern}", because vp lint does not support ${type} files.`,
+          ]
+        : [],
+    );
   });
 
   it.each([
@@ -5936,6 +6061,20 @@ describe('ensureVitePlusBootstrap', () => {
       },
     },
     {
+      name: 'types in a script-only config',
+      writeReference: (projectPath: string) => {
+        const pkg = readJson(path.join(projectPath, 'package.json'));
+        writePkgAt(projectPath, {
+          ...pkg,
+          scripts: { typecheck: 'tsc -p tsconfig.unit.test.json' },
+        });
+        fs.writeFileSync(
+          path.join(projectPath, 'tsconfig.unit.test.json'),
+          JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } }),
+        );
+      },
+    },
+    {
       name: 'vitest/package.json',
       writeReference: (projectPath: string) =>
         fs.writeFileSync(
@@ -7409,7 +7548,7 @@ describe('ensureVitePlusBootstrap', () => {
     expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.yarn)).toBe(false);
   });
 
-  // Finding 2: rewritePnpmWorkspaceYaml adds the Vite+/vitest exemptions to
+  // Finding 2: the migration adds the Vite+/vitest exemptions to
   // minimumReleaseAgeExclude when minimumReleaseAge is configured, but the pnpm
   // workspace pending check never inspected minimumReleaseAgeExclude, so an
   // otherwise-current workspace skipped the fix and `pnpm install` could reject a
@@ -13077,6 +13216,151 @@ describe('Git hook setup policy', () => {
     expect(preflightGitHooksSetup(tmpDir)).toBeNull();
   });
 
+  const writeProject = (viteConfig: string) => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      `import { defineConfig } from 'vite-plus';\n${viteConfig}`,
+    );
+  };
+
+  describe('with a staged block in the Vite config', () => {
+    const RULES = "{ '*': 'vp check --fix' }";
+
+    it.each([
+      [
+        'condition',
+        `export default defineConfig({ staged: process.env.CI ? undefined : ${RULES} });`,
+      ],
+      ['variable', `const rules = ${RULES};\nexport default defineConfig({ staged: rules });`],
+      [
+        'shorthand property',
+        "import { staged } from './staged.ts';\nexport default defineConfig({ staged });",
+      ],
+      ['call', 'export default defineConfig({ staged: createRules() });'],
+      ['member of an object', 'export default defineConfig({ staged: shared.staged });'],
+      ['literal without rules', 'export default defineConfig({ staged: undefined });'],
+      ['empty object', 'export default defineConfig({ staged: {} });'],
+      [
+        'variable in one return',
+        `export default defineConfig(({ mode }) => {
+  if (mode === 'test') {
+    return { staged: rules };
+  }
+  return { staged: ${RULES} };
+});`,
+      ],
+      [
+        'variable in an exported function',
+        'export default function config() {\n  return { staged: rules };\n}',
+      ],
+      ['variable with CommonJS', 'module.exports = defineConfig({ staged: rules });'],
+    ])('installs no hook if the value is a %s', (_name, viteConfig) => {
+      writeProject(viteConfig);
+      const before = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
+      const report = createMigrationReport();
+
+      expect(preflightGitHooksSetup(tmpDir)).toContain('`staged` in vite.config.ts');
+      expect(installGitHooks(tmpDir, true, report)).toBe(false);
+      expect(report.warnings).toEqual([expect.stringContaining('`staged` in vite.config.ts')]);
+      expect(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8')).toBe('{}');
+      expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(before);
+      expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
+    });
+
+    it.each([
+      ['object', `export default defineConfig({ staged: ${RULES} });`],
+      [
+        'object with a type',
+        `export default defineConfig({ staged: ${RULES} satisfies StagedConfig });`,
+      ],
+      ['object with a spread', `export default defineConfig({ staged: { ...shared } });`],
+      [
+        'function',
+        "export default defineConfig({ staged: (files) => ['vp lint ' + files.join(' ')] });",
+      ],
+      [
+        'object in an async function',
+        `export default defineConfig(async () => ({ staged: ${RULES} }));`,
+      ],
+      [
+        'object in each return',
+        `export default defineConfig(({ mode }) => {
+  if (mode === 'test') {
+    return { staged: ${RULES} };
+  }
+  return { staged: ${RULES} };
+});`,
+      ],
+      [
+        'object next to a config without staged',
+        `const base = defineConfig({ plugins: [] });
+export default mergeConfig(base, defineConfig({ staged: ${RULES} }));`,
+      ],
+      [
+        'object in the config, and a variable in another object',
+        `const shared = { staged: rules };
+export default defineConfig({ plugins: [{ config: () => ({ staged: rules }) }], staged: ${RULES} });`,
+      ],
+      [
+        'object that a nested callback returns',
+        `export default defineConfig(() =>
+  import('./plugins.ts').then(({ plugins }) => {
+    return { staged: ${RULES}, plugins };
+  }),
+);`,
+      ],
+    ])('installs the hook if the value is an %s', (_name, viteConfig) => {
+      writeProject(viteConfig);
+
+      expect(preflightGitHooksSetup(tmpDir)).toBeNull();
+      expect(installGitHooks(tmpDir, true)).toBe(true);
+      expect(fs.readFileSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'), 'utf8')).toBe(
+        'vp staged\n',
+      );
+    });
+
+    it('completes the setup of existing Vite+ hooks with any value', () => {
+      writeProject('export default defineConfig({ staged: createRules() });');
+      fs.mkdirSync(path.join(tmpDir, '.vite-hooks'));
+      fs.writeFileSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'), 'npm test\n');
+
+      expect(preflightGitHooksSetup(tmpDir)).toBeNull();
+      expect(installGitHooks(tmpDir, true)).toBe(true);
+    });
+
+    it('installs the hook after a merge of lint-staged rules into a shared config', () => {
+      writeProject(
+        `const shared = defineConfig({ plugins: [] });
+export default defineConfig(() => ({ ...shared, build: {} }));`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'package.json'),
+        JSON.stringify({
+          devDependencies: { 'lint-staged': '^16.0.0' },
+          'lint-staged': { '*.js': 'vp lint' },
+        }),
+      );
+
+      expect(shouldSkipStagedMigrationForHooks(tmpDir, true)).toBe(false);
+      expect(mergeStagedConfigToViteConfig(tmpDir, { '*.js': 'vp lint' }, true)).toBe(true);
+      expect(preflightGitHooksSetup(tmpDir)).toBeNull();
+    });
+
+    it('keeps lint-staged if the value is a variable', () => {
+      writeProject(`const rules = ${RULES};\nexport default defineConfig({ staged: rules });`);
+      fs.writeFileSync(
+        path.join(tmpDir, 'package.json'),
+        JSON.stringify({
+          devDependencies: { 'lint-staged': '^16.0.0', oxlint: '^1.0.0' },
+          'lint-staged': { '*.js': 'oxlint' },
+        }),
+      );
+
+      expect(shouldSkipStagedMigrationForHooks(tmpDir, true)).toBe(true);
+    });
+  });
+
   it('does not mutate a detected Husky setup', () => {
     const packageJson = JSON.stringify({
       scripts: { prepare: 'husky' },
@@ -13643,6 +13927,7 @@ export default { define: { RULES: JSON.stringify(rules) } };
     ['a quoted command', false, { dev: 'concurrently "prettier@3 -w ." vite' }, '{}', true],
     ['neither', false, null, '{}', false],
     ['Oxfmt formats the project', true, { format: 'vp fmt src' }, '{}', false],
+    ['Oxfmt runs without Vite+', true, { format: 'pnpm exec oxfmt' }, '{}', false],
     ['fmt settings', true, {}, '{ fmt: { semi: false } }', false],
     ['check settings', true, {}, '{ "check": { lint: false } }', false],
     ['spread check settings', true, {}, '{ ...{ check: { lint: false } } }', false],
@@ -13651,6 +13936,31 @@ export default { define: { RULES: JSON.stringify(rules) } };
     ['a second check with Oxfmt', true, { lint: 'vp check --no-fmt && vp check' }, '{}', false],
     ['a quoted check', true, { lint: 'concurrently "vp check" "vp check --no-fmt"' }, '{}', false],
     ['a task with Oxfmt', true, {}, "{ run: { tasks: { format: { command: 'vp fmt' } } } }", false],
+    ['a comment about Oxfmt', true, {}, "{ /* TODO: migrate to oxfmt, run 'vp fmt' */ }", true],
+    ['Oxfmt for another directory', true, { docs: 'vp -C docs fmt' }, '{}', true],
+    [
+      'a script next to fmt settings',
+      true,
+      { fmt: 'prettier -w .' },
+      '{ fmt: { semi: true } }',
+      true,
+    ],
+    [
+      'a script next to imported settings',
+      false,
+      { fmt: 'prettier -w .' },
+      '{ fmt: shared }',
+      true,
+    ],
+    ['a script next to check settings', true, { fmt: 'prettier -w .' }, '{ check: {} }', false],
+    ['a task', false, {}, "{ run: { tasks: { fmt: { command: 'prettier -w .' } } } }", true],
+    [
+      'a script next to a task with Oxfmt',
+      true,
+      { docs: 'prettier -w docs' },
+      "{ run: { tasks: { fmt: { command: 'vp fmt' } } } }",
+      false,
+    ],
   ])('sets --no-fmt in the hook if Prettier stays: %s', (_, hasFile, scripts, config, noFmt) => {
     writePkgAt(tmpDir, { scripts, devDependencies: { prettier: '^3.0.0' } });
     const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
@@ -13668,11 +13978,71 @@ export default { define: { RULES: JSON.stringify(rules) } };
     );
   });
 
+  it.each([
+    ['sets --no-fmt', 'prettierConfigKept', {}, 'vp check --fix --no-fmt'],
+    ['keeps formatting', 'prettierConfigKept', { format: 'vp fmt' }, 'vp check --fix'],
+    ['keeps formatting', 'prettierConfigKept', { format: 'npx oxfmt' }, 'vp check --fix'],
+    [
+      'sets --no-fmt',
+      'prettierMigrated',
+      { format: 'prettier --write --check-ignore-pragma .' },
+      'vp check --fix --no-fmt',
+    ],
+    [
+      'keeps formatting',
+      'prettierMigrated',
+      { check: 'prettier --check --check-ignore-pragma .' },
+      'vp check --fix',
+    ],
+  ] as const)('%s in the hook after a migration with %s and %o', (_, outcome, scripts, command) => {
+    writePkgAt(tmpDir, { scripts, devDependencies: { prettier: '^3.0.0' } });
+    fs.writeFileSync(path.join(tmpDir, '.prettierrc.json'), '{ "semi": false }');
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, 'export default { fmt: { singleQuote: true } };\n');
+    const report = createMigrationReport();
+    report[outcome] = true;
+
+    expect(installGitHooks(tmpDir, true, report)).toBe(true);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain(`"*": "${command}"`);
+  });
+
+  it.each([
+    'vp fmt src',
+    'vp format src',
+    'vp -C . fmt src',
+    'vp -C . check',
+    'concurrently "oxfmt" "oxlint"',
+  ])('keeps formatting in the hook if a script runs `%s`', (format) => {
+    writePkgAt(tmpDir, {
+      scripts: { format, docs: 'prettier --write docs' },
+      devDependencies: { prettier: '^3.0.0' },
+    });
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, 'export default { fmt: { singleQuote: true } };\n');
+    const report = createMigrationReport();
+    report.prettierConfigKept = true;
+
+    expect(installGitHooks(tmpDir, true, report)).toBe(true);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain('"*": "vp check --fix"');
+  });
+
+  it('keeps formatting in the hook after `vp create` converted the Prettier config', () => {
+    writePkgAt(tmpDir, { scripts: { format: 'npx prettier --write .' } });
+
+    expect(installGitHooks(tmpDir, true, undefined, undefined, [], true)).toBe(true);
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
+      '"*": "vp check --fix"',
+    );
+  });
+
   it('keeps formatting in the hook for a Prettier config without the package', () => {
     writePkgAt(tmpDir, {});
     fs.writeFileSync(path.join(tmpDir, '.prettierrc.yaml'), 'semi: false\n');
+    // A workspace package can have it.
+    const report = createMigrationReport();
+    report.prettierConfigKept = true;
 
-    expect(installGitHooks(tmpDir, true)).toBe(true);
+    expect(installGitHooks(tmpDir, true, report)).toBe(true);
     expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
       '"*": "vp check --fix"',
     );
@@ -13816,7 +14186,7 @@ describe('source-tree scan read amplification (#2420)', () => {
   const PLAYWRIGHT_SETUP_SOURCE = [
     "import { playwright } from '@vitest/browser-playwright';",
     '',
-    "declare module 'vitest' {",
+    "declare module 'vitest/config' {",
     '  interface ProvidedContext {',
     '    port: number;',
     '  }',
@@ -13944,6 +14314,78 @@ describe('source-tree scan read amplification (#2420)', () => {
     const listings = vi.spyOn(fs, 'readdirSync');
     expect(sourceTreeReferencesRetainedVitestModule(tmpDir, sourceScans)).toBe(true);
     expect(listings).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no other use', false, {}, {}],
+    ['a dev dependency', false, { devDependencies: { vitest: '^4.0.0' } }, {}],
+    ['a dependency', true, { dependencies: { vitest: '^4.0.0' } }, {}],
+    ['a peer dependency', true, { peerDependencies: { vitest: '^4.0.0' } }, {}],
+    ['types from a config of the root', false, {}, { extends: '../../tsconfig.base.json' }],
+    ['types from a config that the root does not scan', true, {}, { extends: '../../unit.json' }],
+    ['types from a skipped directory', true, {}, { extends: '../../build/tsconfig.json' }],
+    ['types from a config of another package', true, {}, { extends: '../tsconfig/unit.json' }],
+    ['types from a referenced config', true, {}, { references: [{ path: './unit.json' }] }],
+    ['no import in the file', true, {}, {}, ''],
+    ['a dynamic import', true, {}, {}, "import('./b.js');\n"],
+    ['import.meta', true, {}, {}, 'import.meta.url;\n'],
+  ])('keeps Vitest for a declaration in a package with %s: %s', (...args) => {
+    const [, expected, pkg, tsconfig, imports = "import 'vitest';\n"] = args;
+    const dir = path.join(tmpDir, 'packages/a');
+    writePkgAt(dir, { name: 'a', ...pkg });
+    fs.writeFileSync(
+      path.join(dir, 'setup.ts'),
+      `${imports}declare module 'vitest' {\nexport interface A {}\n}\n`,
+    );
+    fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify(tsconfig));
+    writePkgAt(tmpDir, { name: 'root', workspaces: ['packages/*'] });
+    writePkgAt(path.join(tmpDir, 'packages/tsconfig'), { name: 'tsconfig' });
+    fs.mkdirSync(path.join(tmpDir, 'build'));
+    for (const file of [
+      'tsconfig.base.json',
+      'unit.json',
+      'build/tsconfig.json',
+      'packages/tsconfig/unit.json',
+      'packages/a/unit.json',
+    ]) {
+      fs.writeFileSync(
+        path.join(tmpDir, file),
+        JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } }),
+      );
+    }
+    expect(sourceTreeReferencesRetainedVitestModule(dir)).toBe(expected);
+    expect(sourceTreeReferencesRetainedVitestModule(dir, createPackageSourceScanCache())).toBe(
+      expected,
+    );
+  });
+
+  it('keeps Vitest for types from a config above a project that is not in the workspace', () => {
+    const dir = path.join(tmpDir, 'examples/a');
+    writePkgAt(tmpDir, { name: 'root', workspaces: ['packages/*'] });
+    writePkgAt(dir, { name: 'a' });
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.base.json'),
+      JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } }),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'tsconfig.json'),
+      JSON.stringify({ extends: '../../tsconfig.base.json' }),
+    );
+    expect(sourceTreeReferencesRetainedVitestModule(dir)).toBe(true);
+  });
+
+  it.each([
+    'tsconfig.unit.test.json',
+    'tsconfig-test.json',
+    'vitest.tsconfig.json',
+    'config/jsconfig.json',
+  ])('finds the Vitest types that %s lists', (name) => {
+    const config = path.join(tmpDir, name);
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.writeFileSync(config, JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } }));
+    const sourceScans = createPackageSourceScanCache();
+    expect(sourceTreeReferencesRetainedVitestModule(tmpDir)).toBe(true);
+    expect(sourceTreeReferencesRetainedVitestModule(tmpDir, sourceScans)).toBe(true);
   });
 
   it('checks tsconfigs before reading more sources when a scan stops early', () => {
@@ -17455,8 +17897,8 @@ export default defineConfig({ fmt: sharedFmt });
     expect(fs.readFileSync(tsdownConfigPath, 'utf8')).toContain("from 'vite-plus/pack'");
   });
 
-  it('rejects wiring pack when an aliased spread object mutates pack', () => {
-    const caseDir = path.join(tmpDir, 'aliased-spread-pack-mutation');
+  it('rejects wiring pack when an alias of the returned config mutates pack', () => {
+    const caseDir = path.join(tmpDir, 'aliased-config-pack-mutation');
     const viteConfigPath = path.join(caseDir, 'vite.config.ts');
     const tsdownConfigPath = path.join(caseDir, 'tsdown.config.ts');
     const viteConfig = `import { defineConfig } from 'vite-plus';
@@ -17464,7 +17906,9 @@ export default defineConfig({ fmt: sharedFmt });
 const base = {};
 const alias = base;
 alias.pack = undefined;
-export default defineConfig({ ...base });
+export default defineConfig(() => {
+  return base;
+});
 `;
     const tsdownConfig =
       "import { defineConfig } from 'tsdown';\nexport default defineConfig({ entry: ['src/cli.ts'], format: ['cjs'] });\n";
@@ -17474,7 +17918,7 @@ export default defineConfig({ ...base });
       path.join(caseDir, 'package.json'),
       JSON.stringify(
         {
-          name: 'aliased-spread-pack-mutation',
+          name: 'aliased-config-pack-mutation',
           scripts: { build: 'tsdown' },
           devDependencies: { 'vite-plus': 'latest', tsdown: '0.22.14' },
         },

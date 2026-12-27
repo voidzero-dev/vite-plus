@@ -1,0 +1,7 @@
+{
+  "name": "oxlint",
+  "version": "1.60.0",
+  "bin": {
+    "oxlint": "./bin.js"
+  }
+}

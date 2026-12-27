@@ -1,0 +1,13 @@
+{
+  "name": "migration-unmerged-tools-pnpm",
+  "private": true,
+  "scripts": {
+    "lint": "oxlint",
+    "lint:web": "cd packages/web && oxlint > report.txt"
+  },
+  "devDependencies": {
+    "oxlint": "file:./tools/oxlint",
+    "vite": "^8.0.0"
+  },
+  "packageManager": "pnpm@11.24.0"
+}

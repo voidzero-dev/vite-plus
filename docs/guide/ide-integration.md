@@ -56,7 +56,7 @@ To update older Vite+ settings, run `vp migrate --editor zed` and choose **Merge
 
 Merge respects a project-wide `"source.fixAll.oxc": false` in `code_actions_on_format` unless a language explicitly enables the action. When the action is disabled, Merge leaves the `formatter` array intact, so any Oxlint action there still runs in its original position.
 
-Merge preserves custom formatter sequences. If yours runs `source.fixAll.oxc` after Oxfmt, move it before Oxfmt so the formatter includes the fixes.
+Merge preserves custom formatter sequences and does not turn off Prettier for languages that have one. If yours runs `source.fixAll.oxc` after Oxfmt, move it before Oxfmt so the formatter includes the fixes.
 
 You can also manually set up the Zed config:
 

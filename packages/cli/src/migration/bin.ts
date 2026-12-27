@@ -96,6 +96,8 @@ import {
   injectLintTypeCheckDefaults,
   ignoreTanStackRouteTrees,
   installGitHooks,
+  keepsEslint,
+  keepsOxfmt,
   keepVitePress1Vite,
   migrateEsbuildMinifiers,
   migrateEslintToOxlint,
@@ -114,6 +116,7 @@ import {
   resolveBeforeEsbuildSwitch,
   rewriteMonorepo,
   rewriteOxcConfigArgs,
+  rewriteReleaseAgeExclusions,
   rewriteStandaloneProject,
   resolveImportRuleConfig,
   tryResolveImportRuleConfig,
@@ -1019,7 +1022,7 @@ async function executeMigrationPlan(
   await fixBaseUrlForWorkspace(workspaceInfo, plan.fixBaseUrl, updateMigrationProgress, report);
 
   // 6. ESLint → Oxlint migration (before main rewrite so .oxlintrc.json gets picked up)
-  if (plan.migrateEslint) {
+  if (plan.migrateEslint && !keepsEslint(workspaceInfo, report)) {
     updateMigrationProgress('Migrating ESLint');
     const eslintOk = await migrateEslintToOxlint(
       workspaceInfo.rootDir,
@@ -1049,6 +1052,8 @@ async function executeMigrationPlan(
       cancelAndExit('Prettier migration failed. Fix the issue and re-run `vp migrate`.', 1);
     }
   }
+  report.prettierConfigKept =
+    plan.hasPrettierDependency && !!plan.prettierConfigFile && !report.prettierMigrated;
 
   // 6b. tsup → tsdown migration (before main rewrite so tsdown.config.* gets picked up)
   if (plan.migrateTsup) {
@@ -1207,7 +1212,8 @@ async function executeMigrationPlan(
   );
   if (
     finalInstallSummary.status === 'installed' &&
-    canFormatWithOxfmt(plan.hasPrettierDependency, report.prettierMigrated)
+    canFormatWithOxfmt(plan.hasPrettierDependency, report.prettierMigrated) &&
+    !keepsOxfmt(workspaceInfo)
   ) {
     await formatMigratedProject(workspaceInfo.rootDir, interactive, report, {
       excludedPaths: preExistingChangedPaths,
@@ -1369,8 +1375,10 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       workspaceInfoOptional,
       importRuleConfig,
       report,
+      { merges: fullSetup ? 'root' : 'pending' },
     );
-    const pendingCoreMigration = detectPendingCoreMigration(workspaceInfoOptional);
+    const { keptTools } = retainedImportDependencies;
+    const pendingCoreMigration = detectPendingCoreMigration(workspaceInfoOptional, keptTools);
     // The system package manager can be older than the latest release, and then
     // need other settings.
     workspaceInfoOptional = await withSystemPackageManagerVersion(workspaceInfoOptional);
@@ -1477,6 +1485,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       report,
       pendingCoreMigration,
       importRuleConfig,
+      keptTools,
     );
     if (packageManagerVersion !== UNKNOWN_PACKAGE_MANAGER_VERSION) {
       keepVitePress1Vite(
@@ -1576,6 +1585,15 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     for (const warning of coreMigrationResult.manualWarnings) {
       addMigrationWarning(report, warning);
     }
+    if (alreadyUpToDate && packageManager === PackageManager.pnpm) {
+      const previous = report.warnings.length;
+      rewriteReleaseAgeExclusions(workspaceInfoOptional.rootDir, packageManager, {
+        dryRun: true,
+        report,
+        pnpmVersion: packageManagerVersion,
+      });
+      report.warnings.slice(previous).forEach((warning) => promptLog.warn(warning));
+    }
     if (alreadyUpToDate) {
       showMigrationWarnings(migrationWarnings);
       if (vitestV5Preflight) {
@@ -1639,7 +1657,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     clearMigrationProgress();
 
     let eslintMigrated = false;
-    if (plan.migrateEslint) {
+    if (plan.migrateEslint && !keepsEslint(workspaceInfoOptional, report, keptTools)) {
       await ensureExistingPackageManager();
       updateMigrationProgress('Migrating ESLint');
       const eslintOk = await migrateEslintToOxlint(
@@ -1689,6 +1707,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           }
           prettierMigrated = prettierResult === 'migrated';
         }
+        report.prettierConfigKept = !prettierMigrated;
       } else if (prettierProject.hasDependency) {
         warnPackageLevelPrettier(workspaceInfoOptional.rootDir, workspaceInfoOptional.packages);
       }
@@ -1730,6 +1749,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       plan.shouldSetupHooks,
       packageManager,
       workspaceInfoOptional.packages,
+      keptTools,
     );
     if (
       fullSetup &&
@@ -1860,6 +1880,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         report,
         importRuleConfig,
         oxlintOwnerDirs,
+        keptTools,
       });
       if (fullConfigResult.changed) {
         didMigrate = true;
@@ -2058,7 +2079,8 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       didMigrate &&
       finalInstallOk &&
       canFormatMigratedProject &&
-      canFormatWithOxfmt(prettierProject.hasDependency, prettierMigrated)
+      canFormatWithOxfmt(prettierProject.hasDependency, prettierMigrated) &&
+      !keepsOxfmt(workspaceInfoOptional)
     ) {
       clearMigrationProgress();
       await formatMigratedProject(workspaceInfoOptional.rootDir, options.interactive, report, {
@@ -2073,14 +2095,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     warnRemovedToolUses(initialDependencies, report);
     if (didMigrate || hasMigrationWarnings(report)) {
       clearMigrationProgress();
-      suggestCheckAfterVitePlusUpdate(workspaceInfoOptional, report, {
-        shellDir: invocationDir,
-        keptPrettier:
-          fullSetup &&
-          prettierProject.hasDependency &&
-          !!prettierProject.configFile &&
-          !prettierMigrated,
-      });
+      suggestCheckAfterVitePlusUpdate(workspaceInfoOptional, report, invocationDir);
       showMigrationSummary({
         projectRoot: workspaceInfoOptional.rootDir,
         packageManager: packageManager ?? resolvedPackageManager,

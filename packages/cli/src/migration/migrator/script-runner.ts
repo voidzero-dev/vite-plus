@@ -6,8 +6,8 @@ import { parse as parseJsonc } from 'jsonc-parser';
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import { parseLiteralCommands } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
-import type { JsonObject, JsonValue } from '../../utils/json.ts';
-import { editJsonFile, isJsonFile, readJsonValue, writeJsonFile } from '../../utils/json.ts';
+import type { JsonObject } from '../../utils/json.ts';
+import { editJsonFile, readJsonValue, writeJsonFile } from '../../utils/json.ts';
 import { readNearestPackageJson } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { NODE_OPTIONS_WITH_VALUE, SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
@@ -22,7 +22,10 @@ import {
   getCommandStartIndex,
   isPlainRecord,
   LINT_STAGED_JSON_CONFIG_FILES,
+  lintStagedJsonFiles,
+  readCommandRecords,
   readPackageJsonIfExists,
+  recordCommands,
   RETENTION_SCAN_SKIP_DIRS,
   SHELL_STATE_COMMANDS,
   warnMigration,
@@ -114,11 +117,11 @@ export interface ScriptRunnerMigration {
 }
 
 // How a command runs a program in another package: from another directory, or with a package
-// manager that selects a package or directory.
+// manager that selects a package or directory. `vp -C .` stays in the directory.
 const RUNS_ELSEWHERE = new RegExp(
   [
     /(?:^|[\s;&|("'`])(?:cd|chdir|pushd|lerna)\s/.source,
-    /(?:^|[\s;&|("'`/\\])(?:pnpm|npm|npx|yarn|bun|bunx|vp|env)(?:\.\w+)?\s(?:[^;&|]*\s)?(?:-[CFrw]\S*|--(?:chdir|cwd|dir|filter|filter-prod|prefix|recursive|workspaces?)(?=[\s=])|recursive\s|workspaces?\s)/
+    /(?:^|[\s;&|("'`/\\])(?:pnpm|npm|npx|yarn|bun|bunx|vp|env)(?:\.\w+)?\s(?:[^;&|]*\s)?(?:-(?:C(?!\s*\.\s)|[Frw])\S*|--(?:chdir|cwd|dir|filter|filter-prod|prefix|recursive|workspaces?)(?=[\s=])|recursive\s|workspaces?\s)/
       .source,
   ].join('|'),
 );
@@ -1041,25 +1044,9 @@ function rewriteQuotedCommand(
   return token.value.trim() !== '';
 }
 
-/** The commands in a scripts or lint-staged record. */
-function recordCommands(record: JsonValue | undefined): Array<string> {
-  if (!isPlainRecord(record)) {
-    return [];
-  }
-  return Object.values(record)
-    .flatMap((value) => (Array.isArray(value) ? value : [value]))
-    .filter((command): command is string => typeof command === 'string');
-}
-
 /** The commands a package.json runs: its scripts and lint-staged tasks. */
 function packageCommands(pkg: JsonObject): Array<string> {
   return [...recordCommands(pkg.scripts), ...recordCommands(pkg['lint-staged'])];
-}
-
-function lintStagedJsonFiles(dir: string): Array<string> {
-  return LINT_STAGED_JSON_CONFIG_FILES.map((name) => path.join(dir, name)).filter(
-    (file) => fs.existsSync(file) && isJsonFile(file),
-  );
 }
 
 // `vpx` comes from the vite-plus devDependency, so it cannot replace a runner the package needs at runtime.
@@ -1109,10 +1096,7 @@ export function detectScriptRunnerProject(
     if (!pkg || (!countAllUses && ownsRunnerAtRuntime(runner, pkg))) {
       return false;
     }
-    const commands = [
-      ...packageCommands(pkg),
-      ...lintStagedJsonFiles(dir).flatMap((file) => recordCommands(readJsonValue(file))),
-    ];
+    const commands = readCommandRecords(dir).flatMap(({ record }) => recordCommands(record));
     return (
       commands.some((command) => {
         if (countAllUses) {
@@ -1494,20 +1478,11 @@ function findCommandFromElsewhere(
 ): string | undefined {
   const pattern = new RegExp(runner.commandPattern, `${runner.commandPattern.flags}g`);
   for (const other of dirs) {
-    const packageJsonPath = path.join(other, 'package.json');
-    const pkg = other === dir ? undefined : readPackageJsonIfExists(packageJsonPath);
-    if (!pkg) {
+    if (other === dir) {
       continue;
     }
-    const sources: Array<[string, Array<string>]> = [
-      [packageJsonPath, packageCommands(pkg)],
-      ...lintStagedJsonFiles(other).map((file): [string, Array<string>] => [
-        file,
-        recordCommands(readJsonValue(file)),
-      ]),
-    ];
-    for (const [file, commands] of sources) {
-      const command = commands.find((text) => {
+    for (const { file, record } of readCommandRecords(other)) {
+      const command = recordCommands(record).find((text) => {
         const last = [...text.matchAll(pattern)].at(-1);
         // The arguments after the runner do not select a package.
         return last !== undefined && RUNS_ELSEWHERE.test(text.slice(0, last.index + 1));

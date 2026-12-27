@@ -1,0 +1,14 @@
+[[case]]
+name = "migration_vitest_declarations"
+vp = "global"
+comment = "A `declare module 'vitest'` stays in the packages whose tests use the globals of a referenced TypeScript config. It moves in a sibling package whose tests import the API."
+steps = [
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "print-file", "packages/globals/src/vitest.d.ts"],
+  ["vpt", "print-file", "packages/globals/package.json"],
+  ["vpt", "print-file", "packages/imports/src/vitest.d.ts"],
+  ["vpt", "print-file", "packages/imports/src/b.js"],
+  ["vpt", "print-file", "packages/imports/package.json"],
+  ["vpt", "print-file", "packages/mixed/src/vitest.d.ts"],
+  ["vpt", "print-file", "packages/mixed/package.json"],
+]
