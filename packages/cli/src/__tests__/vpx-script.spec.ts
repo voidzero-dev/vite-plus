@@ -9,24 +9,26 @@ import { satisfies } from 'verkit';
 import { afterEach, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ResolveFilename } from '../../../../oxc-node/packages/core/cjs-resolve.mjs';
+import type { CommonJsHandlers } from '../../../../oxc-node/packages/core/loader.mjs';
+import {
+  hideCjsHandler,
+  isCompiledToCommonJs,
+  runsCommonJsSource,
+  runWithCommonJsLoader,
+  withRequireAsyncModuleCode,
+} from '../../../../oxc-node/packages/core/loader.mjs';
 import { oxcNode } from '../../binding/index.js';
-import type { CommonJsLookup } from '../script-hooks.ts';
 import {
   canRegisterSyncHooks,
   createGlobMatcher,
   createHelperResolver,
   HELPER_MODULE_NAME,
-  hideCjsHandler,
   hooksThreadLoadsSync,
-  isCompiledToCommonJs,
   isSupportedNodeVersion,
   loadOxcNode,
   rejectLostFieldName,
-  resolveWithOxcNode,
-  withRequireAsyncModuleCode,
-  runsCommonJsSource,
+  resolveHelperImport,
   runtimeHelperSpecifier,
-  runWithCommonJsLoader,
   SUPPORTED_NODE_RANGE,
   unsupportedNodeHint,
 } from '../script-hooks.ts';
@@ -434,7 +436,6 @@ describe('script hooks', () => {
     ['in-thread', (result) => result()],
     ['off-thread', async (result) => result()],
   ])('looks up an imported helper once with %s hooks', async (mode, settle) => {
-    const binding = loadOxcNode();
     let error: Error | undefined = new Error('not found');
     const nextResolve = vi.fn<(specifier: string, context?: unknown) => Resolved>((specifier) =>
       settle(() => {
@@ -446,13 +447,15 @@ describe('script hooks', () => {
     );
     // The loader keeps the results for the whole thread, so each case has its own helper.
     const helper = `helpers/${mode}`;
-    const resolve = async (parentURL: string) =>
-      resolveWithOxcNode(
-        binding,
+    const resolve = async (parentURL: string) => {
+      const result = await resolveHelperImport(
         `${HELPER_MODULE_NAME}/${helper}`,
         { conditions: [], importAttributes: {}, parentURL },
         nextResolve,
       );
+      assert(result);
+      return result;
+    };
 
     // A failed lookup is not kept.
     await expect(resolve('file:///project/a.ts')).rejects.toThrow('not found');
@@ -516,7 +519,7 @@ describe('script hooks', () => {
 
   it('hides the `.cjs` handler of the loader from Node.js only', () => {
     // @ts-expect-error Node.js has these internals at runtime, but its declarations omit them.
-    const CommonJsModule: CommonJsLookup = Module;
+    const CommonJsModule: CommonJsHandlers = Module;
     const { _extensions: extensions } = CommonJsModule;
     const dir = project({
       'a.cjs': "module.exports = 'a';\n",
@@ -550,7 +553,7 @@ describe('script hooks', () => {
   });
 
   it('hides the `.cjs` handler of a second copy of the loader, but not one of another tool', () => {
-    const extensions: CommonJsLookup['_extensions'] = { '.cjs': vi.fn<() => void>() };
+    const extensions: CommonJsHandlers['_extensions'] = { '.cjs': vi.fn<() => void>() };
     hideCjsHandler({ _extensions: extensions }, undefined);
     // The second copy wraps the handler of the first one.
     const earlier = extensions['.cjs'];
@@ -563,7 +566,7 @@ describe('script hooks', () => {
     expect(Object.getOwnPropertySymbols(second)).toContain(mark);
 
     const wrapped = vi.fn<() => void>();
-    const others: CommonJsLookup['_extensions'] = { '.cjs': wrapped };
+    const others: CommonJsHandlers['_extensions'] = { '.cjs': wrapped };
     hideCjsHandler({ _extensions: others }, vi.fn<() => void>());
     expect(Object.getOwnPropertyDescriptor(others, '.cjs')).toHaveProperty('value', wrapped);
   });

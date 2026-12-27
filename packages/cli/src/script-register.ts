@@ -8,18 +8,9 @@
  * loader, where the hooks decide each file's module format.
  */
 
-import NodeModule, { syncBuiltinESMExports } from 'node:module';
-
-import { canRegisterSyncHooks, registerOffThreadHooks } from './script-hooks.ts';
-
-// Look `register` up on the namespace: a named import would fail to link on every
-// version once Node.js removes the deprecated API (DEP0205), even where it is unused.
-const { register } = NodeModule as Partial<typeof NodeModule>;
+import { registerOffThread } from '../../../oxc-node/packages/core/loader.mjs';
+import { canRegisterSyncHooks, loaderOptions } from './script-hooks.ts';
 
 if (!canRegisterSyncHooks(process.versions.node)) {
-  if (!register) {
-    throw new Error('This Node.js version does not support module.register().');
-  }
-  NodeModule.register = registerOffThreadHooks(register);
-  syncBuiltinESMExports();
+  registerOffThread(loaderOptions());
 }
