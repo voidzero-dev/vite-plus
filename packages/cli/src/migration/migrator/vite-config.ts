@@ -65,7 +65,6 @@ import {
   parseSource,
   propertyName,
   sameStaticValue,
-  unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
 import {
@@ -6959,42 +6958,6 @@ interface SharedConfig {
   name: string;
   /** Reads `ignorePatterns`, which the type of an imported config can lack. */
   ignorePatterns: string;
-}
-
-/** The texts in the `ignorePatterns` of a config module, without those that it imports. */
-export function readIgnorePatterns(file: string): Array<string> {
-  const patterns: Array<string> = [];
-  try {
-    const editor = new SourceEditor(file, fs.readFileSync(file, 'utf8'));
-    editor.visit({
-      // The config can be the argument of a call, or a constant.
-      Property(node) {
-        if (propertyName(node.key) === 'ignorePatterns') {
-          patterns.push(...readTexts(editor, node.value));
-        }
-      },
-    });
-  } catch {
-    // The config may use syntax the static parser does not support.
-  }
-  return patterns;
-}
-
-function readTexts(editor: SourceEditor, node: Node): Array<string> {
-  const binding = editor.binding(node);
-  const value =
-    binding?.constant && binding.declaration.type === 'VariableDeclarator'
-      ? binding.declaration.init
-      : node;
-  const list = value && unwrapTypeExpression(value);
-  return list?.type === 'ArrayExpression'
-    ? list.elements.flatMap((entry) => {
-        if (entry?.type === 'SpreadElement') {
-          return readTexts(editor, entry.argument);
-        }
-        return isString(entry) ? [entry.value] : [];
-      })
-    : [];
 }
 
 /** The names that hold `oxlint.config.ts` or `oxfmt.config.ts` in a Vite config. */

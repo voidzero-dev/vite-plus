@@ -12,6 +12,7 @@ import {
   includeCovers,
   includeInTsconfig,
   isUserFile,
+  missingOxfmtIgnore,
   sourceOfTypesFile,
   typesFileState,
   needsVitePlusTypes,
@@ -758,6 +759,65 @@ describe('ignoreInFormatter', () => {
     expect(read('vite.config.ts')).toContain("fmt: { ignorePatterns: ['env/env.d.ts'] }");
   });
 
+  it.each([
+    ['the module', "import oxfmtConfig from './oxfmt.config.js';\n", 'oxfmtConfig'],
+    ['the module without an extension', "import fmt from './oxfmt.config';\n", 'fmt'],
+    [
+      'a typed constant',
+      "import oxfmtConfig from './oxfmt.config.ts';\nconst fmtConfig: OxfmtConfig = oxfmtConfig;\n",
+      'fmtConfig',
+    ],
+    [
+      'a spread',
+      "import oxfmtConfig from './oxfmt.config.js';\n",
+      '{ ...oxfmtConfig, semi: true }',
+    ],
+  ])('names the Oxfmt config that the Vite config imports through %s', (_, header, fmt) => {
+    const viteConfig = `${header}export default { fmt: ${fmt} };\n`;
+    write('vite.config.ts', viteConfig);
+    write('oxfmt.config.ts', 'export default { semi: false };\n');
+    expect(ignoreInFormatter(dir, 'env.d.ts')).toEqual({
+      status: 'imported',
+      configFile: 'oxfmt.config.ts',
+      pattern: 'env.d.ts',
+    });
+    write('oxfmt.config.ts', "export default { ignorePatterns: ['env.d.ts'] };\n");
+    expect(ignoreInFormatter(dir, 'env.d.ts')).toEqual({
+      status: 'present',
+      configFile: 'vite.config.ts',
+    });
+    expect(read('vite.config.ts')).toBe(viteConfig);
+  });
+
+  it('names the Oxfmt config that each return of the Vite config uses', () => {
+    write(
+      'vite.config.ts',
+      "import { defineConfig } from 'vite-plus';\nimport fmt from './oxfmt.config.js';\nexport default defineConfig(({ command }) => {\n  if (command === 'serve') {\n    return { fmt, server: {} };\n  }\n  return { fmt, build: {} };\n});\n",
+    );
+    write('oxfmt.config.ts', 'export default { semi: false };\n');
+    expect(ignoreInFormatter(dir, 'env.d.ts')).toMatchObject({
+      status: 'imported',
+      configFile: 'oxfmt.config.ts',
+    });
+  });
+
+  it('asks the user about a config that does not import the Oxfmt config for fmt', () => {
+    const manual = { status: 'manual', configFile: 'vite.config.ts', pattern: 'env.d.ts' };
+    write('oxfmt.config.ts', "export default { ignorePatterns: ['env.d.ts'] };\n");
+    write(
+      'vite.config.ts',
+      "import fmt from './config/oxfmt.config.js';\nexport default { fmt };\n",
+    );
+    expect(ignoreInFormatter(dir, 'env.d.ts')).toEqual(manual);
+    write('vite.config.ts', "import { fmt } from './oxfmt.config.js';\nexport default { fmt };\n");
+    expect(ignoreInFormatter(dir, 'env.d.ts')).toEqual(manual);
+    write(
+      'vite.config.ts',
+      "import fmt from './oxfmt.config.js';\nexport default { fmt: { ...fmt, ignorePatterns: list } };\n",
+    );
+    expect(ignoreInFormatter(dir, 'env.d.ts')).toEqual(manual);
+  });
+
   it('asks the user when the workspace root is unknown', () => {
     write('vite.config.ts', 'export default {};\n');
     expect(ignoreInFormatter(dir, 'env.d.ts', dir, null)).toEqual({ status: 'unknown-root' });
@@ -772,5 +832,48 @@ describe('ignoreInFormatter', () => {
       status: 'outside-root',
     });
     expect(read('vite.config.ts')).toBe('export default {};\n');
+  });
+});
+
+describe('missingOxfmtIgnore', () => {
+  it.each([
+    ['.oxfmtrc.json', (patterns: string) => `{ "semi": false${patterns && `, ${patterns}`} }`],
+    [
+      '.oxfmtrc.jsonc',
+      (patterns: string) => `{\n  // The style\n  "semi": false,\n  ${patterns}\n}`,
+    ],
+    ['oxfmt.config.ts', (patterns: string) => `export default { semi: false, ${patterns} };\n`],
+    ['oxfmt.config.mts', (patterns: string) => `export default { semi: false, ${patterns} };\n`],
+  ])('finds the entry that %s needs', (configFile, print) => {
+    write(configFile, print(''));
+    expect(missingOxfmtIgnore(dir, 'env.d.ts')).toEqual({ configFile, pattern: 'env.d.ts' });
+    write(configFile, print('"ignorePatterns": ["dist/**"]'));
+    expect(missingOxfmtIgnore(dir, 'env.d.ts')).toEqual({ configFile, pattern: 'env.d.ts' });
+    write(configFile, print('"ignorePatterns": ["dist/**", "*.d.ts"]'));
+    expect(missingOxfmtIgnore(dir, 'env.d.ts')).toBeUndefined();
+  });
+
+  it('has nothing to say about a project without such a config', () => {
+    write('vite.config.ts', 'export default {};\n');
+    expect(missingOxfmtIgnore(dir, 'env.d.ts')).toBeUndefined();
+  });
+
+  it('uses the nearest config, as oxfmt does', () => {
+    const app = path.join(dir, 'apps/web');
+    fs.mkdirSync(app, { recursive: true });
+    write('.oxfmtrc.json', '{}');
+    expect(missingOxfmtIgnore(app, 'types/env.d.ts')).toEqual({
+      configFile: '../../.oxfmtrc.json',
+      pattern: 'apps/web/types/env.d.ts',
+    });
+    write('apps/web/.oxfmtrc.json', '{}');
+    expect(missingOxfmtIgnore(app, 'types/env.d.ts')).toEqual({
+      configFile: '.oxfmtrc.json',
+      pattern: 'types/env.d.ts',
+    });
+    expect(missingOxfmtIgnore(app, '../../shared/env.d.ts')).toEqual({
+      configFile: '../../.oxfmtrc.json',
+      pattern: 'shared/env.d.ts',
+    });
   });
 });

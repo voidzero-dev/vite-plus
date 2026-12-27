@@ -43,6 +43,7 @@ import {
   ignoreInFormatter,
   includeInTsconfig,
   isUserFile,
+  missingOxfmtIgnore,
   sourceOfTypesFile,
   typesFileState,
 } from './project-setup.ts';
@@ -225,6 +226,18 @@ function setUpFormatter(
 ): void {
   const root = workspaceRoot(project.directory);
   const result = ignoreInFormatter(cwd, typesFile, project.directory, root);
+  const oxfmt = missingOxfmtIgnore(cwd, typesFile);
+  // The warning below already names this entry when the Vite config imports the config of `oxfmt`.
+  const isNamed =
+    result.status === 'imported' &&
+    result.configFile === oxfmt?.configFile &&
+    result.pattern === oxfmt.pattern;
+  // `oxfmt` also skips the files in `.gitignore`.
+  if (oxfmt && !isNamed && ignoredFiles(cwd, [typesFile])?.has(typesFile) !== true) {
+    report.notes.push(
+      `\`oxfmt\` reads ${oxfmt.configFile} in place of the Vite config. Make sure that \`ignorePatterns\` there also covers '${oxfmt.pattern}', because varlock writes that file in its own format.`,
+    );
+  }
   if (result.status === 'added') {
     report.changed.push(result.configFile);
     return;
@@ -243,6 +256,10 @@ function setUpFormatter(
       result.reason === 'other-config-types'
         ? `Import \`defineConfig\` or the config type in ${configFile} from \`vite-plus\`: the types of \`vite\` have no \`fmt\`. Then add '${pattern}' to \`fmt.ignorePatterns\`, because varlock writes that file in its own format.`
         : `Add '${pattern}' to \`fmt.ignorePatterns\` in ${configFile}, because varlock writes that file in its own format.`,
+    );
+  } else if (result.status === 'imported') {
+    report.warnings.push(
+      `Make sure that \`ignorePatterns\` in ${result.configFile} covers '${result.pattern}', because varlock writes that file in its own format.`,
     );
   } else if (result.status === 'unknown-root') {
     report.warnings.push(

@@ -10,12 +10,15 @@ import type { Node, ObjectProperty } from '@oxc-project/types';
 import { findNodeAtLocation, parseTree } from 'jsonc-parser';
 import { minimatch } from 'minimatch';
 
-import { isString, propertyName } from '../migration/ast-utils.ts';
+import { isString, propertyName, unwrapTypeExpression } from '../migration/ast-utils.ts';
+import { OXFMT_JSON_CONFIG_FILES, OXFMT_MODULE_CONFIG_FILES } from '../migration/detector.ts';
+import { readIgnorePatterns } from '../migration/ignore-patterns.ts';
+import { SourceEditor } from '../migration/vitest-v5/ast.ts';
 import { errorCode } from '../utils/error.ts';
 import type { JsonValue } from '../utils/json-value.ts';
 import { isObjectValue } from '../utils/json-value.ts';
 import { appendMissingJsoncArrayItems, detectFormattingOptions } from '../utils/json.ts';
-import { displayRelative, isInside } from '../utils/path.ts';
+import { displayRelative, getParentDirectories, isInside } from '../utils/path.ts';
 import type { TsconfigSetting } from '../utils/tsconfig.ts';
 import { findTsconfigSetting, includePatternCoversDotFiles } from '../utils/tsconfig.ts';
 import { findViteConfig } from '../utils/vite-config-lookup.ts';
@@ -558,6 +561,47 @@ function withFmtIgnorePattern(
   return insert(last.end, `, ${literal}`);
 }
 
+/** The configs that `oxfmt` reads without Vite+. */
+const OXFMT_CONFIG_FILES = [...OXFMT_JSON_CONFIG_FILES, ...OXFMT_MODULE_CONFIG_FILES];
+
+/** The Oxfmt config whose default export is the value of `node` in the config `file`. */
+function importedOxfmtConfig(editor: SourceEditor, file: string, node: Node): string | undefined {
+  const value = unwrapTypeExpression(node);
+  if (value.type === 'ObjectExpression') {
+    const spreads = value.properties.filter((property) => property.type === 'SpreadElement');
+    const hasPatterns = value.properties.some(
+      (property) => property.type === 'Property' && propertyName(property.key) === 'ignorePatterns',
+    );
+    return spreads.length === 1 && !hasPatterns
+      ? importedOxfmtConfig(editor, file, spreads[0].argument)
+      : undefined;
+  }
+  const binding = editor.binding(value);
+  const declaration = binding?.declaration;
+  if (binding?.constant && declaration?.type === 'VariableDeclarator' && declaration.init) {
+    return importedOxfmtConfig(editor, file, declaration.init);
+  }
+  const parent = declaration && editor.parent(declaration);
+  if (declaration?.type !== 'ImportDefaultSpecifier' || parent?.type !== 'ImportDeclaration') {
+    return undefined;
+  }
+  const target = path.resolve(path.dirname(file), parent.source.value);
+  return OXFMT_CONFIG_FILES.map((name) => path.join(path.dirname(target), name)).find(
+    (config) =>
+      [config, config.replace(/ts$/, 'js'), config.replace(/\.m?ts$/, '')].includes(target) &&
+      fs.existsSync(config),
+  );
+}
+
+/** The Oxfmt config from which the Vite config in `source` takes `fmt`, as `vp migrate` writes it. */
+function oxfmtConfigOf(file: string, source: string): string | undefined {
+  const editor = new SourceEditor(file, source);
+  const values = propertyValues(parseConfig(file, source, editor).objects, 'fmt');
+  // A config function has one value for each `return`.
+  const configs = new Set(values.map((value) => importedOxfmtConfig(editor, file, value)));
+  return configs.size === 1 ? [...configs][0] : undefined;
+}
+
 export type FormatterIgnoreResult =
   /** The pattern was added to `configFile`. */
   | { status: 'added'; configFile: string }
@@ -568,6 +612,8 @@ export type FormatterIgnoreResult =
    * must not edit. With `reason`, the config has types that can reject `fmt`.
    */
   | { status: 'manual'; configFile: string; pattern: string; reason?: 'other-config-types' }
+  /** The user adds `pattern` to `configFile`, an Oxfmt config that the Vite config imports. */
+  | { status: 'imported'; configFile: string; pattern: string }
   /** The workspace root has no Vite config, in which `pattern` would go. */
   | { status: 'no-config'; configFile: string; pattern: string }
   /** Vite+ could not find the workspace root, whose config holds the setting. */
@@ -606,15 +652,20 @@ export function ignoreInFormatter(
   }
   const source = fs.readFileSync(configPath, 'utf8');
   let updated: string | undefined;
+  let imported: string | undefined;
   let otherTypes = false;
   try {
     updated = addFmtIgnorePattern(configPath, source, pattern);
+    imported = updated === undefined ? oxfmtConfigOf(configPath, source) : undefined;
     otherTypes = updated === undefined && needsVitePlusTypes(configPath, source);
   } catch {
     updated = undefined;
   }
-  if (updated === source) {
+  if (updated === source || (imported && ignoresFile(readIgnorePatterns(imported), pattern))) {
     return { status: 'present', configFile };
+  }
+  if (imported) {
+    return { status: 'imported', configFile: displayRelative(imported, cwd), pattern };
   }
   if (otherTypes) {
     return { status: 'manual', configFile, pattern, reason: 'other-config-types' };
@@ -622,4 +673,25 @@ export function ignoreInFormatter(
   return updated !== undefined && writeIfAllowed(configPath, updated)
     ? { status: 'added', configFile }
     : { status: 'manual', configFile, pattern };
+}
+
+/**
+ * The config of Oxfmt itself that has no entry for `typesFile`, a path from `cwd`, and that entry.
+ * Without Vite+, `oxfmt` reads the nearest of these files for each file, and not the Vite config.
+ */
+export function missingOxfmtIgnore(
+  cwd: string,
+  typesFile: string,
+): { configFile: string; pattern: string } | undefined {
+  const typesPath = path.resolve(cwd, typesFile);
+  const config = getParentDirectories(path.dirname(typesPath))
+    .flatMap((directory) => OXFMT_CONFIG_FILES.map((name) => path.join(directory, name)))
+    .find((file) => fs.existsSync(file));
+  if (config === undefined) {
+    return undefined;
+  }
+  const pattern = displayRelative(typesPath, path.dirname(config));
+  return ignoresFile(readIgnorePatterns(config), pattern)
+    ? undefined
+    : { configFile: displayRelative(config, cwd), pattern };
 }

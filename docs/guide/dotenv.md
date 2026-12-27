@@ -443,6 +443,8 @@ Next.js, Nuxt, and Astro do not read `vite.config.ts`, so they do not load the s
 
 When `init` cannot change a file, it prints what to add.
 
+Without Vite+, `oxfmt` reads `.oxfmtrc.json` or `oxfmt.config.ts`, and not `vite.config.ts`. When the project has such a file without an entry for the types file, `init` leaves it unchanged and names the entry that its `ignorePatterns` needs.
+
 With an existing `.env.schema`, `init` keeps the file, writes the types, and sets up the project. It does not write types over a file of yours: it names the decorator whose `path` to change.
 
 ### `vp dotenv check`

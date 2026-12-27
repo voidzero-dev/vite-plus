@@ -105,6 +105,31 @@ steps = [
 ]
 
 [[case]]
+name = "dotenv_init_oxfmt_config"
+vp = "local"
+cwd = "app"
+comment = "vp dotenv init in an app with a config of Oxfmt itself, which oxfmt reads without Vite+: init names the entry for the types file and leaves the config unchanged."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n.env\n.env.production\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxfmtrc.json", "{ \"semi\": false }\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "vp fmt gets the entry in the Vite config, and a note names the one for oxfmt" },
+  { argv = ["vpt", "print-file", ".oxfmtrc.json"], comment = "unchanged" },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n.env\n.env.production\nenv.varlock.d.ts\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "oxfmt skips a file that Git ignores, so there is no note" },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n.env\n.env.production\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxfmtrc.json", "{ \"semi\": false, \"ignorePatterns\": [\"env.varlock.d.ts\"] }\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "with the entry, there is no note" },
+  { argv = ["vpt", "rm", ".oxfmtrc.json"], snapshot = false },
+  { argv = ["vpt", "write-file", "oxfmt.config.ts", "export default { semi: false };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nimport oxfmtConfig from './oxfmt.config.js';\n\nexport default defineConfig({ fmt: oxfmtConfig });\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "vp fmt and oxfmt share this config, so one warning names it" },
+  { argv = ["vpt", "write-file", "oxfmt.config.ts", "export default { semi: false, ignorePatterns: ['env.varlock.d.ts'] };\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "with the entry, there is no warning" },
+]
+
+[[case]]
 name = "dotenv_init_existing_schema"
 vp = "local"
 cwd = "app"

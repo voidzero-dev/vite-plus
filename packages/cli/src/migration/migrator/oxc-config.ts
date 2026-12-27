@@ -39,6 +39,7 @@ import {
   OXLINT_JSON_CONFIG_FILES,
   OXLINT_MODULE_CONFIG_FILES,
 } from '../detector.ts';
+import { readIgnorePatterns } from '../ignore-patterns.ts';
 import {
   appendRouteTreeIgnores,
   canAddConfigBlock,
@@ -53,7 +54,6 @@ import {
   mergeConfigExpression,
   prepareOxlintConfigs,
   prependConfigLines,
-  readIgnorePatterns,
   readInjectedDefaults,
   tryConfigImports,
 } from '../migrator.ts';
