@@ -32,6 +32,7 @@ import {
   collectFormatterUsage,
   findFormatterInCommands,
   findKeptOxcTools,
+  findUncertainStagedConfig,
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
   removeLintStagedFromPackageJson,
@@ -551,6 +552,12 @@ export function preflightGitHooksSetup(
   }
   if (hasUnsupportedLintStagedConfig(projectPath)) {
     return 'Unsupported lint-staged config format — skipping git hooks setup. Please configure git hooks manually.';
+  }
+  const uncertainConfig = hasExistingViteHooksPolicy(projectPath)
+    ? undefined
+    : findUncertainStagedConfig(projectPath);
+  if (uncertainConfig) {
+    return `Skipped git hooks setup because \`staged\` in ${uncertainConfig} does not have its rules written in place. Without rules, each commit fails. Write the rules there, or add the hook manually, see ${documentationUrl('/guide/commit-hooks#vp-staged')}`;
   }
   return null;
 }

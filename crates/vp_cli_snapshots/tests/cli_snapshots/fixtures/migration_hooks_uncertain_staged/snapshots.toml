@@ -1,0 +1,12 @@
+[[case]]
+name = "migration_hooks_uncertain_staged"
+vp = "global"
+comment = "The `staged` value can be `undefined`, so a pre-commit hook with `vp staged` would stop each commit."
+skip-platforms = [{ os = "linux", libc = "musl" }]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "hooks should be skipped with a warning" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "no `prepare` script was added" },
+  { argv = ["git", "add", "vite.config.ts"], snapshot = false },
+  { argv = ["git", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test"], comment = "the commit should succeed" },
+]
