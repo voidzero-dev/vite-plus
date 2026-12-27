@@ -66,6 +66,7 @@ import {
   sameStaticValue,
 } from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
+import { followsSpread, placeMergedBlock, spreadNote } from '../config-spread.ts';
 import type { ConfigFiles } from '../detector.ts';
 import { detectConfigs, detectOxlintConfig } from '../detector.ts';
 import {
@@ -73,6 +74,7 @@ import {
   collectInstalledPackageCounts,
   hasDirectVitePlusInstallEntry,
   hasMergedConfigMarker,
+  mergedConfigMarker,
   oxlintMigrationMarker,
   prepareOxlintConfigs,
   rewriteViteConfigArgs,
@@ -142,6 +144,27 @@ export function ensureSvelteRuneGlobals(config: OxlintConfig): void {
   }
 }
 
+/** Whether the `configKey` block of the project follows a spread that can also set the key. */
+export function isAfterSpread(projectPath: string, configKey: string): boolean {
+  const { viteConfig } = detectConfigs(projectPath);
+  return !!viteConfig && followsSpread(path.join(projectPath, viteConfig), configKey);
+}
+
+/** Ask for a check of a merged block that follows a spread. `source` is the file that stays. */
+export function warnSpread(
+  viteConfigPath: string,
+  configKey: string,
+  report?: MigrationReport,
+  source?: string,
+): void {
+  if (followsSpread(viteConfigPath, configKey)) {
+    warnMigration(
+      spreadNote(displayRelative(viteConfigPath), configKey, source && displayRelative(source)),
+      report,
+    );
+  }
+}
+
 // Remove the "lint-staged" key from package.json after config has been
 // successfully merged into vite.config.ts.
 export function removeLintStagedFromPackageJson(packageJsonPath: string): void {
@@ -200,12 +223,14 @@ export function rewriteLintStagedConfigFile(
         rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
       );
       const finalConfig = updated ?? config;
-      if (!mergeStagedConfigToViteConfig(projectPath, finalConfig, true, report)) {
+      if (!mergeStagedConfigToViteConfig(projectPath, finalConfig, true, report, { filename })) {
         // Merge failed — preserve the original config file so the user doesn't lose their rules
         continue;
       }
       if (!importingConfigPath) {
-        fs.unlinkSync(configPath);
+        if (!isAfterSpread(projectPath, 'staged')) {
+          fs.unlinkSync(configPath);
+        }
       } else if (report) {
         report.preservedLintStagedConfig = { configPath, viteConfigPath: importingConfigPath };
       } else if (!silent) {
@@ -5857,9 +5882,7 @@ export function mergeTsdownConfigFile(
       deferJsonRemoval,
       preserveExisting,
     );
-    return preserveExisting || deferJsonRemoval
-      ? merged
-      : createdViteConfig || !fs.existsSync(fullTsdownConfigPath);
+    return merged || (createdViteConfig && !preserveExisting && !deferJsonRemoval);
   }
 
   // For TS/JS files, import the config file
@@ -5888,6 +5911,7 @@ export function mergeTsdownConfigFile(
   }
 
   const result = mergeTsdownConfig(fullViteConfigPath, tsdownRelativePath);
+  const content = placeMergedBlock(fullViteConfigPath, result.content, 'pack');
   // Native `mergeTsdownConfig` prepends the import even when the config's export
   // shape is not recognized (e.g. `const options = ...; export default options;`).
   // On the preserveExisting path (which gates script/dep rewrites on this return
@@ -5895,9 +5919,10 @@ export function mergeTsdownConfigFile(
   const wiredPackConfig =
     result.updated &&
     (!preserveExisting ||
-      exportedConfigGuaranteesPack(fullViteConfigPath, result.content, 'tsdownConfig'));
+      exportedConfigGuaranteesPack(fullViteConfigPath, content, 'tsdownConfig'));
   if (wiredPackConfig) {
-    fs.writeFileSync(fullViteConfigPath, result.content);
+    fs.writeFileSync(fullViteConfigPath, content);
+    warnSpread(fullViteConfigPath, 'pack', report);
     if (report) {
       report.tsdownImportCount++;
     }
@@ -6944,6 +6969,13 @@ function mergeAndRemoveJsonConfig(
   const defaults = keyExists ? readInjectedDefaults(fullViteConfigPath, configKey) : undefined;
   if (keyExists && !defaults) {
     const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
+    if (
+      configKey === 'pack' &&
+      hasMergedConfigMarker(viteConfigSource, fullJsonConfigPath, projectPath)
+    ) {
+      // The caller that preserves other blocks asks whether the Vite config has these settings.
+      return preserveExisting;
+    }
     const imports = tryConfigImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`]);
     // This run converted the JSON from ESLint and already removed the ESLint
     // config, so the JSON is the only copy of those rules. The pending marker
@@ -6974,6 +7006,11 @@ function mergeAndRemoveJsonConfig(
         `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
         report,
       );
+      return false;
+    }
+    // `vp fmt --migrate` can have merged this file and kept it.
+    if (configKey === 'fmt' && followsSpread(fullViteConfigPath, configKey)) {
+      warnSpread(fullViteConfigPath, configKey, report, fullJsonConfigPath);
       return false;
     }
     if (!deferRemoval) {
@@ -7018,7 +7055,7 @@ function mergeAndRemoveJsonConfig(
     return false;
   }
 
-  let content = result.content;
+  let content = placeMergedBlock(fullViteConfigPath, result.content, configKey);
   try {
     if (configKey === 'lint') {
       const pendingMarker = pendingOxlintMigrationMarker(jsonConfigPath);
@@ -7068,7 +7105,15 @@ function mergeAndRemoveJsonConfig(
       }
     }
     fs.writeFileSync(fullViteConfigPath, content);
-    if (!deferRemoval) {
+    const keepsJsonConfig = followsSpread(fullViteConfigPath, configKey);
+    if (keepsJsonConfig && configKey === 'pack') {
+      // Later runs must not merge the file again.
+      const marker = mergedConfigMarker(fullJsonConfigPath, projectPath);
+      content = prependConfigLines(fullViteConfigPath, content, [marker]);
+      fs.writeFileSync(fullViteConfigPath, content);
+    }
+    // The caller of a deferred removal does the same check.
+    if (!deferRemoval && !keepsJsonConfig) {
       fs.unlinkSync(fullJsonConfigPath);
     }
   } catch (error) {
@@ -7082,6 +7127,7 @@ function mergeAndRemoveJsonConfig(
     module.file.modulePath = filename;
   }
   merged?.set(fullJsonConfigPath, fullViteConfigPath);
+  warnSpread(fullViteConfigPath, configKey, report, fullJsonConfigPath);
   if (report) {
     report.mergedConfigCount++;
   }
@@ -7096,12 +7142,15 @@ function mergeAndRemoveJsonConfig(
 /**
  * Merge a staged config object into vite.config.ts as `staged: { ... }`.
  * Writes the config to a temp JSON file, calls mergeJsonConfig NAPI, then cleans up.
+ * `isDefault` is `true` for the Vite+ rules, which must not replace the rules of a shared config.
+ * `filename` is the file of the rules, which stays if a spread can also set `staged`.
  */
 export function mergeStagedConfigToViteConfig(
   projectPath: string,
   stagedConfig: JsonObject,
   silent = false,
   report?: MigrationReport,
+  { isDefault = false, filename }: { isDefault?: boolean; filename?: string } = {},
 ): boolean {
   const configs = detectConfigs(projectPath);
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
@@ -7119,7 +7168,20 @@ export function mergeStagedConfigToViteConfig(
   }
 
   if (result.updated) {
-    fs.writeFileSync(fullViteConfigPath, result.content);
+    if (isDefault) {
+      fs.writeFileSync(fullViteConfigPath, result.content);
+    } else {
+      fs.writeFileSync(
+        fullViteConfigPath,
+        placeMergedBlock(fullViteConfigPath, result.content, 'staged'),
+      );
+      warnSpread(
+        fullViteConfigPath,
+        'staged',
+        report,
+        filename && path.join(projectPath, filename),
+      );
+    }
     rewriteViteConfigArgs(projectPath, report);
     if (report) {
       report.mergedStagedConfigCount++;

@@ -142,6 +142,23 @@ The migration also keeps a config that your Git hooks read without naming it. Wh
 
 Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files. Delete the JSON file when no other config `extends` it and no symlink leads to it. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first. Later `vp migrate --full` runs do not merge a kept JSON file again. If you change the file, they ask you to merge it manually. They recognize the file by a `// vp migrate: merged` comment in the Vite config, so if you delete the file, delete the comment too.
 
+### Configs With a Spread
+
+A spread such as `...shared` can also set `lint`, `fmt`, `pack`, or `staged`. The migration adds the merged block after the last spread, so that your settings apply:
+
+```ts [vite.config.ts]
+import { shared } from './shared.ts';
+
+export default defineConfig({
+  ...shared,
+  fmt: { semi: false },
+});
+```
+
+The migration does not read the shared config, and the block replaces the whole `fmt` block of it. The source file, such as `.oxfmtrc.json`, stays, and a warning asks you to check the block. Then delete the file. The `lint-staged` rules in `package.json` still move to `staged`, because hook setup needs one set of rules.
+
+The same applies to `return config` if `config` comes from a function or another file. The default blocks that the migration adds stay before the spread, so the shared settings replace them.
+
 ## Pack Configuration
 
 `vp migrate` updates static `pack` objects in `vite.config.*` and exported objects in `tsdown.config.*` for [tsdown 0.23](https://github.com/rolldown/tsdown/releases/tag/v0.23.0). This also runs on existing Vite+ projects without `--full`, including workspace packages. Arrays and direct objects returned by `defineConfig` callbacks are supported. JSON tsdown configs receive the same updates after they merge into `vite.config.ts`.

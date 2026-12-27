@@ -44,6 +44,7 @@ import {
   rewriteToolLintStagedConfigFiles,
   scanPrettierUsage,
   sourceTreeMatches,
+  warnSpread,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
@@ -362,6 +363,10 @@ export async function migratePrettierToOxfmt(
       spinner.stop('Prettier config migrated to .oxfmtrc.json');
       if (result.reviewNotes) {
         warnMigration(result.reviewNotes, options?.report);
+      }
+      const { oxfmtConfig } = detectConfigs(projectPath);
+      if (viteConfigPath && oxfmtConfig) {
+        warnSpread(viteConfigPath, 'fmt', options?.report, path.join(projectPath, oxfmtConfig));
       }
     } finally {
       if (tempPrettierConfig) {

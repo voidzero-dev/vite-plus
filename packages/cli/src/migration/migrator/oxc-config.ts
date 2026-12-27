@@ -30,6 +30,7 @@ import {
   includeInCompositeProjects,
 } from '../../utils/tsconfig.ts';
 import { isString, objectProperty, parseSource, propertyName } from '../ast-utils.ts';
+import { moveAfterSpreads } from '../config-spread.ts';
 import type { ConfigFiles } from '../detector.ts';
 import {
   detectConfigs,
@@ -405,7 +406,7 @@ function connectOxcConfig(
   let content: string | undefined;
   try {
     if (result.updated) {
-      const merged = moveAfterSpreads(viteConfigPath, result.content, tool, name);
+      const merged = moveAfterSpreads(viteConfigPath, result.content, tool.configKey);
       const importLine = `import ${module} from '${configSpecifier(file)}';`;
       content = needsType
         ? bindTypedConfig(editor, merged, { importLine, module, name, typed, tool })
@@ -468,22 +469,6 @@ function printLintBlock(
     );
   }
   return `{\n${fields.map((field) => `  ${field},`).join('\n')}\n}`;
-}
-
-/** Move the new block after the last spread, such as a shared config with its own block. */
-function moveAfterSpreads(file: string, source: string, tool: OxcTool, name: string): string {
-  const editor = new SourceEditor(file, source);
-  editor.visit({
-    ObjectExpression: (object) => {
-      const block = objectProperty(object, tool.configKey);
-      const spread = object.properties.findLast(({ type }) => type === 'SpreadElement');
-      if (block && spread && spread.start > block.start && editor.text(block).includes(name)) {
-        editor.remove(object, block);
-        editor.edit(spread.end, spread.end, `, ${editor.text(block)}`);
-      }
-    },
-  });
-  return editor.finish().content;
 }
 
 /**

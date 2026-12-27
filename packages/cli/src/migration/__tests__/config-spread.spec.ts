@@ -1,0 +1,429 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import type { WorkspaceInfo } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
+import type { JsonObject } from '../../utils/json.ts';
+import { displayRelative } from '../../utils/path.ts';
+import { spreadNote } from '../config-spread.ts';
+import {
+  finalizeExistingVitePlusFullConfigs,
+  mergeTsdownConfigFile,
+  retryPreservedOxlintConfigs,
+  rewriteStandaloneProject,
+} from '../migrator.ts';
+import { createMigrationReport } from '../report.ts';
+
+const SHARED = `export const shared = {
+  fmt: { semi: true, tabWidth: 8 },
+  lint: { rules: { 'no-alert': 'warn' } },
+  pack: { entry: 'shared.ts' },
+  staged: { '*.md': 'shared' },
+};
+`;
+const SPREAD = `import { shared } from './shared.mjs';
+
+export default {
+  ...shared,
+  server: { port: 3000 },
+};
+`;
+
+type Config = Record<'fmt' | 'lint' | 'pack' | 'staged' | 'server', JsonObject | undefined> & {
+  plugins?: Array<{ fmt: JsonObject }>;
+  run?: JsonObject;
+};
+
+describe('Vite configs with a spread', () => {
+  let project: string;
+  let loads = 0;
+
+  function write(filename: string, content: string | JsonObject) {
+    fs.writeFileSync(
+      path.join(project, filename),
+      typeof content === 'string' ? content : JSON.stringify(content),
+    );
+  }
+
+  function read(filename: string) {
+    return fs.readFileSync(path.join(project, filename), 'utf8');
+  }
+
+  /** The names that are still on disk. */
+  function kept(...filenames: Array<string>) {
+    return filenames.filter((filename) => fs.existsSync(path.join(project, filename)));
+  }
+
+  /** Run the migrated config, because the order of its properties decides which settings apply. */
+  async function load(): Promise<Config> {
+    const url = pathToFileURL(path.join(project, 'vite.config.mjs'));
+    const { default: config }: { default: Config | ((env: { mode: string }) => Config) } =
+      await import(/* @vite-ignore */ `${url.href}?${loads++}`);
+    return typeof config === 'function' ? config({ mode: 'production' }) : config;
+  }
+
+  function workspace(): WorkspaceInfo {
+    return {
+      rootDir: project,
+      isMonorepo: false,
+      monorepoScope: '',
+      workspacePatterns: [],
+      parentDirs: [],
+      packageManager: PackageManager.npm,
+      packageManagerVersion: '11.0.0',
+      downloadPackageManager: {
+        name: PackageManager.npm,
+        installDir: project,
+        binPrefix: project,
+        binPaths: {},
+        packageName: 'npm',
+        version: '11.0.0',
+      },
+      packages: [],
+    };
+  }
+
+  function migrate(skipStagedMigration = true) {
+    const report = createMigrationReport();
+    rewriteStandaloneProject(project, workspace(), skipStagedMigration, true, report);
+    return report;
+  }
+
+  /** The config step of `vp migrate --full` in a project that already uses Vite+. */
+  function migrateFullAgain({ eslintMigrated = false, tsupMigrated = false } = {}) {
+    const report = createMigrationReport();
+    finalizeExistingVitePlusFullConfigs(workspace(), {
+      eslintMigrated,
+      prettierMigrated: false,
+      tsupMigrated,
+      mergeStandaloneOxc: true,
+      report,
+    });
+    return report;
+  }
+
+  function review(configKey: string, source?: string) {
+    const viteConfig = displayRelative(path.join(project, 'vite.config.mjs'));
+    return spreadNote(viteConfig, configKey, source && displayRelative(path.join(project, source)));
+  }
+
+  beforeEach(() => {
+    project = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-config-spread-'));
+    write('package.json', { name: 'app', type: 'module', devDependencies: { vite: '^8.0.0' } });
+    write('shared.mjs', SHARED);
+    write('vite.config.mjs', SPREAD);
+    fs.mkdirSync(path.join(project, 'node_modules/vite-plus'), { recursive: true });
+    write('node_modules/vite-plus/package.json', { type: 'module', main: 'index.js' });
+    write('node_modules/vite-plus/index.js', 'export const lazyPlugins = (plugins) => plugins();');
+  });
+
+  afterEach(() => {
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+
+  it('merges Oxc configs after the last spread and keeps them', async () => {
+    write('.oxfmtrc.json', { semi: false });
+    write('.oxlintrc.json', { rules: { 'no-console': 'error' } });
+    const { warnings } = migrate();
+    expect(await load()).toMatchObject({
+      fmt: { semi: false },
+      lint: { rules: { 'no-console': 'error' } },
+      server: { port: 3000 },
+    });
+    expect(kept('.oxfmtrc.json', '.oxlintrc.json')).toEqual(['.oxfmtrc.json', '.oxlintrc.json']);
+    expect(warnings).toEqual(
+      expect.arrayContaining([review('fmt', '.oxfmtrc.json'), review('lint', '.oxlintrc.json')]),
+    );
+  });
+
+  it('keeps the comment and the indentation of the spread', () => {
+    write(
+      'vite.config.mjs',
+      `import { shared } from './shared.mjs';
+
+export default {
+  ...shared, // for all apps
+  server: { port: 3000 },
+}
+`,
+    );
+    write('tsdown.config.json', '{\n  "entry": "src/index.ts"\n}\n');
+    mergeTsdownConfigFile(project, true, createMigrationReport());
+    expect(read('vite.config.mjs')).toBe(`// vp migrate: merged tsdown.config.json.
+import { shared } from './shared.mjs';
+
+export default {
+  ...shared, // for all apps
+  pack: {
+    "entry": "src/index.ts"
+  },
+  server: { port: 3000 },
+}
+`);
+  });
+
+  it('keeps the flag of a script that selects a kept config', () => {
+    write('.oxfmtrc.json', { semi: false });
+    write('package.json', {
+      name: 'app',
+      type: 'module',
+      scripts: { format: 'oxfmt -c .oxfmtrc.json src' },
+      devDependencies: { vite: '^8.0.0', oxfmt: '^0.150.0' },
+    });
+    migrate();
+    expect(JSON.parse(read('package.json')).scripts.format).toBe('vp fmt -c .oxfmtrc.json src');
+    expect(kept('.oxfmtrc.json')).toEqual(['.oxfmtrc.json']);
+  });
+
+  it.each([
+    ['a returned variable', '{ base: "/" }', ''],
+    ['a variable without the keys', '{ define: { ...process.env } }', ''],
+    ['another object', '{ base: "/" }', 'process.env = { ...process.env, ...{ TZ: "UTC" } };'],
+    [
+      'the tasks',
+      `{
+      run: {
+          tasks: {
+              fmt: {
+                  command: 'vp fmt',
+              },
+              ...{},
+              lint: 'vp lint',
+              pack: 'vp pack',
+          },
+      },
+  }`,
+      '',
+    ],
+  ])('does not read %s as a shared config', async (_, config, statement) => {
+    write(
+      'vite.config.mjs',
+      `const defineConfig = (config) => config;
+
+export default defineConfig(({ mode }) => {
+    ${statement}
+    const config = ${config};
+    return config;
+});
+`,
+    );
+    write('.oxfmtrc.json', { semi: false });
+    write('.oxlintrc.json', { rules: { 'no-console': 'error' } });
+    write('tsdown.config.json', { entry: 'src/index.ts' });
+    const before = await load();
+    const { warnings } = migrate();
+    const migrated = await load();
+    expect(migrated).toMatchObject({ fmt: { semi: false }, pack: { entry: 'src/index.ts' } });
+    expect(migrated).toMatchObject(before);
+    expect(JSON.stringify(migrated.run)).toBe(JSON.stringify(before.run));
+    expect(kept('.oxfmtrc.json', '.oxlintrc.json', 'tsdown.config.json')).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
+
+  it('does not change another object for oxlint.config.ts', () => {
+    fs.rmSync(path.join(project, 'vite.config.mjs'));
+    write(
+      'vite.config.ts',
+      `import { defineConfig } from 'vite';
+
+import { shared } from './shared.mjs';
+
+export default defineConfig({
+    run: {
+        tasks: {
+            lint: {
+                command: 'vp lint',
+            },
+            ...shared,
+        },
+    },
+});
+`,
+    );
+    write('oxlint.config.ts', "export default { rules: { 'no-console': 'error' } };\n");
+    migrate();
+    const migrated = read('vite.config.ts');
+    expect(migrated).toContain("from './oxlint.config.js'");
+    expect(migrated).toMatch(/lint: \{\s*command: 'vp lint',\s*\},\s*\.\.\.shared/);
+  });
+
+  it('does not delete the kept configs in a later run', () => {
+    write('.oxfmtrc.json', { semi: false });
+    write('.oxlintrc.json', { rules: { 'no-console': 'error' } });
+    migrate();
+    const migrated = read('vite.config.mjs');
+    const report = migrateFullAgain();
+    retryPreservedOxlintConfigs(project, true, report, []);
+    expect(kept('.oxfmtrc.json', '.oxlintrc.json')).toEqual(['.oxfmtrc.json', '.oxlintrc.json']);
+    expect(read('vite.config.mjs')).toBe(migrated);
+    expect(report.warnings).toEqual([]);
+  });
+
+  it('keeps the default blocks before the spread', async () => {
+    const { warnings } = migrate();
+    const config = await load();
+    expect(config.fmt).toEqual({ semi: true, tabWidth: 8 });
+    expect(config.lint).toEqual({ rules: { 'no-alert': 'warn' } });
+    expect(warnings).toEqual([]);
+  });
+
+  it('replaces a default block before the spread', async () => {
+    migrate();
+    write('.oxlintrc.json', { rules: { 'no-console': 'error' } });
+    const { warnings } = migrateFullAgain({ eslintMigrated: true });
+    expect((await load()).lint).toMatchObject({ rules: { 'no-console': 'error' } });
+    expect(read('vite.config.mjs').match(/lint:/g)).toHaveLength(1);
+    expect(kept('.oxlintrc.json')).toEqual(['.oxlintrc.json']);
+    expect(warnings).toContainEqual(review('lint', '.oxlintrc.json'));
+  });
+
+  it.each([
+    [
+      'several spreads',
+      `import { shared } from './shared.mjs';
+export default { ...shared, server: {}, ...shared };`,
+    ],
+    [
+      'a spread without a comma',
+      `import { shared } from './shared.mjs';
+export default { ...shared };`,
+    ],
+    [
+      'a comment after the spread',
+      `import { shared } from './shared.mjs';
+export default {
+  ...shared, // for all apps
+};`,
+    ],
+    [
+      'a comment before the comma',
+      `import { shared } from './shared.mjs';
+export default { ...shared /* for all apps */, server: {} };`,
+    ],
+    [
+      'a function',
+      `import { shared } from './shared.mjs';
+import { defineConfig } from './define.mjs';
+export default defineConfig(({ mode }) => {
+  if (mode === 'test') {
+    return { server: {} };
+  }
+  return { ...shared, mode };
+});`,
+    ],
+    [
+      'a returned variable',
+      `import { shared } from './shared.mjs';
+import { defineConfig } from './define.mjs';
+export default defineConfig(() => {
+  const config = { ...shared };
+  return config;
+});`,
+    ],
+    [
+      'a variable that changes',
+      `import { shared } from './shared.mjs';
+import { defineConfig } from './define.mjs';
+export default defineConfig(({ mode }) => {
+  let config = { server: {} };
+  if (mode === 'production') {
+    config = { ...config, ...shared };
+  }
+  return config;
+});`,
+    ],
+    [
+      'a variable in the same file',
+      `const shared = { fmt: { semi: true } };
+export default { ...shared };`,
+    ],
+    [
+      'the result of a function',
+      `import { shared } from './shared.mjs';
+import { defineConfig } from './define.mjs';
+export default defineConfig(() => {
+  const config = Object.assign({}, shared);
+  return config;
+});`,
+    ],
+    [
+      'the same key in a plugin',
+      `import { shared } from './shared.mjs';
+export default { ...shared, plugins: [{ fmt: { name: 'plugin' }, ...shared }] };`,
+    ],
+  ])('supports %s', async (_, config) => {
+    write('define.mjs', 'export const defineConfig = (config) => config;');
+    write('vite.config.mjs', config);
+    write(
+      '.oxfmtrc.json',
+      '{\n  // no semicolons\n  "semi": false // yet\n}\n/* as in the editor */\n',
+    );
+    const { warnings } = migrate();
+    const migrated = await load();
+    expect(migrated.fmt).toMatchObject({ semi: false });
+    expect(migrated.plugins?.[0].fmt).toEqual(migrated.plugins && { semi: true, tabWidth: 8 });
+    expect(read('vite.config.mjs').match(/for all apps/g)).toEqual(config.match(/for all apps/g));
+    expect(kept('.oxfmtrc.json')).toEqual(['.oxfmtrc.json']);
+    expect(warnings).toContainEqual(review('fmt', '.oxfmtrc.json'));
+  });
+
+  it('merges lint-staged rules after the spread', async () => {
+    write('.lintstagedrc.json', { '*.js': 'eslint' });
+    const { warnings } = migrate(false);
+    expect((await load()).staged).toEqual({ '*.js': 'eslint' });
+    expect(kept('.lintstagedrc.json')).toEqual(['.lintstagedrc.json']);
+    expect(warnings).toContainEqual(review('staged', '.lintstagedrc.json'));
+  });
+
+  it('moves the lint-staged rules of package.json after the spread', async () => {
+    write('package.json', {
+      name: 'app',
+      type: 'module',
+      devDependencies: { vite: '^8.0.0' },
+      'lint-staged': { '*.js': 'eslint' },
+    });
+    const { warnings } = migrate(false);
+    expect((await load()).staged).toEqual({ '*.js': 'eslint' });
+    expect(read('package.json')).not.toContain('lint-staged');
+    expect(warnings).toContainEqual(review('staged'));
+  });
+
+  it('merges tsdown.config.json after the spread', async () => {
+    write('tsdown.config.json', { entry: 'src/index.ts' });
+    const report = createMigrationReport();
+    expect(mergeTsdownConfigFile(project, true, report)).toBe(true);
+    const migrated = read('vite.config.mjs');
+    expect((await load()).pack).toEqual({ entry: 'src/index.ts' });
+    expect(kept('tsdown.config.json')).toEqual(['tsdown.config.json']);
+    expect(report.warnings).toEqual([review('pack', 'tsdown.config.json')]);
+    // A later run
+    const later = createMigrationReport();
+    expect(mergeTsdownConfigFile(project, true, later)).toBe(false);
+    expect(later.warnings).toEqual([]);
+    expect(read('vite.config.mjs')).toBe(migrated);
+    expect(kept('tsdown.config.json')).toEqual(['tsdown.config.json']);
+    // Another package of the workspace uses tsup.
+    expect(migrateFullAgain({ tsupMigrated: true }).warnings).toEqual([]);
+    expect(kept('tsdown.config.json')).toEqual(['tsdown.config.json']);
+  });
+
+  it('keeps the tsdown.config.json that replaced a tsup config', async () => {
+    write('tsdown.config.json', { entry: 'src/index.ts' });
+    const { warnings } = migrateFullAgain({ tsupMigrated: true });
+    expect((await load()).pack).toMatchObject({ entry: 'src/index.ts' });
+    expect(kept('tsdown.config.json')).toEqual(['tsdown.config.json']);
+    expect(warnings).toEqual([review('pack', 'tsdown.config.json')]);
+  });
+
+  it('imports tsdown.config.mjs after the spread', async () => {
+    write('tsdown.config.mjs', "export default { entry: 'src/index.ts' };");
+    const report = createMigrationReport();
+    expect(mergeTsdownConfigFile(project, true, report)).toBe(true);
+    expect((await load()).pack).toEqual({ entry: 'src/index.ts' });
+    expect(report.warnings).toEqual([review('pack')]);
+  });
+});

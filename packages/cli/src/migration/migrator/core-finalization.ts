@@ -24,6 +24,7 @@ import {
   getWorkspaceProjectPaths,
   hasPendingOxcModuleConfig,
   hasTsconfigTypesToRewrite,
+  isAfterSpread,
   mergeTsdownConfigFile,
   mergeViteConfigFiles,
   migrateTaskCacheConfigInViteConfig,
@@ -5481,6 +5482,7 @@ export function finalizeExistingVitePlusFullConfigs(
           !tsdownUsage.targetedDirs.has(projectRealPath) &&
           !tsdownUsage.referencedConfigFiles.has(safeRealpath(filePath)) &&
           !packageDirRequiresTsdown(projectPath) &&
+          !isAfterSpread(projectPath, 'pack') &&
           fs.existsSync(filePath)
         ) {
           fs.unlinkSync(filePath);

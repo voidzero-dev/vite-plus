@@ -23,3 +23,22 @@ steps = [
   { argv = ["vp", "run", "schema"], snapshot = false },
   { argv = ["vpt", "print-file", "dist/schema.json", "src/schema.json"], comment = "the script writes formatted JSON and leaves its source alone" },
 ]
+
+[[case]]
+name = "migration_prettier_after_spread"
+vp = "global"
+comment = "The converted options go after a spread that can also set `fmt`, and .oxfmtrc.json stays for a check."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+const shared = { fmt: { semi: false } };
+
+export default {
+  ...shared,
+  base: '/app/',
+};
+'''], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vpt", "print-file", ".oxfmtrc.json"],
+  ["vpt", "stat-file", ".prettierrc.json", "--assert", "missing"],
+]
