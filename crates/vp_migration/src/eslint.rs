@@ -29,11 +29,13 @@ const ESLINT_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "--cache-strategy",
         "--concurrency",
     ],
+    combinable_flags: "",
     // ESLint only warns about ignored files, but Oxlint fails when they leave nothing to lint.
     flag_conversions: &[FlagConversion {
         source_flags: &["--no-warn-ignored"],
         target_flag: "--no-error-on-unmatched-pattern",
         dedup_flag: "--no-error-on-unmatched-pattern",
+        overridden_by: &[],
     }],
     keeps_command: |_, _| false,
 };

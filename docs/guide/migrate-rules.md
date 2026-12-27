@@ -547,7 +547,9 @@ Migration rewrites commands provided by the Vite+ toolchain in `package.json` sc
 | `oxnode`      | `vpx`, when its optional migration runs      |
 | `ts-node`     | `vpx`, for supported transpile-only commands |
 
-Migration keeps a `prettier` command that prints formatted code to a pipe or a file, such as `prettier a.json > b.json`, because `vp fmt` writes to the source files instead. A command with `--stdin-filepath` is rewritten, unless it also has `--check` or `--list-different`.
+Migration keeps a `prettier` command that prints formatted code to a pipe or a file, such as `prettier a.json > b.json`, because `vp fmt` writes to the source files instead. A command with `--stdin-filepath` is rewritten, unless it also has `--check` or `--list-different`. With `--write`, Prettier formats the files even if the command also has `--check` or `--list-different`, so migration removes these two options. It keeps the command if `--write --list-different` sends the names of the changed files to a pipe or a file.
+
+Without a path, `prettier --write` formats nothing, but `vp fmt` formats the whole project. Migration therefore keeps a script with `--write` if it can get no path: all paths come from the caller, as in `prettier --write`, or from a variable or a command that can be empty, as in `prettier --write $(git diff --cached --name-only)`. A pattern that starts with `!` does not count as a path. Lint-staged rules always get file names, so migration rewrites them.
 
 `vp fmt` has no command-line options for the code style. Migration removes an option such as `--no-semi` if the converted `fmt` settings have the same value, and otherwise keeps the `prettier` command. It removes `--parser` only if Oxfmt uses the same parser for all files of the command, such as `--parser typescript "src/**/*.ts"`. It also keeps a command with `--no-config` or with `--config` for a file other than the converted one, and a rule in the `.lintstagedrc` or `.lintstagedrc.json` of a workspace package that has its own Prettier config.
 

@@ -30,6 +30,7 @@ import {
 } from '../detector.ts';
 import {
   appendRouteTreeIgnores,
+  appendsFiles,
   collectFormatterUsage,
   collectInstalledPackageCounts,
   collectWorkspaceDirs,
@@ -458,8 +459,11 @@ function findKeepReason(
   converted: ConvertedConfig,
 ): string | undefined {
   const difference = findFormatDifference(command, source, converted);
-  if (difference || !keepsPrettier(command)) {
+  if (difference || !keepsPrettier(command, appendsFiles(source))) {
     return difference;
+  }
+  if (!keepsPrettier(command, true)) {
+    return 'would format the whole project if it gets no files';
   }
   return command.includes('--check-ignore-pragma')
     ? 'has no --check-ignore-pragma and would format files marked @noformat or @noprettier'
@@ -475,10 +479,11 @@ function rewritePrettierCommands(
   const record = parseJsonObject(serialized);
   let changed = false;
   const rewrite = (command: JsonValue, key: string): JsonValue => {
+    const place = commandSource(source, key);
     const updated =
       typeof command === 'string' &&
-      !findFormatDifference(command, commandSource(source, key), converted) &&
-      rewritePrettier(JSON.stringify({ command }));
+      !findFormatDifference(command, place, converted) &&
+      rewritePrettier(JSON.stringify({ command }), appendsFiles(place));
     if (!updated) {
       return command;
     }
