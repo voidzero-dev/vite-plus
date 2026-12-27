@@ -557,7 +557,7 @@ export function preflightGitHooksSetup(
     ? undefined
     : findUncertainStagedConfig(projectPath);
   if (uncertainConfig) {
-    return `Skipped git hooks setup because \`staged\` in ${uncertainConfig} does not have its rules written in place. Without rules, each commit fails. Write the rules there, or add the hook manually, see ${documentationUrl('/guide/commit-hooks#vp-staged')}`;
+    return `Skipped git hooks setup because \`staged\` in ${uncertainConfig} does not have its rules written in place. Without rules, each commit fails. Write the rules there, or add a hook that runs \`vp staged\` only when there are rules, see ${documentationUrl('/guide/commit-hooks#vp-staged')}`;
   }
   return null;
 }

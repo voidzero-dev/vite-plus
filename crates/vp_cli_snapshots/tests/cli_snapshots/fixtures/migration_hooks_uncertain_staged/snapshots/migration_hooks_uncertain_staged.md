@@ -12,7 +12,7 @@ hooks should be skipped with a warning
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ ⚠ Skipped git hooks setup because `staged` in vite.config.ts does not have its rules written in place. Without rules, each commit fails. Write the rules there, or add the hook manually, see https://viteplus.dev/guide/commit-hooks#vp-staged
+▲ ⚠ Skipped git hooks setup because `staged` in vite.config.ts does not have its rules written in place. Without rules, each commit fails. Write the rules there, or add a hook that runs `vp staged` only when there are rules, see https://viteplus.dev/guide/commit-hooks#vp-staged
 ◇ Updated . to Vite+ <version>
 • Node <version>  npm <version>
 • Dependencies:
@@ -55,4 +55,34 @@ no `prepare` script was added
 the commit should succeed
 
 ```
+```
+
+## `vpt write-file .vite-hooks/pre-commit 'if [ -n "$CHECK_STAGED" ]; then vp staged; fi'`
+
+
+## `vp migrate --no-interactive --hooks`
+
+a hook that checks the same condition is set up
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+◇ Updated . to Vite+ <version>
+• Node <version>  npm <version>
+• Dependencies:
+    vite   → <version>
+• Git hooks configured
+```
+
+## `git -c commit.gpgsign=false commit --quiet --allow-empty -m test`
+
+the commit should succeed with the hook
+
+```
+```
+
+## `git config core.hooksPath`
+
+```
+.vite-hooks/_
 ```

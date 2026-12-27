@@ -9,4 +9,8 @@ steps = [
   { argv = ["vpt", "print-file", "package.json"], comment = "no `prepare` script was added" },
   { argv = ["git", "add", "vite.config.ts"], snapshot = false },
   { argv = ["git", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test"], comment = "the commit should succeed" },
+  { argv = ["vpt", "write-file", ".vite-hooks/pre-commit", 'if [ -n "$CHECK_STAGED" ]; then vp staged; fi'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "a hook that checks the same condition is set up" },
+  { argv = ["git", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "test"], comment = "the commit should succeed with the hook" },
+  { argv = ["git", "config", "core.hooksPath"] },
 ]
