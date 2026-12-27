@@ -14,6 +14,7 @@ import { getVpCommand, runCommandSilently } from './command.ts';
 import { BASEURL_TSCONFIG_FIX_PACKAGE, createBaseUrlTsconfigFixArgs } from './constants.ts';
 import type { JsonObject, JsonValue } from './json-value.ts';
 import { isJsonObject, isObjectValue } from './json-value.ts';
+import { applyJsoncEdit, detectFormattingOptions } from './json.ts';
 import { hasOwnKey } from './object.ts';
 import { displayRelative } from './path.ts';
 
@@ -153,11 +154,15 @@ function matchesTsconfigList(tsconfigPath: string, field: string, file: string):
       return false;
     }
     const from = path.dirname(entry.startsWith('${configDir}') ? tsconfigPath : list.file);
-    const target = path.relative(from, file).replaceAll('\\', '/');
-    const pattern = entry.replaceAll(/^(?:\$\{configDir\}|\.)\/|\/$/g, '');
-    // An entry can name a directory.
-    return [pattern, `${pattern}/**`].some((glob) => minimatch(target, glob, { dot: true }));
+    return coversFile(entry, path.relative(from, file).replaceAll('\\', '/'));
   });
+}
+
+/** Whether an entry of `files`, `include`, or `exclude` covers the file at a relative path. */
+function coversFile(entry: string, relativePath: string): boolean {
+  const pattern = entry.replaceAll(/^(?:\$\{configDir\}|\.)\/|\/$/g, '');
+  // An entry can name a directory.
+  return [pattern, `${pattern}/**`].some((glob) => minimatch(relativePath, glob, { dot: true }));
 }
 
 /** Whether `files`, `include`, and `exclude` make the file a root of the project. */
@@ -281,6 +286,80 @@ export function includeInCompositeProjects(
       });
       text = applyEdits(text, edits);
     }
+    fs.writeFileSync(tsconfigPath, text);
+  }
+}
+
+/**
+ * Update the lists of a tsconfig that cover the config file `from`, so that they cover `to`,
+ * the config file that the project uses instead. Otherwise a project that checks only `from`
+ * has no files, and TypeScript reports TS18003.
+ *
+ * TypeScript reads a JavaScript file only with `allowJs`. That option also applies to the other
+ * files, so an `include` list with more than config files does not get it. A `files` list always
+ * gets it, because TypeScript reports TS6504 for a JavaScript file in `files`.
+ */
+export function replaceFileInTsconfig(tsconfigPath: string, from: string, to: string): void {
+  const config = readTsconfig(tsconfigPath);
+  if (!config) {
+    return;
+  }
+  const original = fs.readFileSync(tsconfigPath, 'utf8');
+  const formattingOptions = detectFormattingOptions(original);
+  const [oldPath, newPath] = [from, to].map((file) =>
+    path.relative(path.dirname(tsconfigPath), file).replaceAll('\\', '/'),
+  );
+  const lacksAllowJs =
+    /\.[cm]?js$/.test(to) &&
+    !['allowJs', 'checkJs'].some((option) => readTsconfigBooleanOption(tsconfigPath, option));
+
+  // The output of a JavaScript file next to its source would replace the source (TS5055).
+  const writesNextToSource =
+    !['noEmit', 'emitDeclarationOnly'].some((option) =>
+      readTsconfigBooleanOption(tsconfigPath, option),
+    ) && !readTsconfigOption(tsconfigPath, 'outDir');
+
+  let text = original;
+  for (const field of ['files', 'include', 'exclude']) {
+    const list = config[field];
+    const entries = Array.isArray(list) ? list.map(String) : [];
+    if (!entries.some((entry) => coversFile(entry, oldPath))) {
+      continue;
+    }
+    const needsAllowJs =
+      lacksAllowJs &&
+      (field === 'files' ||
+        (field === 'include' && entries.every((entry) => /\.config\.[^/]+$/.test(entry))));
+    if (needsAllowJs) {
+      const options = ['allowJs'];
+      if (writesNextToSource) {
+        // A composite project must write its declarations.
+        const isComposite = readTsconfigBooleanOption(tsconfigPath, 'composite');
+        options.push(isComposite ? 'emitDeclarationOnly' : 'noEmit');
+      }
+      for (const option of options) {
+        text = applyJsoncEdit(text, ['compilerOptions', option], true, { formattingOptions });
+      }
+    }
+    let isCovered = false;
+    for (const [index, entry] of entries.entries()) {
+      if (path.posix.normalize(entry) === oldPath) {
+        const renamed = entry.slice(0, -path.basename(from).length) + path.basename(to);
+        text = applyJsoncEdit(text, [field, index], renamed, { formattingOptions });
+        isCovered = true;
+      } else {
+        isCovered ||= coversFile(entry, newPath);
+      }
+    }
+    // Without `allowJs`, a JavaScript file in `include` has no effect.
+    if (!isCovered && (field !== 'include' || !lacksAllowJs || needsAllowJs)) {
+      text = applyJsoncEdit(text, [field, -1], newPath, {
+        formattingOptions,
+        isArrayInsertion: true,
+      });
+    }
+  }
+  if (text !== original) {
     fs.writeFileSync(tsconfigPath, text);
   }
 }

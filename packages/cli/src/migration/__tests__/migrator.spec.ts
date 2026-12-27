@@ -13050,6 +13050,33 @@ describe('Git hook setup policy', () => {
     expect(preflightGitHooksSetup(tmpDir)).toContain('Detected Husky');
   });
 
+  it.each([
+    ['lefthook.yml', 'lefthook'],
+    ['.lefthook.toml', 'lefthook'],
+    ['.config/lefthook.json', 'lefthook'],
+    ['lefthook-local.yaml', 'lefthook'],
+    ['.pre-commit-config.yaml', 'pre-commit'],
+    ['prek.toml', 'prek'],
+  ])('preserves a hook tool that only %s configures', (file, tool) => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
+    fs.mkdirSync(path.dirname(path.join(tmpDir, file)), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, file), '');
+
+    expect(preflightGitHooksSetup(tmpDir)).toContain(`Detected ${tool} (${file})`);
+    expect(installGitHooks(tmpDir, true)).toBe(false);
+    expect(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8')).toBe('{}');
+    expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
+  });
+
+  it('completes setup for project-owned Vite+ hooks next to a hook tool config', () => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
+    fs.writeFileSync(path.join(tmpDir, '.pre-commit-config.yaml'), 'repos: []\n');
+    fs.mkdirSync(path.join(tmpDir, '.vite-hooks'));
+    fs.writeFileSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'), 'npm test\n');
+
+    expect(preflightGitHooksSetup(tmpDir)).toBeNull();
+  });
+
   it('does not mutate a detected Husky setup', () => {
     const packageJson = JSON.stringify({
       scripts: { prepare: 'husky' },

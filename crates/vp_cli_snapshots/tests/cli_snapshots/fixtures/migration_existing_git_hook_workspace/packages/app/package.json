@@ -1,0 +1,9 @@
+{
+  "name": "app",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "lint-staged": "^17.0.0",
+    "oxfmt": "latest"
+  }
+}

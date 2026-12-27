@@ -1792,6 +1792,7 @@ describe('rewriteTsxCommand', () => {
 });
 
 describe('migrateTsxToVpx', () => {
+  const initialCwd = process.cwd();
   let root: string;
 
   const write = (file: string, content: string | JsonObject) => {
@@ -1804,6 +1805,11 @@ describe('migrateTsxToVpx', () => {
   };
   const read = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
   const readJson = (file: string) => readJsonFile(path.join(root, file));
+  const writeHook = (content: string) => {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    write('.git/hooks/commit-msg', content);
+    fs.chmodSync(path.join(root, '.git/hooks/commit-msg'), 0o755);
+  };
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-tsx-'));
@@ -1822,6 +1828,9 @@ describe('migrateTsxToVpx', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    // On Windows, `cross-spawn` changes to the mocked `process.cwd()`, and Windows does not remove
+    // the current directory.
+    process.chdir(initialCwd);
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -2040,6 +2049,99 @@ describe('migrateTsxToVpx', () => {
     });
     expect(readJson('package.json').devDependencies).toEqual({ tsx: '^4.20.0' });
     expect(readJson('packages/app/package.json').devDependencies).toEqual({});
+  });
+
+  describe('with a Git hook', () => {
+    it.each([
+      ['a path', './node_modules/.bin/tsx scripts/check.ts "$1"'],
+      ['npx', 'npx --no-install tsx scripts/check.ts "$1"'],
+      ['exec', 'exec tsx scripts/check.ts "$1"'],
+      ['a preload', 'node --import tsx scripts/check.ts "$1"'],
+      ['NODE_OPTIONS', 'NODE_OPTIONS="--import tsx" node scripts/check.ts "$1"'],
+      ['a script next to it', '. "$(dirname "$0")/common.sh"'],
+      ['a preload in a script next to it', '. "$(dirname "$0")/preload.sh"'],
+      ['a preload behind BASH_SOURCE', 'source "$(dirname "${BASH_SOURCE[0]}")/preload.sh"'],
+      ['a preload behind cd', '. "$(cd "$(dirname "$0")" && pwd)/preload.sh"'],
+      ['a preload behind cd ..', '. "$(cd "$(dirname "$0")/../.." && pwd)/.git/hooks/preload.sh"'],
+      ['a preload behind an expansion', '. "${0%/*}/preload.sh"'],
+      ['a preload behind --git-path', '. "$(git rev-parse --git-path hooks)/preload.sh"'],
+      ['a preload in a lint-staged task', 'npx lint-staged --config .git/hooks/checks.json'],
+    ])('keeps tsx while the hook runs it by %s', (_name, command) => {
+      const seed = 'tsx scripts/seed.ts';
+      const pkg = { scripts: { seed }, devDependencies: { tsx: '^4.20.0' } };
+      write('package.json', pkg);
+      writeHook(`#!/bin/sh\n${command}\n`);
+      write('.git/hooks/common.sh', 'npx tsx scripts/check.ts "$1"\n');
+      write('.git/hooks/preload.sh', 'node --import tsx scripts/check.ts "$1"\n');
+      write('.git/hooks/checks.json', { '*.ts': 'node --import tsx scripts/check.ts' });
+      const report = createMigrationReport();
+
+      expect(migrateTsxToVpx(root, undefined, report)).toEqual({
+        changed: true,
+        dependencyRemoved: false,
+      });
+      expect(readJson('package.json')).toEqual({
+        ...pkg,
+        scripts: { seed: 'vpx scripts/seed.ts' },
+      });
+      expect(report.warnings).toEqual([
+        expect.stringMatching(
+          /^Kept the tsx devDependency in package\.json: \.git\/hooks\/(?:commit-msg|common\.sh|preload\.sh|checks\.json) still uses tsx\.$/,
+        ),
+      ]);
+
+      // Vite+ hooks replace the hook, so nothing uses tsx after the migration.
+      write('package.json', pkg);
+      expect(migrateTsxToVpx(root, undefined, undefined, { keepsHooks: false })).toEqual({
+        changed: true,
+        dependencyRemoved: true,
+      });
+      expect(readJson('package.json').devDependencies).toEqual({});
+    });
+
+    it.each([
+      ['npx tsx scripts/check.ts', ['.', 'packages/app', 'packages/lib'], ['.']],
+      // npm links the tsx of each package in the root.
+      [
+        'npx tsx scripts/check.ts',
+        ['packages/app', 'packages/lib'],
+        ['packages/app', 'packages/lib'],
+      ],
+      [
+        'pnpm --filter app exec tsx gen.ts',
+        ['.', 'packages/app', 'packages/lib'],
+        ['packages/app'],
+      ],
+      ['cd packages/app && sh ../../check.sh', ['packages/app', 'packages/lib'], ['packages/app']],
+      ['npm run seed', ['.', 'packages/app', 'packages/lib'], []],
+      // The hook does not load the script with the preload.
+      ['echo .git/hooks/preload.sh', ['.', 'packages/app', 'packages/lib'], []],
+    ])('keeps tsx in the packages where the hook runs %s', (command, declaring, expected) => {
+      const dirs = ['.', 'packages/app', 'packages/lib'];
+      for (const dir of dirs) {
+        write(`${dir}/gen.ts`, 'export {};\n');
+        write(`${dir}/package.json`, {
+          name: path.basename(dir),
+          scripts: { seed: 'tsx gen.ts' },
+          devDependencies: declaring.includes(dir) ? { tsx: '^4.20.0' } : {},
+        });
+      }
+      write('check.sh', 'npx tsx scripts/check.ts\n');
+      write('.git/hooks/preload.sh', 'node --import tsx scripts/check.ts "$1"\n');
+      if (!command.endsWith('check.sh')) {
+        fs.rmSync(path.join(root, 'check.sh'));
+      }
+      writeHook(`#!/bin/sh\n${command}\n`);
+
+      migrateTsxToVpx(root, [
+        { name: 'app', path: 'packages/app' },
+        { name: 'lib', path: 'packages/lib' },
+      ]);
+
+      expect(dirs.filter((dir) => read(`${dir}/package.json`).includes('"tsx":'))).toEqual(
+        expected,
+      );
+    });
   });
 
   it('changes no dependency when it only reports kept scripts', () => {
