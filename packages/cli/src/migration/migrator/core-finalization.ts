@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
+  canPickAnotherPackage,
   listShellCommands,
   parseLiteralCommands,
   rewriteScripts,
@@ -51,6 +52,8 @@ const RULES_YAML_PATH = path.join(rulesDir, 'vite-tools.yml');
 
 const PREPARE_RULES_YAML_PATH = path.join(rulesDir, 'vite-prepare.yml');
 
+const WORKSPACE_ROOT_RULES_YAML_PATH = path.join(rulesDir, 'vite-workspace-root.yml');
+
 function readYamlIfExists(filePath: string): string | undefined {
   try {
     return fs.readFileSync(filePath, 'utf8');
@@ -64,6 +67,9 @@ function readYamlIfExists(filePath: string): string | undefined {
 let cachedRulesYaml: string | undefined = readYamlIfExists(RULES_YAML_PATH);
 let cachedRulesYamlNoLintStaged: string | undefined;
 let cachedPrepareRulesYaml: string | undefined = readYamlIfExists(PREPARE_RULES_YAML_PATH);
+let cachedWorkspaceRootRulesYaml: string | undefined = readYamlIfExists(
+  WORKSPACE_ROOT_RULES_YAML_PATH,
+);
 
 export function readRulesYaml(): string {
   cachedRulesYaml ??= fs.readFileSync(RULES_YAML_PATH, 'utf8');
@@ -144,6 +150,16 @@ export function readPrepareRulesYaml(): string {
   return cachedPrepareRulesYaml;
 }
 
+/** The rules that name the root in Vite commands, if a bare `vp build` there picks another package. */
+function readWorkspaceRootRulesYaml(scripts: Record<string, string>, projectPath: string): string {
+  const runsVite = Object.values(scripts).some((script) => /\bvite\b/.test(script));
+  if (!runsVite || !canPickAnotherPackage(projectPath)) {
+    return '';
+  }
+  cachedWorkspaceRootRulesYaml ??= fs.readFileSync(WORKSPACE_ROOT_RULES_YAML_PATH, 'utf8');
+  return cachedWorkspaceRootRulesYaml;
+}
+
 type CoreMigrationWorkspace = {
   rootDir: string;
   isMonorepo?: boolean;
@@ -185,7 +201,9 @@ export function rewriteCoreScriptsObject(
     return undefined;
   }
   const yaml = scriptRulesYamlForPackage(pkg, keepsLintStaged);
-  const rules = onlyOxc ? splitRuleDocuments(yaml).filter(isOxcRule).join('\n') : yaml;
+  const rules = onlyOxc
+    ? splitRuleDocuments(yaml).filter(isOxcRule).join('\n')
+    : readWorkspaceRootRulesYaml(pkg.scripts, projectPath) + yaml;
   const rewrite = (scripts: Record<string, string>) =>
     rewriteScriptMap(scripts, (serialized) => rewriteScripts(serialized, rules));
   if (!kept?.byProject.size) {

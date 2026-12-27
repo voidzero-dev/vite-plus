@@ -982,11 +982,79 @@ describe('rewritePackageJson', () => {
   });
 });
 
-const scriptsWith = (command: string) => ({
-  dev: `${command} dev`,
-  build: `tsc && ${command} build 2>&1 | tee log`,
-  // A `vp` command in the script stays.
-  ci: `vp build && ${command} build`,
+const workspaceRootScripts = {
+  dev: 'vite --port 3000',
+  build: 'tsc && vite build',
+  // An existing `vp` command stays.
+  ci: 'vp build && vite build',
+  ui: 'cd packages/ui && vite build',
+};
+
+const migratedWorkspaceRootScripts = (vp: string) => ({
+  dev: 'vp dev --port 3000',
+  build: `tsc && ${vp} build`,
+  ci: `vp build && ${vp} build`,
+  ui: 'cd packages/ui && vp build',
+});
+
+// In a workspace root, `vp build` without arguments can pick another package.
+describe('Vite scripts in a workspace root', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-workspace-root-scripts-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    { name: 'names a root whose plugin supplies the entry', vp: 'vp -C .' },
+    {
+      name: 'names the root if `defaultPackage` is another package',
+      vp: 'vp -C .',
+      hasDefaultPackage: true,
+    },
+    { name: 'keeps the root implicit if it has an index.html', vp: 'vp', hasIndex: true },
+    { name: 'keeps the root implicit without other packages', vp: 'vp', members: [] },
+  ])('$name', ({ vp, hasDefaultPackage, hasIndex, members = ['ui'] }) => {
+    const scripts = workspaceRootScripts;
+    const manifest = { name: 'root', private: true, workspaces: ['packages/*'], scripts };
+    writePkgAt(tmpDir, manifest);
+    fs.writeFileSync(path.join(tmpDir, 'package-lock.json'), '{}');
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      `import { sveltekit } from '@sveltejs/kit/vite';
+export default { ${hasDefaultPackage ? "defaultPackage: './packages/ui', " : ''}plugins: [sveltekit()] };
+`,
+    );
+    if (hasDefaultPackage || hasIndex) {
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), '');
+    }
+    for (const member of members) {
+      writePkgAt(path.join(tmpDir, 'packages', member), { name: member, scripts });
+    }
+    const workspace = {
+      ...makeWorkspaceInfo(tmpDir, PackageManager.npm),
+      isMonorepo: true,
+      workspacePatterns: ['packages/*'],
+      packages: members.map((member) => ({ name: member, path: `packages/${member}` })),
+    };
+    const readScripts = (directory: string) =>
+      readJson(path.join(tmpDir, directory, 'package.json')).scripts;
+
+    rewriteMonorepo(workspace, true, true);
+    expect(readScripts('.')).toEqual(migratedWorkspaceRootScripts(vp));
+    for (const member of members) {
+      expect(readScripts(`packages/${member}`)).toEqual(migratedWorkspaceRootScripts('vp'));
+    }
+
+    // The same in a project that already uses Vite+.
+    writePkgAt(tmpDir, manifest);
+    finalizeCoreMigrationForExistingVitePlus(workspace, true);
+    expect(readScripts('.')).toEqual(migratedWorkspaceRootScripts(vp));
+  });
 });
 
 describe('runtime tsdown scripts in a workspace', () => {
@@ -1039,50 +1107,6 @@ describe('runtime tsdown scripts in a workspace', () => {
     const app = readJson(path.join(tmpDir, 'packages/app/package.json'));
     expect(app.scripts).toEqual({ build: 'vp pack' });
     expect(app.devDependencies).toEqual({ 'vite-plus': 'catalog:' });
-  });
-
-  // A bare `vp build` picks a package in a workspace root that does not look like an app.
-  it.each([
-    { name: 'names the root', index: false, member: true, vp: 'vp -C .' },
-    { name: 'sees an app', index: true, member: true, vp: 'vp' },
-    { name: 'finds no other package', index: false, member: false, vp: 'vp' },
-  ])('$name in the scripts of a workspace root', ({ index, member, vp }) => {
-    const root = { name: 'root', private: true, workspaces: ['packages/*'] };
-    const scripts = {
-      dev: 'vite',
-      build: 'tsc && vite build 2>&1 | tee log',
-      ci: 'vp build && vite build',
-    };
-    writePkgAt(tmpDir, { ...root, scripts });
-    fs.writeFileSync(path.join(tmpDir, 'package-lock.json'), '{}');
-    fs.writeFileSync(
-      path.join(tmpDir, 'vite.config.ts'),
-      "import { sveltekit } from '@sveltejs/kit/vite';\nexport default { plugins: [sveltekit()] };\n",
-    );
-    if (index) {
-      fs.writeFileSync(path.join(tmpDir, 'index.html'), '');
-    }
-    const memberDir = path.join(tmpDir, 'packages/ui');
-    if (member) {
-      writePkgAt(memberDir, { name: 'ui', scripts });
-    }
-    const workspace = {
-      ...makeWorkspaceInfo(tmpDir, PackageManager.npm),
-      isMonorepo: true,
-      workspacePatterns: ['packages/*'],
-      packages: member ? [{ name: 'ui', path: 'packages/ui' }] : [],
-    };
-
-    rewriteMonorepo(workspace, true, true);
-    const directories = member ? [tmpDir, memberDir] : [tmpDir];
-    expect(
-      directories.map((directory) => readJson(path.join(directory, 'package.json')).scripts),
-    ).toEqual(member ? [scriptsWith(vp), scriptsWith('vp')] : [scriptsWith(vp)]);
-
-    // The same in a project that uses Vite+
-    writePkgAt(tmpDir, { ...root, scripts });
-    finalizeCoreMigrationForExistingVitePlus(workspace, true);
-    expect(readJson(path.join(tmpDir, 'package.json')).scripts).toEqual(scriptsWith(vp));
   });
 
   const defaultConfig = {

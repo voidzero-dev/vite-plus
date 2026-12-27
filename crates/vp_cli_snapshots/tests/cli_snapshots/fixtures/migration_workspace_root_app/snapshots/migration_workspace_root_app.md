@@ -29,7 +29,9 @@ the script names the root
   ],
   "type": "module",
   "scripts": {
-    "build": "vp -C . build"
+    "dev": "vp dev --port 3000",
+    "build": "vp -C . build",
+    "preview": "vp -C . preview"
   },
   "devDependencies": {
     "vite": "catalog:",
