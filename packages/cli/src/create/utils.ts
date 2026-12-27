@@ -332,11 +332,11 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
   }
 
   const lines: Array<string> = [];
-  if (!hasNodeModulesGitignoreLine(content)) {
+  const existing = gitignoreLines(content);
+  if (!existing.some(isNodeModulesRule)) {
     lines.push('node_modules');
   }
 
-  const existing = gitignoreLines(content);
   const missingDotenvLines = DOTENV_GITIGNORE_LINES.filter(
     (line) =>
       !existing.includes(line) ||
@@ -380,8 +380,8 @@ function gitignoreLines(content: string): Array<string> {
     .map((line) => line.replace(/ *\r?$/, ''));
 }
 
-function hasNodeModulesGitignoreLine(content: string): boolean {
-  return gitignoreLines(content).some((line) => /^(?:\*\*\/)?node_modules\/?$/.test(line));
+function isNodeModulesRule(line: string): boolean {
+  return /^(?:\*\*\/)?node_modules\/?$/.test(line);
 }
 
 function appendGitignoreLines(
@@ -409,7 +409,7 @@ export function appendMissingGitignorePatterns(
 ): Array<string> {
   const content = fs.readFileSync(gitignorePath, 'utf8');
   const existing = new Set(gitignoreLines(content));
-  const hasNodeModules = hasNodeModulesGitignoreLine(content);
+  const hasNodeModules = [...existing].some(isNodeModulesRule);
   const hasCoverage = [...existing].some((entry) =>
     /^!?(?:\*\*\/|\/)?coverage(?:\/|$)/.test(entry),
   );
@@ -423,7 +423,7 @@ export function appendMissingGitignorePatterns(
     if (line === '/coverage/' && hasCoverage) {
       continue;
     }
-    const present = hasNodeModulesGitignoreLine(line) ? hasNodeModules : existing.has(line);
+    const present = isNodeModulesRule(line) ? hasNodeModules : existing.has(line);
     // A new .env.* rule takes precedence over an earlier example exception.
     if (
       !present ||
