@@ -142,6 +142,23 @@ The migration also keeps a config that your Git hooks read without naming it. Wh
 
 Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files. Delete the JSON file when no other config `extends` it and no symlink leads to it. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first. Later `vp migrate --full` runs do not merge a kept JSON file again. If you change the file, they ask you to merge it manually. They recognize the file by a `// vp migrate: merged` comment in the Vite config, so if you delete the file, delete the comment too.
 
+## Oxlint and Oxfmt Configs That Cannot Merge
+
+`vp lint` and `vp fmt` read only the Vite config. If the settings of a package cannot move there, its `package.json` scripts still run `oxlint` or `oxfmt`, and migration keeps the config and the dependency. A package without its own config uses the one of the nearest package above it, or the one in the root. A command after `cd packages/web` uses the config of that package. Migration decides this for each package and each tool, in these cases:
+
+- The Vite config does not export an object that migration can edit, for example `export default createConfig()`.
+- The JSON config is invalid, or it `extends` a file that is missing or in `node_modules`.
+- Migration [leaves an `oxlint.config.ts` or `oxfmt.config.ts` alone](#oxlint-and-oxfmt-typescript-configs).
+- An existing Vite+ project has a config that this run does not merge. For example, `vp migrate --full` merges only the configs in the root, and it leaves a JSON config that a command names with `-c`.
+
+A warning names each config. Move its settings to the `lint` or `fmt` block, delete the file, then run `vp migrate` again. If the Vite config already has its own `lint` or `fmt` block, a JSON config does not keep the tool.
+
+Other steps wait for these settings:
+
+- Migration keeps the current Git hooks if the root keeps a tool or if a package keeps Oxfmt. Run `vp migrate --hooks` after you move the settings.
+- Migration keeps ESLint if the root keeps Oxlint, or if it cannot add a `lint` block to the Vite config.
+- `vp migrate` and `vp create` do not format the code if a package keeps Oxfmt.
+
 ## Pack Configuration
 
 `vp migrate` updates static `pack` objects in `vite.config.*` and exported objects in `tsdown.config.*` for [tsdown 0.23](https://github.com/rolldown/tsdown/releases/tag/v0.23.0). This also runs on existing Vite+ projects without `--full`, including workspace packages. Arrays and direct objects returned by `defineConfig` callbacks are supported. JSON tsdown configs receive the same updates after they merge into `vite.config.ts`.
@@ -302,7 +319,7 @@ What happens to each toolchain dependency, at a glance:
 | `@vitest/*`                    | Directly installed lockstep packages aligned to the bundled Vitest version (see [Vitest Ecosystem Packages](#vitest-ecosystem-packages)).                                   |
 | `@voidzero-dev/vite-plus-test` | Removed everywhere: dependencies, overrides, resolutions, and catalog aliases. Imports are rewritten to the current `vite-plus/test*` surface.                              |
 
-Vite+ bundles Oxlint, Oxfmt, tsdown, `@vitest/browser`, and `@vitest/browser-preview`, so migration removes their `devDependencies` entries. It keeps `oxlint` or `oxfmt` when an import of the package remains after the migration, such as `defineConfig` in an `oxlint.config.ts` that migration [left alone](#oxlint-and-oxfmt-typescript-configs), or when a lint-staged command that migration keeps runs the tool. A package that also lists one of them in `dependencies`, `optionalDependencies`, or `peerDependencies` keeps every declaration of it, including the development copy. Such a package publishes or runs the tool, and its consumers may not use Vite+. A tsdown plugin, for example, keeps `tsdown` as a peer and as the devDependency it tests against. Its `tsdown` imports also stay unchanged instead of moving to `vite-plus/pack`. Migration also keeps the catalog entries for these declarations, so a kept `catalog:` reference still resolves. A package also keeps `tsdown` for a script that [passes a config file to it](#package-script-rewrite-rules).
+Vite+ bundles Oxlint, Oxfmt, tsdown, `@vitest/browser`, and `@vitest/browser-preview`, so migration removes their `devDependencies` entries. It keeps `oxlint` or `oxfmt` when an import of the package remains after the migration, such as `defineConfig` in an `oxlint.config.ts` that migration [left alone](#oxlint-and-oxfmt-typescript-configs), when a lint-staged command that migration keeps runs the tool, or when a config of the tool [cannot merge](#oxlint-and-oxfmt-configs-that-cannot-merge). A package that also lists one of them in `dependencies`, `optionalDependencies`, or `peerDependencies` keeps every declaration of it, including the development copy. Such a package publishes or runs the tool, and its consumers may not use Vite+. A tsdown plugin, for example, keeps `tsdown` as a peer and as the devDependency it tests against. Its `tsdown` imports also stay unchanged instead of moving to `vite-plus/pack`. Migration also keeps the catalog entries for these declarations, so a kept `catalog:` reference still resolves. A package also keeps `tsdown` for a script that [passes a config file to it](#package-script-rewrite-rules).
 
 The same rule applies to the tools that migration replaces: ESLint and its plugins, Prettier with its plugins and shareable configs, lint-staged, tsup, tsx, oxnode, and ts-node. A package that keeps tsup also keeps its tsup config and scripts, because migration does not run `tsdown-migrate` there.
 

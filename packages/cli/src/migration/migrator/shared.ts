@@ -103,6 +103,22 @@ export interface RetainedImportDependencies {
   vitest: ReadonlySet<string>;
   /** Declared bundled dependencies and peers to keep in each package directory. */
   bundled: ReadonlyMap<string, ReadonlySet<string>>;
+  keptTools?: KeptOxcTools;
+}
+
+/**
+ * The configs that a run still moves to Vite configs. The first migration takes `all`. A later run
+ * retries the `pending` ones, and with `--full` it also takes those in the `root`.
+ */
+export type OxcMerges = 'all' | 'root' | 'pending' | 'none';
+
+/** The result of `findKeptOxcTools`. */
+export interface KeptOxcTools {
+  /** The tools (`oxlint`, `oxfmt`) that the commands in each project directory still need. */
+  byProject: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The tools for a command in any directory of the workspace. */
+  inDirectory: (dir: string) => ReadonlySet<string> | undefined;
+  warnings: ReadonlyArray<string>;
 }
 
 export const DISABLED_IMPORT_RULE_CONFIG = JSON.stringify({ enabled: false, overrides: [] });

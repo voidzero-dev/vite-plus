@@ -23,9 +23,11 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  pnpm <version>
 • 1 file had imports rewritten
 ! Warnings:
+  - Kept oxlint because `vp lint` does not read .oxlintrc.json. Scripts that use it still run oxlint. Move the settings to the `lint` block of the Vite config in the same directory, then run `vp migrate` again.
+  - Kept oxfmt because `vp fmt` does not read .oxfmtrc.json. Scripts that use it still run oxfmt. Move the settings to the `fmt` block of the Vite config in the same directory, then run `vp migrate` again.
   - Failed to merge .oxlintrc.json into vite.config.ts
   - Failed to merge .oxfmtrc.json into vite.config.ts
-  - Failed to merge staged config into vite.config.ts
+  - Skipped git hooks setup because `vp check` would not read all Oxlint and Oxfmt settings. After you move them, run `vp migrate --hooks`.
   - Vitest v5: 1 review item
 
 vite.config.ts
@@ -33,7 +35,6 @@ vite.config.ts
     Docs: https://viteplus.dev/guide/vitest-v5#resolve-migration-findings
 → Manual follow-up:
   - Please complete the merge manually and follow the instructions in the documentation: https://viteplus.dev/config/
-  - Please add staged config to vite.config.ts manually, see https://viteplus.dev/guide/migrate#lint-staged
 ```
 
 ## `vpt print-file vite.config.ts`

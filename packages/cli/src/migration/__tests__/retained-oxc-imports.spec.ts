@@ -111,7 +111,7 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
         devDependencies: declares ? { oxlint: 'catalog:' } : {},
       });
     }
-    write('packages/app/oxlint.config.ts', "import { defineConfig } from 'oxlint';");
+    write('packages/app/index.ts', "import { defineConfig } from 'oxlint';");
     write('packages/config/index.ts', "import { defineConfig } from 'oxlint';");
 
     rewriteMonorepo(workspace(['packages/app', 'packages/config', 'packages/lib']), true, true);
