@@ -218,6 +218,10 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
       { 'app/package.json': '{ "scripts": { "format": "prettier --write ." } }' },
     ],
     [
+      'a project through combined short options',
+      { 'package.json': '{ "scripts": { "format:check": "npx prettier -uc ." } }' },
+    ],
+    [
       'a workspace package next to Oxfmt',
       { 'app/.prettierrc': '{}', 'vite.config.ts': 'export default { fmt: { semi: false } };' },
     ],
@@ -265,6 +269,31 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
       'staged files',
       { 'package.json': '{ "lint-staged": { "*": "prettier --write --ignore-unknown" } }' },
     ],
+    ...['', 'app/'].flatMap((dir): Array<[string, Record<string, string>]> => {
+      const rules = '{ "*.ts": "prettier --write --no-semi" }';
+      return [
+        [
+          `the files of a rule in ${dir}package.json`,
+          { [`${dir}package.json`]: `{ "lint-staged": ${rules} }` },
+        ],
+        [
+          `the files of a rule in ${dir}.lintstagedrc.json`,
+          { [`${dir}.lintstagedrc.json`]: rules },
+        ],
+        [`the files of a rule in ${dir}.lintstagedrc`, { [`${dir}.lintstagedrc`]: rules }],
+        [
+          `the files of a rule in ${dir}.lintstagedrc with YAML`,
+          { [`${dir}.lintstagedrc`]: "'*.ts': prettier --write --no-semi\n" },
+        ],
+        [
+          `the files of a rule in ${dir}lint-staged.config.js`,
+          {
+            [`${dir}lint-staged.config.js`]:
+              "export default { '*.ts': (files) => `prettier --write ${files.join(' ')}` };",
+          },
+        ],
+      ];
+    }),
     [
       'a project without static settings',
       {
@@ -314,6 +343,8 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
   it.each([
     ['the project', 'package.json', '--write', false],
     ['a workspace package', 'app/package.json', '-w', false],
+    ['the project', 'package.json', '-uwl', false],
+    ['the project', 'package.json', '-uc', true],
     ['the project', 'package.json', '--check', true],
     ['a workspace package', 'app/package.json', '--check', true],
   ])(
@@ -328,6 +359,28 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
       ]);
     },
   );
+
+  it.each([
+    [
+      'lint-staged.config.mjs',
+      "export default { '*.ts': 'prettier --write' };",
+      '// TODO: migrate to oxfmt',
+      '--no-fmt',
+    ],
+    ['.lintstagedrc.yml', "'*.ts': prettier --write", "# '*.ts': vp fmt", '--no-fmt'],
+    ['.lintstagedrc', "'*.ts': prettier --write", '# oxfmt', '--no-fmt'],
+    [
+      'lint-staged.config.mjs',
+      "export default { '*.ts': 'eslint --fix' };",
+      "// '*.ts': 'prettier --write',",
+      '',
+    ],
+    ['.lintstagedrc.yml', "'*.ts': eslint --fix", "# '*.ts': prettier --write", ''],
+  ])('ignores a comment in %s with %s: %s', (file, config, comment, option) => {
+    const message = suggest({ [file]: `${config}\n` });
+    expect(message).toEqual([expect.stringContaining(`\`vp check --fix ${option}`.trim() + '`')]);
+    expect(suggest({ [file]: `${comment}\n${config}\n` })).toEqual(message);
+  });
 
   it.each<[string, Record<string, string>]>([
     ['Prettier is only a dependency', {}],
@@ -348,6 +401,28 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
           "scripts": { "format": "vp -C . format", "docs": "prettier --write docs" },
           "devDependencies": { "prettier": "^3.0.0" }
         }`,
+      },
+    ],
+    [
+      'lint-staged runs Oxfmt',
+      {
+        '.prettierrc': '{}',
+        '.lintstagedrc.json': '{ "*.ts": "vp fmt", "*.md": "prettier --write" }',
+      },
+    ],
+    [
+      'lint-staged runs Oxfmt without Vite+',
+      { '.lintstagedrc.json': '{ "*.ts": "npx oxfmt", "*.md": "prettier --write" }' },
+    ],
+    [
+      'code only imports Prettier',
+      {
+        'package.json': `{
+          "scripts": { "generate": "node generate.mjs" },
+          "lint-staged": { "*": "vp check --fix" },
+          "devDependencies": { "prettier": "^3.0.0" }
+        }`,
+        'generate.mjs': "import { format } from 'prettier';",
       },
     ],
     [

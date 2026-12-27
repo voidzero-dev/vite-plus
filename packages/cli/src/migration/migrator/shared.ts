@@ -15,7 +15,7 @@ import {
 } from '../../utils/constants.ts';
 import { isJsonObject, parseJsonObject } from '../../utils/json-value.ts';
 import type { JsonObject, JsonValue } from '../../utils/json.ts';
-import { readJsonFile } from '../../utils/json.ts';
+import { isJsonFile, readJsonFile, readJsonValue } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
@@ -611,6 +611,45 @@ export function readPackageJsonIfExists(packageJsonPath: string): DependencyBag 
   }
 }
 
+/** The commands in a scripts or lint-staged record. */
+export function recordCommands(record: JsonValue | undefined): Array<string> {
+  if (!isPlainRecord(record)) {
+    return [];
+  }
+  return Object.values(record)
+    .flatMap((value) => (Array.isArray(value) ? value : [value]))
+    .filter((command): command is string => typeof command === 'string');
+}
+
+export function lintStagedJsonFiles(dir: string): Array<string> {
+  return LINT_STAGED_JSON_CONFIG_FILES.flatMap((name) => {
+    const file = path.join(dir, name);
+    return fs.existsSync(file) && isJsonFile(file) ? [file] : [];
+  });
+}
+
+/** The scripts or the lint-staged rules of a package. */
+export interface CommandRecord {
+  file: string;
+  /** The field of package.json. A lint-staged config file has none. */
+  field?: 'scripts' | 'lint-staged';
+  record: JsonObject;
+}
+
+/** Read the scripts and lint-staged rules of the package in `dir`, also from JSON config files. */
+export function readCommandRecords(dir: string): Array<CommandRecord> {
+  const packageJsonPath = path.join(dir, 'package.json');
+  const pkg: JsonObject | undefined = readPackageJsonIfExists(packageJsonPath);
+  return [
+    ...(['scripts', 'lint-staged'] as const).map((field) => ({
+      file: packageJsonPath,
+      field,
+      record: pkg?.[field],
+    })),
+    ...lintStagedJsonFiles(dir).map((file) => ({ file, record: readJsonValue(file) })),
+  ].flatMap(({ record, ...source }) => (isPlainRecord(record) ? [{ ...source, record }] : []));
+}
+
 export function pinnedPackageManagerVersion(pkg: {
   packageManager?: string;
   devEngines?: { packageManager?: unknown };
@@ -768,12 +807,13 @@ export function rewriteScriptMap(
 export function rewritePackageScriptFields(
   pkg: { scripts?: Scripts; 'lint-staged'?: StagedCommands },
   rewrite: NativeScriptRewrite,
+  rewriteStaged = rewrite,
 ): boolean {
   const scripts = pkg.scripts && rewriteScriptMap(pkg.scripts, rewrite);
   if (scripts) {
     pkg.scripts = scripts;
   }
-  const staged = pkg['lint-staged'] && rewriteScriptMap(pkg['lint-staged'], rewrite);
+  const staged = pkg['lint-staged'] && rewriteScriptMap(pkg['lint-staged'], rewriteStaged);
   if (staged) {
     pkg['lint-staged'] = staged;
   }
