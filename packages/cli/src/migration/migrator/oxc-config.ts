@@ -11,7 +11,7 @@ import type {
 } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
-import { hasConfigKey, parseLiteralCommands, ResolverFactory } from '../../../binding/index.js';
+import { parseLiteralCommands, ResolverFactory } from '../../../binding/index.js';
 import {
   createDefaultVitePlusLintConfig,
   VITE_PLUS_OXLINT_PLUGIN_SPECIFIER,
@@ -30,6 +30,7 @@ import {
   includeInCompositeProjects,
 } from '../../utils/tsconfig.ts';
 import { isString, objectProperty, parseSource, propertyName } from '../ast-utils.ts';
+import { hasConfigBlock, moveAfterSpreads } from '../config-spread.ts';
 import type { ConfigFiles } from '../detector.ts';
 import {
   detectConfigs,
@@ -119,7 +120,7 @@ function planOxcConfig(
     if (isConnected(viteConfigPath, filename)) {
       return undefined;
     }
-    if (hasConfigKey(viteConfigPath, tool.configKey)) {
+    if (hasConfigBlock(viteConfigPath, tool.configKey)) {
       defaults = readInjectedDefaults(viteConfigPath, tool.configKey);
       if (!defaults) {
         return {
@@ -418,7 +419,7 @@ function connectOxcConfig(
   let content: string | undefined;
   try {
     if (result.updated) {
-      const merged = moveAfterSpreads(viteConfigPath, result.content, tool, name);
+      const merged = moveAfterSpreads(viteConfigPath, result.content, tool.configKey);
       const importLine = `import ${module} from '${configSpecifier(file)}';`;
       content = needsType
         ? bindTypedConfig(editor, merged, { importLine, module, name, typed, tool })
@@ -481,22 +482,6 @@ function printLintBlock(
     );
   }
   return `{\n${fields.map((field) => `  ${field},`).join('\n')}\n}`;
-}
-
-/** Move the new block after the last spread, such as a shared config with its own block. */
-function moveAfterSpreads(file: string, source: string, tool: OxcTool, name: string): string {
-  const editor = new SourceEditor(file, source);
-  editor.visit({
-    ObjectExpression: (object) => {
-      const block = objectProperty(object, tool.configKey);
-      const spread = object.properties.findLast(({ type }) => type === 'SpreadElement');
-      if (block && spread && spread.start > block.start && editor.text(block).includes(name)) {
-        editor.remove(object, block);
-        editor.edit(spread.end, spread.end, `, ${editor.text(block)}`);
-      }
-    },
-  });
-  return editor.finish().content;
 }
 
 /**
@@ -906,7 +891,7 @@ function readOxcConfigState(
   const viteConfigPath = configs.viteConfig && path.join(projectPath, configs.viteConfig);
   if (
     viteConfigPath &&
-    hasConfigKey(viteConfigPath, tool.configKey) &&
+    hasConfigBlock(viteConfigPath, tool.configKey) &&
     // The first migration deletes a JSON config next to several blocks.
     !(merges === 'all' ? readInjectedDefaults : hasOnlyInjectedDefaults)(
       viteConfigPath,
@@ -925,7 +910,7 @@ function readOxcConfigState(
     merges !== 'none' &&
     !!jsonConfig &&
     !!viteConfigPath &&
-    !hasConfigKey(viteConfigPath, tool.configKey) &&
+    !hasConfigBlock(viteConfigPath, tool.configKey) &&
     hasPendingOxlintMarker(viteConfigPath, jsonConfig);
   // Migration leaves the config of a tool that the package runs at runtime.
   const canMerge =

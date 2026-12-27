@@ -283,13 +283,15 @@ pub fn rewrite_scripts(scripts_json: String, rules_yaml: String) -> Result<Optio
 /// # Arguments
 ///
 /// * `scripts_json` - The scripts section as a JSON string
+/// * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
 ///
 /// # Returns
 ///
 /// * `updated` - The updated scripts JSON string, or `null` if no changes were made
 #[napi]
-pub fn rewrite_eslint(scripts_json: String) -> Result<Option<String>> {
-    let updated = vp_migration::rewrite_eslint(&scripts_json).map_err(anyhow::Error::from)?;
+pub fn rewrite_eslint(scripts_json: String, appends_files: bool) -> Result<Option<String>> {
+    let updated =
+        vp_migration::rewrite_eslint(&scripts_json, appends_files).map_err(anyhow::Error::from)?;
     Ok(updated)
 }
 
@@ -301,20 +303,22 @@ pub fn rewrite_eslint(scripts_json: String) -> Result<Option<String>> {
 /// # Arguments
 ///
 /// * `scripts_json` - The scripts section as a JSON string
+/// * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
 ///
 /// # Returns
 ///
 /// * `updated` - The updated scripts JSON string, or `null` if no changes were made
 #[napi]
-pub fn rewrite_prettier(scripts_json: String) -> Result<Option<String>> {
-    let updated = vp_migration::rewrite_prettier(&scripts_json).map_err(anyhow::Error::from)?;
+pub fn rewrite_prettier(scripts_json: String, appends_files: bool) -> Result<Option<String>> {
+    let updated = vp_migration::rewrite_prettier(&scripts_json, appends_files)
+        .map_err(anyhow::Error::from)?;
     Ok(updated)
 }
 
 /// Whether a script has a command that `rewrite_prettier` leaves on Prettier.
 #[napi]
-pub fn keeps_prettier(script: String) -> bool {
-    vp_migration::keeps_prettier(&script)
+pub fn keeps_prettier(script: String, appends_files: bool) -> bool {
+    vp_migration::keeps_prettier(&script, appends_files)
 }
 
 /// Result of merging JSON config into vite config
@@ -431,6 +435,14 @@ pub fn upsert_json_config(
 pub fn has_config_key(vite_config_path: String, config_key: String) -> Result<bool> {
     let content = std::fs::read_to_string(&vite_config_path).map_err(anyhow::Error::from)?;
     Ok(vp_migration::has_config_key(&content, &config_key).map_err(anyhow::Error::from)?)
+}
+
+/// Whether a bare `vp dev`, `vp build`, or `vp preview` can pick another package than the one in
+/// this directory, where Vite runs in place.
+#[napi]
+pub fn can_pick_another_package(directory: String) -> bool {
+    vt_path::AbsolutePathBuf::new(directory.into())
+        .is_some_and(|directory| vp_app_target::can_pick_another_package(&directory))
 }
 
 /// Remove a top-level key from a recognized Vite config object.

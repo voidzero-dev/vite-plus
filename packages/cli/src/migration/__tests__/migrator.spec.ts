@@ -983,6 +983,87 @@ describe('rewritePackageJson', () => {
   });
 });
 
+const workspaceRootScripts = {
+  dev: 'vite --port 3000',
+  build: 'tsc && vite build',
+  // An existing `vp` command stays.
+  ci: 'vp build && vite build',
+  ui: 'cd packages/ui && vite build',
+};
+
+const migratedWorkspaceRootScripts = (vp: string) => ({
+  dev: 'vp dev --port 3000',
+  build: `tsc && ${vp} build`,
+  ci: `vp build && ${vp} build`,
+  ui: 'cd packages/ui && vp build',
+});
+
+// In a workspace root, `vp build` without arguments can pick another package.
+describe('Vite scripts in a workspace root', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-workspace-root-scripts-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    { name: 'names a root whose plugin supplies the entry', vp: 'vp -C .' },
+    {
+      name: 'names the root if `defaultPackage` is another package',
+      vp: 'vp -C .',
+      hasDefaultPackage: true,
+    },
+    {
+      name: 'names the root if pnpm settings move out of package.json',
+      vp: 'vp -C .',
+      packageManager: PackageManager.pnpm,
+      settings: { pnpm: { overrides: { react: '19.0.0' } } },
+    },
+    { name: 'keeps the root implicit if it has an index.html', vp: 'vp', hasIndex: true },
+    { name: 'keeps the root implicit without other packages', vp: 'vp', members: [] },
+  ])('$name', ({ vp, hasDefaultPackage, hasIndex, members = ['ui'], ...options }) => {
+    const { packageManager = PackageManager.npm, settings } = options;
+    const scripts = workspaceRootScripts;
+    const root = { name: 'root', private: true, workspaces: ['packages/*'], scripts };
+    writePkgAt(tmpDir, { ...root, ...settings });
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      `import { sveltekit } from '@sveltejs/kit/vite';
+export default { ${hasDefaultPackage ? "defaultPackage: './packages/ui', " : ''}plugins: [sveltekit()] };
+`,
+    );
+    if (hasDefaultPackage || hasIndex) {
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), '');
+    }
+    for (const member of members) {
+      writePkgAt(path.join(tmpDir, 'packages', member), { name: member, scripts });
+    }
+    const workspace = {
+      ...makeWorkspaceInfo(tmpDir, packageManager),
+      isMonorepo: true,
+      workspacePatterns: ['packages/*'],
+      packages: members.map((member) => ({ name: member, path: `packages/${member}` })),
+    };
+    const readScripts = (directory: string) =>
+      readJson(path.join(tmpDir, directory, 'package.json')).scripts;
+
+    rewriteMonorepo(workspace, true, true);
+    expect(readScripts('.')).toEqual(migratedWorkspaceRootScripts(vp));
+    for (const member of members) {
+      expect(readScripts(`packages/${member}`)).toEqual(migratedWorkspaceRootScripts('vp'));
+    }
+
+    // The same in a project that already uses Vite+.
+    writePkgAt(tmpDir, root);
+    finalizeCoreMigrationForExistingVitePlus(workspace, true);
+    expect(readScripts('.')).toEqual(migratedWorkspaceRootScripts(vp));
+  });
+});
+
 describe('runtime tsdown scripts in a workspace', () => {
   let tmpDir: string;
 
@@ -1763,6 +1844,49 @@ describe('rewriteEslintPackageJson', () => {
         /^Kept devDependencies in .*plugin\/package\.json .*: eslint \(.*\), @types\/eslint \(.*\), @typescript-eslint\/rule-tester \(.*rule\.test\.ts\)\./,
       ),
     ]);
+  });
+
+  it.each([
+    { type: '*.json', result: 'covers it', kept: true },
+    { type: '*.yml', result: 'covers some of the files', kept: true },
+    { type: '*.css', result: 'does not cover it', kept: false },
+    { type: '*.md', result: 'cannot be loaded', kept: true },
+  ])('handles a rule for $type if the ESLint config $result', async ({ type, kept }) => {
+    const pattern = type.replace(/\w+$/, '{ts,$&}');
+    const pkg = {
+      scripts: { lint: 'eslint .' },
+      devDependencies: { eslint: '^9.0.0', 'eslint-plugin-jsonc': '^2.0.0' },
+      'lint-staged': { [pattern]: ['eslint --fix'], '*.vue': 'eslint --fix' },
+    };
+    const pkgPath = writePkg(pkg);
+    const configPath = path.join(tmpDir, 'eslint.config.js');
+    fs.writeFileSync(
+      configPath,
+      "export default [{ files: ['src/locales/*.yml'] }, { files: ['**/*.js'] }];\n",
+    );
+    installPackage('eslint');
+    writeWorkspaceFile(
+      'node_modules/eslint/bin/eslint.js',
+      "console.log({ 'file.json': '{}', 'file.md': process.exit }[process.argv[3]]?.(2));",
+    );
+    const report = createMigrationReport();
+
+    await migrateEslintToOxlint(tmpDir, false, undefined, undefined, { silent: true, report });
+
+    const converted = 'vp lint --no-error-on-unmatched-pattern --fix';
+    expect(readJson(pkgPath)).toEqual({
+      scripts: { lint: 'vp lint .' },
+      ...(kept && { devDependencies: pkg.devDependencies }),
+      'lint-staged': { [pattern]: [kept ? 'eslint --fix' : converted], '*.vue': converted },
+    });
+    expect(fs.existsSync(configPath)).toBe(kept);
+    expect(report.warnings).toEqual(
+      kept
+        ? [
+            `Kept eslint and its config for package.json lint-staged "${pattern}", because vp lint does not support ${type} files.`,
+          ]
+        : [],
+    );
   });
 
   it.each([
@@ -17773,8 +17897,8 @@ export default defineConfig({ fmt: sharedFmt });
     expect(fs.readFileSync(tsdownConfigPath, 'utf8')).toContain("from 'vite-plus/pack'");
   });
 
-  it('rejects wiring pack when an aliased spread object mutates pack', () => {
-    const caseDir = path.join(tmpDir, 'aliased-spread-pack-mutation');
+  it('rejects wiring pack when an alias of the returned config mutates pack', () => {
+    const caseDir = path.join(tmpDir, 'aliased-config-pack-mutation');
     const viteConfigPath = path.join(caseDir, 'vite.config.ts');
     const tsdownConfigPath = path.join(caseDir, 'tsdown.config.ts');
     const viteConfig = `import { defineConfig } from 'vite-plus';
@@ -17782,7 +17906,9 @@ export default defineConfig({ fmt: sharedFmt });
 const base = {};
 const alias = base;
 alias.pack = undefined;
-export default defineConfig({ ...base });
+export default defineConfig(() => {
+  return base;
+});
 `;
     const tsdownConfig =
       "import { defineConfig } from 'tsdown';\nexport default defineConfig({ entry: ['src/cli.ts'], format: ['cjs'] });\n";
@@ -17792,7 +17918,7 @@ export default defineConfig({ ...base });
       path.join(caseDir, 'package.json'),
       JSON.stringify(
         {
-          name: 'aliased-spread-pack-mutation',
+          name: 'aliased-config-pack-mutation',
           scripts: { build: 'tsdown' },
           devDependencies: { 'vite-plus': 'latest', tsdown: '0.22.14' },
         },

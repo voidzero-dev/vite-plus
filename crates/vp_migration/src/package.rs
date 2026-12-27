@@ -96,16 +96,20 @@ fn transform_scripts_json(
 ///
 /// Uses brush-parser to parse shell commands, so it correctly handles env var prefixes,
 /// compound commands (`&&`, `||`, `|`), and quoted arguments.
-pub fn rewrite_eslint(scripts_json: &str) -> Result<Option<String>, Error> {
-    transform_scripts_json(scripts_json, rewrite_eslint_script)
+///
+/// `appends_files`: the scripts are lint-staged rules, which always get file names.
+pub fn rewrite_eslint(scripts_json: &str, appends_files: bool) -> Result<Option<String>, Error> {
+    transform_scripts_json(scripts_json, |script| rewrite_eslint_script(script, appends_files))
 }
 
 /// Rewrite Prettier scripts in JSON content: rename `prettier` → `vp fmt` and strip Prettier-only flags.
 ///
 /// Uses brush-parser to parse shell commands, so it correctly handles env var prefixes,
 /// compound commands (`&&`, `||`, `|`), and quoted arguments.
-pub fn rewrite_prettier(scripts_json: &str) -> Result<Option<String>, Error> {
-    transform_scripts_json(scripts_json, rewrite_prettier_script)
+///
+/// `appends_files`: the scripts are lint-staged rules, which always get file names.
+pub fn rewrite_prettier(scripts_json: &str, appends_files: bool) -> Result<Option<String>, Error> {
+    transform_scripts_json(scripts_json, |script| rewrite_prettier_script(script, appends_files))
 }
 
 /// rewrite scripts json content using rules from `rules_yaml`
@@ -189,12 +193,20 @@ mod tests {
 
     #[test]
     fn eslint_preserves_conditional_redirects() {
-        assert_conditional_redirects(crate::rewrite_eslint, "eslint --cache .", "vp lint .");
+        assert_conditional_redirects(
+            |scripts| crate::rewrite_eslint(scripts, false),
+            "eslint --cache .",
+            "vp lint .",
+        );
     }
 
     #[test]
     fn prettier_preserves_conditional_redirects() {
-        assert_conditional_redirects(crate::rewrite_prettier, "prettier --write .", "vp fmt .");
+        assert_conditional_redirects(
+            |scripts| crate::rewrite_prettier(scripts, false),
+            "prettier --write .",
+            "vp fmt .",
+        );
     }
 
     #[test]
@@ -238,6 +250,59 @@ mod tests {
         ] {
             let actual = rewrite_script(input, &rules);
             assert_eq!(actual, expected);
+            assert_eq!(rewrite_script(&actual, &rules), actual);
+        }
+    }
+
+    #[test]
+    fn name_the_workspace_root_for_vite() {
+        let rules = ast_grep::load_rules(concat!(
+            include_str!("../../../packages/cli/rules/vite-workspace-root.yml"),
+            include_str!("../../../packages/cli/rules/vite-tools.yml"),
+        ))
+        .unwrap();
+        for (input, expected) in [
+            ("vite", "vp -C . dev"),
+            ("vite dev", "vp -C . dev"),
+            ("vite serve", "vp -C . dev"),
+            ("vite build", "vp -C . build"),
+            ("vite preview", "vp -C . preview"),
+            ("vite build --", "vp -C . build --"),
+            ("tsc && vite build 2>&1 | tee log", "tsc && vp -C . build 2>&1 | tee log"),
+            ("vite build && vite preview", "vp -C . build && vp -C . preview"),
+            ("NODE_ENV=a vite build", "NODE_ENV=a vp -C . build"),
+            ("cross-env NODE_ENV=a vite build", "cross-env NODE_ENV=a vp -C . build"),
+            ("bunx --bun vite build", "bunx --bun vp -C . build"),
+            // These can be empty.
+            ("vite build $ARGS $(cat a)", "vp -C . build $ARGS $(cat a)"),
+            ("vite build -- \"$@\"", "vp -C . build -- \"$@\""),
+            // The variable can hold the subcommand.
+            ("vite $COMMAND", "vp $COMMAND"),
+            // Vite+ picks no package for a command with arguments.
+            ("vite --port 3000", "vp dev --port 3000"),
+            ("vite --port $PORT", "vp dev --port $PORT"),
+            ("vite .", "vp dev ."),
+            ("vite serve --host", "vp dev --host"),
+            ("vite build --ssr", "vp build --ssr"),
+            ("vite --mode vite build", "vp build --mode vite"),
+            ("vite build -- --ssr", "vp build -- --ssr"),
+            ("vite build \"$DIR\"", "vp build \"$DIR\""),
+            // `cd` selects the package.
+            ("cd apps/web && vite", "cd apps/web && vp dev"),
+            ("cd ./web; vite build 2>&1 | tee log", "cd ./web; vp build 2>&1 | tee log"),
+            ("(cd web && vite build)", "(cd web && vp build)"),
+            ("cd web && tsc && cd .. && vite build", "cd web && tsc && cd .. && vp -C . build"),
+            ("(cd web && tsc) && vite build", "(cd web && tsc) && vp -C . build"),
+            ("cd web && node api.js & vite", "cd web && node api.js & vp -C . dev"),
+            // An existing `vp` command may be meant to pick a package.
+            ("vp build && vite build", "vp build && vp -C . build"),
+            ("vite optimize", "vp optimize"),
+            ("vite --version", "vp --version"),
+            ("vitest", "vp test"),
+            ("echo vite", "echo vite"),
+        ] {
+            let actual = rewrite_script(input, &rules);
+            assert_eq!(actual, expected, "{input}");
             assert_eq!(rewrite_script(&actual, &rules), actual);
         }
     }
@@ -698,7 +763,7 @@ fix: vp pack
   "build": "vite build"
 }
         "#;
-        let updated = rewrite_eslint(scripts_json).expect("failed to rewrite eslint");
+        let updated = rewrite_eslint(scripts_json, false).expect("failed to rewrite eslint");
         assert!(updated.is_some());
         assert_eq!(
             updated.unwrap(),
@@ -721,7 +786,7 @@ fix: vp pack
   "build": "vite build"
 }
         "#;
-        let updated = rewrite_eslint(scripts_json).expect("failed to rewrite eslint");
+        let updated = rewrite_eslint(scripts_json, false).expect("failed to rewrite eslint");
         assert!(updated.is_none());
     }
 
@@ -733,17 +798,17 @@ fix: vp pack
   "*.ts": "eslint --cache --fix"
 }
         "#;
-        let updated = rewrite_eslint(scripts_json).expect("failed to rewrite eslint");
+        let updated = rewrite_eslint(scripts_json, true).expect("failed to rewrite eslint");
         assert!(updated.is_some());
         assert_eq!(
             updated.unwrap(),
             r#"
 {
   "*.js": [
-    "vp lint --fix",
+    "vp lint --no-error-on-unmatched-pattern --fix",
     "oxfmt --fix"
   ],
-  "*.ts": "vp lint --fix"
+  "*.ts": "vp lint --no-error-on-unmatched-pattern --fix"
 }
         "#
             .trim()
@@ -759,7 +824,7 @@ fix: vp pack
   "build": "vite build"
 }
         "#;
-        let updated = rewrite_prettier(scripts_json).expect("failed to rewrite prettier");
+        let updated = rewrite_prettier(scripts_json, false).expect("failed to rewrite prettier");
         assert!(updated.is_some());
         assert_eq!(
             updated.unwrap(),
@@ -782,7 +847,7 @@ fix: vp pack
   "build": "vite build"
 }
         "#;
-        let updated = rewrite_prettier(scripts_json).expect("failed to rewrite prettier");
+        let updated = rewrite_prettier(scripts_json, false).expect("failed to rewrite prettier");
         assert!(updated.is_none());
     }
 
@@ -794,17 +859,17 @@ fix: vp pack
   "*.ts": "prettier --write --single-quote"
 }
         "#;
-        let updated = rewrite_prettier(scripts_json).expect("failed to rewrite prettier");
+        let updated = rewrite_prettier(scripts_json, true).expect("failed to rewrite prettier");
         assert!(updated.is_some());
         assert_eq!(
             updated.unwrap(),
             r#"
 {
   "*.js": [
-    "vp fmt",
+    "vp fmt --no-error-on-unmatched-pattern",
     "eslint --fix"
   ],
-  "*.ts": "vp fmt"
+  "*.ts": "vp fmt --no-error-on-unmatched-pattern"
 }
         "#
             .trim()

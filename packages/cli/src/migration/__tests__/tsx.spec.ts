@@ -2035,7 +2035,7 @@ describe('migrateTsxToVpx', () => {
   it('removes the tsx dependency of a package when the kept commands run elsewhere', () => {
     write('package.json', {
       private: true,
-      scripts: { calc: "tsx -e 'run()'", seed: 'tsx seed.ts -w | cat' },
+      scripts: { calc: "vp -C . build && tsx -e 'run()'", seed: 'tsx seed.ts -w | cat' },
       devDependencies: { tsx: '^4.20.0' },
     });
     write('packages/app/gen.ts', 'export {};\n');

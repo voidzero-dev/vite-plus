@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
+import { braceExpand } from 'minimatch';
 import type { OxlintConfig } from 'oxlint';
 import { coerce, isLessThan, satisfies, tryParse } from 'verkit';
 
@@ -664,6 +665,44 @@ export function readCommandRecords(dir: string): Array<CommandRecord> {
     })),
     ...lintStagedJsonFiles(dir).map((file) => ({ file, record: readJsonValue(file) })),
   ].flatMap(({ record, ...source }) => (isPlainRecord(record) ? [{ ...source, record }] : []));
+}
+
+/** The name of a script or lint-staged rule in a message. */
+export const commandName = (
+  { file, field }: { file: string; field?: string },
+  key: string,
+  rootDir: string,
+): string => `${[displayRelative(file, rootDir), field].filter(Boolean).join(' ')} "${key}"`;
+
+const toBraces = (options: Array<string>) =>
+  options.length > 1 ? `{${options.join(',')}}` : options[0];
+
+/**
+ * The file types and names in a lint-staged pattern, such as `*.js` and `*.wxs` for
+ * `src/**\/*.{js,wxs}`. A pattern such as `*` has none.
+ */
+export function listFileTypes(pattern: string): Array<string> {
+  // `!dist/**` only leaves files out.
+  if (/^!(?!\()/.test(pattern)) {
+    return [];
+  }
+  let braces = pattern
+    .replaceAll(/\s/g, '')
+    .replaceAll(/\[(\w+)\]/g, (_, letters: string) => toBraces(letters.split('')));
+  // Replace the inner groups first, as in `@(js|ts?(x))`.
+  for (let previous = ''; previous !== braces;) {
+    previous = braces;
+    braces = braces.replaceAll(
+      /([?*@+]?)(?<!!)\(([^()]*)\)/g,
+      (_, quantifier: string, options: string) =>
+        toBraces([...(/[?*]/.test(quantifier) ? [''] : []), ...options.split('|')]),
+    );
+  }
+  const types = braceExpand(braces).map((file) =>
+    path.posix.basename(file).replace(/^.*[*?[\](){}!]/, '*'),
+  );
+  // `*.?([cm])[jt]s?(x)` also gives `*.mtsx`, which no tool supports.
+  return [...new Set(types)].filter((type) => !/^\*[^.]*$|\.[cm][jt]sx$/.test(type));
 }
 
 export function pinnedPackageManagerVersion(pkg: {

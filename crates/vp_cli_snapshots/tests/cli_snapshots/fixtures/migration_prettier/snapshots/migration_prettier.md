@@ -26,6 +26,8 @@ check prettier removed and scripts rewritten
     "build": "vp build",
     "format": "vp fmt .",
     "format:check": "vp fmt --check .",
+    "format:list": "vp fmt .",
+    "format:ci": "vp fmt --no-error-on-unmatched-pattern --list-different .",
     "generate": "node generate.js | vp fmt --stdin-filepath types.ts > src/types.ts",
     "prepare": "vp config"
   },

@@ -671,7 +671,11 @@ export function installGitHooks(
       const updated = rewriteScriptMap(stagedConfig, (serialized) =>
         rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
       );
-      if (!mergeStagedConfigToViteConfig(projectPath, updated ?? stagedConfig, silent, report)) {
+      if (
+        !mergeStagedConfigToViteConfig(projectPath, updated ?? stagedConfig, silent, report, {
+          isDefault: pkg['lint-staged'] === undefined,
+        })
+      ) {
         return false;
       }
     }

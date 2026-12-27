@@ -23,3 +23,43 @@ steps = [
   { argv = ["vp", "run", "schema"], snapshot = false },
   { argv = ["vpt", "print-file", "dist/schema.json", "src/schema.json"], comment = "the script writes formatted JSON and leaves its source alone" },
 ]
+
+[[case]]
+name = "migration_prettier_after_spread"
+vp = "global"
+comment = "The converted options go after a spread that can also set `fmt`, and .oxfmtrc.json stays for a check."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+const shared = { fmt: { semi: false } };
+
+export default {
+  ...shared,
+  base: '/app/',
+};
+'''], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vpt", "print-file", ".oxfmtrc.json"],
+  ["vpt", "stat-file", ".prettierrc.json", "--assert", "missing"],
+]
+
+[[case]]
+name = "migration_prettier_keeps_script_without_files"
+vp = "global"
+local-registry = true
+# The script needs a POSIX shell.
+skip-platforms = ["windows"]
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "scripts.format:changed", "prettier $(git diff --cached --name-only) --write --list-different"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-hooks"], comment = "keep Prettier for a script that formats the staged files" },
+  ["vpt", "print-file", "package.json"],
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "src/one.json", "{\"a\":1}\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "src/two.json", "{\"b\":2}\n"], snapshot = false },
+  { argv = ["sh", "-c", "! vp run format:changed"], snapshot = false },
+  { argv = ["vpt", "print-file", "src/one.json", "src/two.json"], comment = "with no staged files, the script fails and formats nothing" },
+  { argv = ["git", "add", "src/one.json"], snapshot = false },
+  { argv = ["vp", "run", "format:changed"], snapshot = false },
+  { argv = ["vpt", "print-file", "src/one.json", "src/two.json"], comment = "with one staged file, the script formats only that file" },
+]

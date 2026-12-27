@@ -126,6 +126,23 @@ A package that lists `oxlint` or `oxfmt` in `dependencies`, `optionalDependencie
 
 Oxlint and Oxfmt reject a directory that has two configs for one tool, such as `.oxlintrc.json` and `oxlint.config.ts`. A new migration checks the root and each workspace package, and `vp migrate --full` checks the root. If they find such a directory, they list the files and stop before they change the project. Keep one config, then run the command again.
 
+## Vite Configs With a Spread
+
+A spread such as `...shared` can also set `lint`, `fmt`, `pack`, or `staged`. The migration adds the merged block after the last spread, so that your settings apply:
+
+```ts [vite.config.ts]
+import { shared } from './shared.ts';
+
+export default defineConfig({
+  ...shared,
+  fmt: { semi: false },
+});
+```
+
+The migration does not read the shared config, and the block replaces the whole `fmt` block of it. The source file, such as `.oxfmtrc.json`, stays, and a warning asks you to check the block. Then delete the file. The `lint-staged` rules in `package.json` still move to `staged`, because hook setup needs one set of rules.
+
+The same applies to `return config` if `config` comes from a function or another file. The default blocks that the migration adds stay before the spread, so the shared settings replace them.
+
 ## References to Oxlint and Oxfmt Configs
 
 The first `vp migrate` merges `.oxlintrc.json(c)` and `.oxfmtrc.json(c)` into the `lint` and `fmt` blocks. In an existing Vite+ project, `vp migrate --full` merges only the configs in the root. It does not merge a config that a Vite config, a `package.json` script, a lint-staged config, or a Git hook selects. If nothing else names a merged config, the migration updates the `package.json` scripts that select it, then deletes the JSON file:
@@ -530,13 +547,27 @@ Migration rewrites commands provided by the Vite+ toolchain in `package.json` sc
 | `oxnode`      | `vpx`, when its optional migration runs      |
 | `ts-node`     | `vpx`, for supported transpile-only commands |
 
-Migration keeps a `prettier` command that prints formatted code to a pipe or a file, such as `prettier a.json > b.json`, because `vp fmt` writes to the source files instead. A command with `--stdin-filepath` is rewritten, unless it also has `--check` or `--list-different`.
+In a workspace root, `vp dev`, `vp build`, and `vp preview` without arguments choose where to run:
+
+1. If the Vite config sets [`defaultPackage`](/config/#defaultpackage), they run there, even if the root is an app too.
+2. Otherwise, they run in the root if the workspace has no other packages, if the root has an `index.html`, or if its Vite config directly declares `root`, `build`, `input`, `environments`, or `appType`.
+3. Otherwise, they [pick a package](/guide/monorepo#running-at-the-workspace-root) or, in CI, stop with an error. This also happens if only a plugin, such as SvelteKit's, makes the root an app.
+
+`vite` always runs in the root. In cases 1 and 3, migration therefore turns `vite` into `vp -C . dev`, `vite build` into `vp -C . build`, and `vite preview` into `vp -C . preview`. To check the result, run the script or `vp -C . build`, because `vp build` can build another package. A command with arguments always runs in the root, so `vite --port 3000` becomes `vp dev --port 3000`.
+
+Migration leaves existing `vp` commands alone. If the root is your app, change them yourself, or set `defaultPackage` to `'.'`.
+
+Migration keeps a `prettier` command that prints formatted code to a pipe or a file, such as `prettier a.json > b.json`, because `vp fmt` writes to the source files instead. A command with `--stdin-filepath` is rewritten, unless it also has `--check` or `--list-different`. With `--write`, Prettier formats the files even if the command also has `--check` or `--list-different`, so migration removes these two options. It keeps the command if `--write --list-different` sends the names of the changed files to a pipe or a file.
+
+Without a path, `prettier --write` formats nothing, but `vp fmt` formats the whole project. Migration therefore keeps a script with `--write` if it can get no path: all paths come from the caller, as in `prettier --write`, or from a variable or a command that can be empty, as in `prettier --write $(git diff --cached --name-only)`. A pattern that starts with `!` does not count as a path. Lint-staged rules always get file names, so migration rewrites them.
 
 `vp fmt` has no command-line options for the code style. Migration removes an option such as `--no-semi` if the converted `fmt` settings have the same value, and otherwise keeps the `prettier` command. It removes `--parser` only if Oxfmt uses the same parser for all files of the command, such as `--parser typescript "src/**/*.ts"`. It also keeps a command with `--no-config` or with `--config` for a file other than the converted one, and a rule in the `.lintstagedrc` or `.lintstagedrc.json` of a workspace package that has its own Prettier config.
 
-`--ignore-unknown` becomes `--no-error-on-unmatched-pattern`, so that a lint-staged rule does not fail if all staged files are of a type that Oxfmt does not support.
+`vp lint` and `vp fmt` fail if they ignore every file that they get. ESLint and Prettier don't, so a commit that only changes ignored files would fail after the migration. Migration adds `--no-error-on-unmatched-pattern` to each `eslint` or `prettier` command that it converts in a lint-staged rule. In scripts, it only converts `--no-warn-ignored` and `--ignore-unknown` to this option, because the option also hides a wrong path. If a lint-staged rule runs a script, such as `npm run lint:fix`, add the option to the script yourself.
 
-Migration keeps `prettier` and its config for the commands that stay, and the report lists them.
+A lint-staged rule can name a file type that Oxlint or Oxfmt does not support, such as `*.{ts,wxs}` for `prettier` or `*.{ts,json}` for `eslint`. With this option, the rule would pass without a check of these files, so migration keeps the `prettier` or `eslint` command of the rule. It still converts an `eslint` command if your ESLint config does not cover the file type.
+
+Migration keeps `prettier` or `eslint` and its config for the commands that stay, and the report lists them.
 
 `vp pack` has no `--config` option. When a `tsdown` command names the default config file, `tsdown.config.*`, the first migration of a project removes `-c` or `--config` and uses `vp pack`. Every `package.json` script command that still has the option keeps running `tsdown`, even when another command in the same script moves to `vp pack`, and the package keeps its `tsdown` devDependency. This happens when a command names another config file, is inside a quoted string, or runs behind `env`, `pnpm exec`, or `npx`.
 

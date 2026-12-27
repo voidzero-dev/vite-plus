@@ -4268,6 +4268,12 @@ export interface BatchRewriteResult {
   warnings: Array<BatchRewriteError>;
 }
 
+/**
+ * Whether a bare `vp dev`, `vp build`, or `vp preview` can pick another package than the one in
+ * this directory, where Vite runs in place.
+ */
+export declare function canPickAnotherPackage(directory: string): boolean;
+
 /** Classify the declaration compiler used by a Vite or standalone tsdown config. */
 export declare function classifyNativePreviewPackConfig(
   source: string,
@@ -4572,7 +4578,7 @@ export interface JsCommandResolvedResult {
 }
 
 /** Whether a script has a command that `rewrite_prettier` leaves on Prettier. */
-export declare function keepsPrettier(script: string): boolean;
+export declare function keepsPrettier(script: string, appendsFiles: boolean): boolean;
 
 /**
  * List the simple commands in shell text at any depth, in source order, to find the
@@ -4777,12 +4783,13 @@ export interface RetainedOxcImports {
  * # Arguments
  *
  * * `scripts_json` - The scripts section as a JSON string
+ * * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
  *
  * # Returns
  *
  * * `updated` - The updated scripts JSON string, or `null` if no changes were made
  */
-export declare function rewriteEslint(scriptsJson: string): string | null;
+export declare function rewriteEslint(scriptsJson: string, appendsFiles: boolean): string | null;
 
 /**
  * Rewrite imports in all TypeScript/JavaScript files under a directory
@@ -4845,12 +4852,13 @@ export declare function rewriteNativePreviewPackConfigToTsc(
  * # Arguments
  *
  * * `scripts_json` - The scripts section as a JSON string
+ * * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
  *
  * # Returns
  *
  * * `updated` - The updated scripts JSON string, or `null` if no changes were made
  */
-export declare function rewritePrettier(scriptsJson: string): string | null;
+export declare function rewritePrettier(scriptsJson: string, appendsFiles: boolean): string | null;
 
 /**
  * Rewrite scripts json content using rules from rules_yaml

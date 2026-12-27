@@ -41,8 +41,8 @@ If you migrate without `vp migrate`, cover each item. [Migration Rules](./migrat
    },
    ```
 
-5. **Scripts:** Change `vite` to `vp dev`, `vite build` to `vp build`, `vite preview` to `vp preview`, `vitest` to `vp test`, `eslint` to `vp lint` (drop ESLint-only flags such as `--cache`), `oxlint` to `vp lint`, `prettier --write` to `vp fmt`, `prettier --check` to `vp fmt --check`, `oxfmt` to `vp fmt`, `tsdown` / `tsup` to `vp pack`, `tsx <file>` to `vpx <file>`, `tsx watch <file>` to `vpx --watch <file>` (never `vpx watch` or `-w`), `node --import tsx` to `node --import vite-plus/register`, `#!/usr/bin/env tsx` to `#!/usr/bin/env vpx`, `lint-staged` to `vp staged`, and `prepare: "husky"` to `"vp config"` (never put `--replace-husky` in `prepare`). Keep compatible arguments.
-6. **Validation:** Search your source, test, and script files for remaining eligible `'vitest'`, `'tsdown'` (including subpaths and dynamic `import()`), or config `'vite'` specifiers (excluding [preserved cases](./migrate-rules.md#what-is-never-rewritten); `vp test` still resolves bundled/hoisted `vitest` silently if `vite-plus/prefer-vite-plus-imports` is not enabled). Also search your scripts, CI workflows, and hooks for commands that still run a removed tool, such as `npx eslint` or `pnpm exec tsdown`. Then run `vp install`, `vp check`, and `vp test`, plus `vp build` for applications or `vp pack` for libraries, and `vp hooks status`, `vp staged`, and `git hook run pre-commit` when migrating hooks.
+5. **Scripts:** Change `vite` to `vp dev`, `vite build` to `vp build`, `vite preview` to `vp preview`, `vitest` to `vp test`, `eslint` to `vp lint` (drop ESLint-only flags such as `--cache`), `oxlint` to `vp lint`, `prettier --write` to `vp fmt`, `prettier --check` to `vp fmt --check`, `oxfmt` to `vp fmt`, `tsdown` / `tsup` to `vp pack`, `tsx <file>` to `vpx <file>`, `tsx watch <file>` to `vpx --watch <file>` (never `vpx watch` or `-w`), `node --import tsx` to `node --import vite-plus/register`, `#!/usr/bin/env tsx` to `#!/usr/bin/env vpx`, `lint-staged` to `vp staged`, and `prepare: "husky"` to `"vp config"` (never put `--replace-husky` in `prepare`). Keep compatible arguments. In the root of a workspace, `vp build` [can build another package](./migrate-rules.md#package-script-rewrite-rules). If the root is your app, use `vp -C . build` and the same for the others.
+6. **Validation:** Search your source, test, and script files for remaining eligible `'vitest'`, `'tsdown'` (including subpaths and dynamic `import()`), or config `'vite'` specifiers (excluding [preserved cases](./migrate-rules.md#what-is-never-rewritten); `vp test` still resolves bundled/hoisted `vitest` silently if `vite-plus/prefer-vite-plus-imports` is not enabled). Also search your scripts, CI workflows, and hooks for commands that still run a removed tool, such as `npx eslint` or `pnpm exec tsdown`. Then run `vp install`, `vp check`, and `vp test`, plus `vp build` for applications (`vp -C . build` if the app is in the root of a workspace) or `vp pack` for libraries, and `vp hooks status`, `vp staged`, and `git hook run pre-commit` when migrating hooks.
 
 ## Usage
 
@@ -142,7 +142,7 @@ After running the migration:
 - Run `vp install`
 - Run `vp check`
 - Run `vp test`
-- Run `vp build` (or `vp pack` if you are building a library)
+- Run `vp build` (or `vp -C . build` if your app is in the root of a workspace, or `vp pack` if you are building a library)
 
 ## Migration Prompt
 
@@ -431,6 +431,8 @@ export default defineConfig({
 });
 ```
 
+If a rule runs `vp lint` or `vp fmt` instead, add `--no-error-on-unmatched-pattern` to the command. Otherwise, a commit fails if the command ignores all staged files that it gets. See [Staged Config](/config/staged).
+
 When no existing hook policy owns the workflow, `vp migrate` can move supported lint-staged rules and remove the old configuration and dependency. If `vite.config.ts` already has a `staged` block, it keeps the `lint-staged` rules in `package.json` and skips the hook setup. Merge those rules manually. If an existing hook tool is preserved, keep lint-staged in place until you convert that hook policy manually. See the [Commit Hooks](/guide/commit-hooks) and [Staged Config](/config/staged) for details.
 
 ### Git hook tools
@@ -454,7 +456,7 @@ While your existing hooks stay active, `vp migrate` keeps the `oxlint`, `oxfmt`,
 
 To migrate from Husky (or another hook tool) manually, follow these steps in order:
 
-1. Copy staged-file commands into `staged` in `vite.config.ts` (updating `oxlint`, `oxfmt`, `eslint`, or `prettier` commands to `vp lint --fix`, `vp fmt`, or `vp check --fix`). Keep `.lintstagedrc*`, `lint-staged.config.*`, `package.json#lint-staged`, the `lint-staged` dependency, and any standalone tools and configs still invoked by the active hook (such as `oxlint`, `oxfmt`, `eslint`, or `prettier`) intact until `vp hooks status` reports `.vite-hooks/_` and `git hook run pre-commit` succeeds.
+1. Copy staged-file commands into `staged` in `vite.config.ts` (updating `oxlint`, `oxfmt`, `eslint`, or `prettier` commands to `vp lint --fix`, `vp fmt`, or `vp check --fix`). Add `--no-error-on-unmatched-pattern` to `vp lint` and `vp fmt`; otherwise they fail if they ignore every staged file passed to them. `vp check --fix` doesn't need this option. Keep `.lintstagedrc*`, `lint-staged.config.*`, `package.json#lint-staged`, the `lint-staged` dependency, and any standalone tools and configs still invoked by the active hook (such as `oxlint`, `oxfmt`, `eslint`, or `prettier`) intact until `vp hooks status` reports `.vite-hooks/_` and `git hook run pre-commit` succeeds.
 2. Copy hook scripts from `.husky/` into `.vite-hooks/`, replacing `lint-staged` with `vp staged` and removing any Husky v8 bootstrap line (`. "$(dirname -- "$0")/_/husky.sh"`) because `.vite-hooks/` does not ship `_/husky.sh`. Only standalone POSIX `sh` hooks (such as Husky v9 hooks, including `commit-msg`) copy over unchanged with Git arguments like `$1` forwarded. Keep `.husky/` intact as a fallback until the switch is verified.
 3. Remove `husky` from `package.json` and update `"prepare": "vp config"` (never put `--replace-husky` in `prepare`). Removing `husky` from `package.json` is required before running `--replace-husky`.
 4. Run `vp hooks enable --replace-husky` to switch `core.hooksPath` to `.vite-hooks/_`. Note that `--replace-husky` skips without switching—while still exiting `0`—when safeguards such as linked worktrees apply; if it skips, restore `husky` and `"prepare"` in `package.json` or resolve the reported safeguard before retrying.

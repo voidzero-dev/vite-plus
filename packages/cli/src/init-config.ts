@@ -39,6 +39,8 @@ export type InitCommandInspection =
       configKey: 'lint' | 'fmt';
       projectPath: string;
       viteConfigPathWithExistingKey?: string;
+      /** `--init` writes defaults, which must not replace the settings of a shared config. */
+      hasProjectSettings: boolean;
       configPathsAbsentBeforeRun: Array<string>;
     };
 
@@ -132,6 +134,7 @@ export function inspectInitCommand(
     projectPath,
     viteConfigPathWithExistingKey:
       viteConfigPath && hasConfigKey(viteConfigPath, spec.configKey) ? viteConfigPath : undefined,
+    hasProjectSettings: hasTriggerFlag(args, ['--migrate']),
     // The tools write their default filenames. --config is not an output path.
     configPathsAbsentBeforeRun: spec.defaultConfigFiles
       .map((filename) => path.join(projectPath, filename))
@@ -145,7 +148,7 @@ export async function applyToolInitConfigToViteConfig(
   if (!inspection.handled) {
     return { handled: false };
   }
-  const { configKey, projectPath, configPathsAbsentBeforeRun } = inspection;
+  const { configKey, projectPath, hasProjectSettings, configPathsAbsentBeforeRun } = inspection;
   const generatedConfigPath = configPathsAbsentBeforeRun.find((file) =>
     fs.lstatSync(file, { throwIfNoEntry: false })?.isFile(),
   );
@@ -154,7 +157,9 @@ export async function applyToolInitConfigToViteConfig(
   }
 
   const viteConfigPath = ensureViteConfigPath(projectPath);
-  if (hasConfigKey(viteConfigPath, configKey)) {
+  const { followsSpread, hasConfigBlock, placeMergedBlock, spreadNote } =
+    await import('./migration/config-spread.ts');
+  if (hasConfigBlock(viteConfigPath, configKey)) {
     fs.rmSync(generatedConfigPath, { force: true });
     return { handled: true, action: 'skipped-existing', configKey, viteConfigPath };
   }
@@ -183,8 +188,19 @@ export async function applyToolInitConfigToViteConfig(
     );
   }
 
-  fs.writeFileSync(viteConfigPath, mergeResult.content);
-  fs.rmSync(generatedConfigPath, { force: true });
+  fs.writeFileSync(
+    viteConfigPath,
+    hasProjectSettings
+      ? placeMergedBlock(viteConfigPath, mergeResult.content, configKey)
+      : mergeResult.content,
+  );
+  if (followsSpread(viteConfigPath, configKey)) {
+    warnMsg(
+      spreadNote(path.basename(viteConfigPath), configKey, path.basename(generatedConfigPath)),
+    );
+  } else {
+    fs.rmSync(generatedConfigPath, { force: true });
+  }
   await vpFmt(projectPath, path.relative(projectPath, viteConfigPath));
   return {
     handled: true,

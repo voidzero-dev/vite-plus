@@ -11,6 +11,7 @@ import { readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { detectConfigs, PRETTIER_PACKAGE_JSON_CONFIG } from '../detector.ts';
 import { resolveSharedConfig } from '../migrator.ts';
+import { listFileTypes } from './shared.ts';
 
 /** The format options of the Prettier CLI, with the default of Oxfmt. */
 const FORMAT_DEFAULTS: Record<string, boolean | number | string> = {
@@ -108,6 +109,9 @@ export interface CommandSource {
   pattern?: string;
 }
 
+/** Whether the command always gets file names as extra arguments. */
+export const appendsFiles = ({ pattern }: CommandSource) => pattern !== undefined;
+
 /** The Prettier config that became the `fmt` settings of the root. */
 export interface ConvertedConfig {
   rootDir: string;
@@ -115,6 +119,21 @@ export interface ConvertedConfig {
   file?: string;
   /** The shared config that `package.json#prettier` loads. */
   sharedConfig?: string;
+  /** The result of `findUnsupportedTypes`. */
+  unsupportedTypes: ReadonlySet<string>;
+}
+
+/** Find the file types in lint-staged patterns that Oxfmt does not support, such as `*.wxs`. */
+export async function findUnsupportedTypes(patterns: Array<string>): Promise<Set<string>> {
+  const { format } = await import('oxfmt');
+  const unsupported = new Set<string>();
+  for (const type of new Set(patterns.flatMap(listFileTypes))) {
+    const { errors } = await format(type.replace('*', 'file'), '');
+    if (errors.length > 0) {
+      unsupported.add(type);
+    }
+  }
+  return unsupported;
 }
 
 /**
@@ -123,12 +142,13 @@ export interface ConvertedConfig {
  */
 export function findFormatDifference(
   command: string,
-  { file, pattern }: CommandSource,
+  source: CommandSource,
   converted: ConvertedConfig,
 ): string | undefined {
-  if (!rewritePrettier(JSON.stringify({ command }))) {
+  if (!rewritePrettier(JSON.stringify({ command }), appendsFiles(source))) {
     return undefined;
   }
+  const { file, pattern } = source;
   const dir = path.dirname(file);
   // Migration already moves the scripts and rules in package.json to the settings of the root.
   const ownConfig = path.basename(file) !== 'package.json' && findOwnConfig(dir, converted);
@@ -173,7 +193,9 @@ export function findFormatDifference(
       }
     }
   }
-  return undefined;
+  // The rewritten rule would pass without a check of these files.
+  const types = listFileTypes(pattern ?? '').filter((type) => converted.unsupportedTypes.has(type));
+  return types.length > 0 ? `does not support ${types.join(', ')} files` : undefined;
 }
 
 /** Whether Oxfmt uses this parser for all files that the patterns match. */

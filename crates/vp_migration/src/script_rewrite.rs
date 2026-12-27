@@ -1,15 +1,20 @@
 use brush_parser::ast;
 
+/// Without it, Oxlint and Oxfmt fail if they ignore all files that they get.
+pub(crate) const NO_UNMATCHED_ERROR_FLAG: &str = "--no-error-on-unmatched-pattern";
+
 /// Configuration for converting one flag (or set of aliases) into a different flag.
-/// Example: Prettier's `--list-different`/`-l` → `--check`.
+/// Example: Prettier's `-c` → `--check`.
 pub struct FlagConversion {
-    /// Source flags that should be converted (e.g. `["--list-different", "-l"]`).
+    /// Source flags that should be converted (e.g. `["-c"]`).
     pub(crate) source_flags: &'static [&'static str],
     /// The target flag to emit instead (e.g. `"--check"`).
     pub(crate) target_flag: &'static str,
     /// An existing flag that means the same thing — used for dedup
     /// (e.g. `"--check"` so we don't emit two `--check` flags).
     pub(crate) dedup_flag: &'static str,
+    /// Flags that take precedence: next to one of them, the target flag is dropped.
+    pub(crate) overridden_by: &'static [&'static str],
 }
 
 /// Tool-specific configuration for script rewriting.
@@ -23,10 +28,15 @@ pub struct ScriptRewriteConfig {
     pub(crate) boolean_flags: &'static [&'static str],
     /// Value flags to strip (consume the next token, e.g. `"--config"`).
     pub(crate) value_flags: &'static [&'static str],
+    /// The letters of short flags that the tool also accepts combined, such as `-uc` for `-u -c`.
+    pub(crate) combinable_flags: &'static str,
     /// Flags to convert to a different flag.
     pub(crate) flag_conversions: &'static [FlagConversion],
     /// Whether to leave a command unchanged, given whether it is part of a pipe.
     pub(crate) keeps_command: fn(&mut ast::SimpleCommand, bool) -> bool,
+    /// Whether lint-staged runs the command. It appends the staged files, and a commit must not
+    /// fail because the tool ignores all of them.
+    pub(crate) appends_files: bool,
 }
 
 // Shell keywords after which a newline is cosmetic (not a statement terminator).
@@ -494,6 +504,19 @@ fn rewrite_in_cross_env(cmd: &mut ast::SimpleCommand, config: &ScriptRewriteConf
     true
 }
 
+/// Split combined short flags, such as `-uc` into `-u` and `-c`. Other words stay whole.
+pub(crate) fn split_combined_flags(word: &str, combinable_flags: &str) -> Vec<String> {
+    match word.strip_prefix('-') {
+        Some(letters)
+            if !letters.is_empty()
+                && letters.chars().all(|letter| combinable_flags.contains(letter)) =>
+        {
+            letters.chars().map(|letter| format!("-{letter}")).collect()
+        }
+        _ => vec![word.to_owned()],
+    }
+}
+
 /// Whether `val` is a boolean flag, alone or with an explicit `=true`/`=false`.
 fn is_boolean_flag(val: &str, config: &ScriptRewriteConfig) -> bool {
     let name = val.strip_suffix("=true").or_else(|| val.strip_suffix("=false")).unwrap_or(val);
@@ -509,22 +532,36 @@ fn strip_flags_from_suffix(
     config: &ScriptRewriteConfig,
 ) {
     let suffix = cmd.suffix.as_mut().expect("suffix was just set");
-    let items = std::mem::take(&mut suffix.0);
-    let mut iter = items.into_iter().enumerate();
-
-    // Keep items before start_idx unconditionally
-    for (i, item) in iter.by_ref() {
-        suffix.0.push(item);
-        if i + 1 >= start_idx {
-            break;
-        }
-    }
+    let items: Vec<_> = suffix
+        .0
+        .split_off(start_idx)
+        .into_iter()
+        .flat_map(|item| match item {
+            ast::CommandPrefixOrSuffixItem::Word(word) => {
+                split_combined_flags(&word.value, config.combinable_flags)
+                    .iter()
+                    .map(|word| make_suffix_word(word))
+                    .collect()
+            }
+            item => vec![item],
+        })
+        .collect();
 
     let mut skip_next = false;
-    // One dedup tracker per flag conversion rule (no allocation when empty)
-    let mut conversion_emitted = vec![false; config.flag_conversions.len()];
+    // Per conversion rule: whether to drop the target flag, because another flag
+    // overrides it or because it was already emitted.
+    let mut drops_target: Vec<bool> = config
+        .flag_conversions
+        .iter()
+        .map(|conversion| {
+            items.iter().any(|item| {
+                matches!(item, ast::CommandPrefixOrSuffixItem::Word(word)
+                    if conversion.overridden_by.contains(&word.value.as_str()))
+            })
+        })
+        .collect();
 
-    for (_, item) in iter {
+    for item in items {
         if skip_next {
             skip_next = false;
             continue;
@@ -554,20 +591,19 @@ fn strip_flags_from_suffix(
             let mut converted = false;
             for (ci, conv) in config.flag_conversions.iter().enumerate() {
                 if conv.source_flags.contains(&val) {
-                    if !conversion_emitted[ci] {
+                    if !drops_target[ci] {
                         suffix.0.push(make_suffix_word(conv.target_flag));
-                        conversion_emitted[ci] = true;
+                        drops_target[ci] = true;
                     }
                     converted = true;
                     break;
                 }
                 if val == conv.dedup_flag {
-                    // Drop a duplicate if the target flag was already emitted;
-                    // otherwise keep this one and mark it emitted.
-                    if conversion_emitted[ci] {
+                    // Keep the first one, unless another flag overrides it.
+                    if drops_target[ci] {
                         converted = true;
                     } else {
-                        conversion_emitted[ci] = true;
+                        drops_target[ci] = true;
                     }
                     break;
                 }
@@ -577,6 +613,16 @@ fn strip_flags_from_suffix(
             }
         }
         suffix.0.push(item);
+    }
+
+    let has_unmatched_flag = || {
+        suffix.0.iter().any(|item| {
+            matches!(item, ast::CommandPrefixOrSuffixItem::Word(word)
+                if word.value.contains(NO_UNMATCHED_ERROR_FLAG))
+        })
+    };
+    if config.appends_files && !has_unmatched_flag() {
+        suffix.0.insert(start_idx, make_suffix_word(NO_UNMATCHED_ERROR_FLAG));
     }
 
     if suffix.0.is_empty() {
@@ -672,8 +718,10 @@ mod tests {
             target_subcommand: "lint",
             boolean_flags: &["--cache"],
             value_flags: &[],
+            combinable_flags: "",
             flag_conversions: &[],
             keeps_command: |_, _| false,
+            appends_files: false,
         };
         for (input, expected) in [
             ("coproc eslint --cache .", "coproc vp lint ."),

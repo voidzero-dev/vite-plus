@@ -117,11 +117,11 @@ export interface ScriptRunnerMigration {
 }
 
 // How a command runs a program in another package: from another directory, or with a package
-// manager that selects a package or directory.
+// manager that selects a package or directory. `vp -C .` stays in the directory.
 const RUNS_ELSEWHERE = new RegExp(
   [
     /(?:^|[\s;&|("'`])(?:cd|chdir|pushd|lerna)\s/.source,
-    /(?:^|[\s;&|("'`/\\])(?:pnpm|npm|npx|yarn|bun|bunx|vp|env)(?:\.\w+)?\s(?:[^;&|]*\s)?(?:-[CFrw]\S*|--(?:chdir|cwd|dir|filter|filter-prod|prefix|recursive|workspaces?)(?=[\s=])|recursive\s|workspaces?\s)/
+    /(?:^|[\s;&|("'`/\\])(?:pnpm|npm|npx|yarn|bun|bunx|vp|env)(?:\.\w+)?\s(?:[^;&|]*\s)?(?:-(?:C(?!\s*\.\s)|[Frw])\S*|--(?:chdir|cwd|dir|filter|filter-prod|prefix|recursive|workspaces?)(?=[\s=])|recursive\s|workspaces?\s)/
       .source,
   ].join('|'),
 );
