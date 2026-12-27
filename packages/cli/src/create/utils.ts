@@ -349,7 +349,7 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
     }
     lines.push(...missingDotenvLines);
     if (missingDotenvLines.some(isEnvFileRule)) {
-      lines.push(...envFileExceptions(content));
+      lines.push(...envFileExceptions(content, TRACKED_ENV_FILES));
     }
   }
 
@@ -396,6 +396,13 @@ function isEnvFileRule(line: string): boolean {
   return line === '.env' || line === '.env.*';
 }
 
+/** Whether the rule is an exception for a file of `TRACKED_ENV_FILES`, in any directory. */
+function isTrackedEnvFileException(line: string): boolean {
+  return (
+    line.startsWith('!') && TRACKED_ENV_FILES.includes(`!${path.posix.basename(line.slice(1))}`)
+  );
+}
+
 /** `lines` without the ones that come again. The last matching pattern decides. */
 function withoutRepeats(lines: ReadonlyArray<string>): Array<string> {
   return lines.filter((line, index) => lines.lastIndexOf(line) === index);
@@ -406,9 +413,9 @@ function withoutRepeats(lines: ReadonlyArray<string>): Array<string> {
  * as `!.env.example`. The last matching pattern decides, so a new `.env` or
  * `.env.*` needs the exceptions after it. The rules behind an exception come
  * with it: after `!.env.*`, only its own rule keeps `.env.local` out of Git.
- * Such a rule can be `.env*`, so the tracked files get their exceptions again.
+ * Such a rule can be `.env*`, so the exceptions in `tracked` come again after it.
  */
-function envFileExceptions(content: string): Array<string> {
+function envFileExceptions(content: string, tracked: ReadonlyArray<string>): Array<string> {
   const lines = gitignoreLines(content);
   const first = lines.findIndex((line) => /^!(?:.*\/)?\.env(?:\.|$)/.test(line));
   const rules = first === -1 ? [] : lines.slice(first);
@@ -417,7 +424,7 @@ function envFileExceptions(content: string): Array<string> {
   );
   return ofEnvFiles.every((line) => line.startsWith('!'))
     ? ofEnvFiles
-    : [...ofEnvFiles, ...TRACKED_ENV_FILES];
+    : [...ofEnvFiles, ...tracked];
 }
 
 function appendGitignoreLines(
@@ -449,7 +456,8 @@ export function appendMissingGitignorePatterns(
     /^!?(?:\*\*\/|\/)?coverage(?:\/|$)/.test(entry),
   );
   const added: Array<string> = [];
-  for (const line of gitignoreLines(templateContent)) {
+  const templateLines = gitignoreLines(templateContent);
+  for (const line of templateLines) {
     if (line === '' || line.startsWith('#')) {
       continue;
     }
@@ -463,7 +471,8 @@ export function appendMissingGitignorePatterns(
     }
   }
   if (added.some(isEnvFileRule)) {
-    added.push(...envFileExceptions(content));
+    // A general `!.env.example` would expose the ignored examples that the project already has.
+    added.push(...envFileExceptions(content, templateLines.filter(isTrackedEnvFileException)));
   }
   const missing = withoutRepeats(added);
   if (missing.length > 0) {

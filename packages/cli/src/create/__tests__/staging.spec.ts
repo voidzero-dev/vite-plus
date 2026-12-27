@@ -297,6 +297,27 @@ describe('mergeIntoTarget', () => {
     },
   );
 
+  it.each(['.env*\n!.env.production\n.env.local\n', '!.env.example\n.env*\n'])(
+    'keeps an existing nested example ignored with the rules %j',
+    (rules) => {
+      execFileSync('git', ['init', '-q'], { cwd: rootDir });
+      write(targetDir, '.gitignore', rules);
+      write(targetDir, 'api/.env.example', 'mine');
+      write(sourceDir, '.env.example', 'template');
+      write(sourceDir, 'web/.env.example', 'template');
+      ensureDefaultGitignoreEntries(sourceDir);
+
+      mergeIntoTarget(sourceDir, targetDir);
+
+      expect(
+        execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--', '*.env.*'], {
+          cwd: targetDir,
+          encoding: 'utf8',
+        }),
+      ).toBe('.env.example\nweb/.env.example\n');
+    },
+  );
+
   it('keeps env files with an exception visible after adding the default exclusion', () => {
     execFileSync('git', ['init', '-q'], { cwd: rootDir });
     write(targetDir, '.gitignore', '.env*\n!/.env.example\n!/\\[a]/.env.example\n!.env.defaults\n');
