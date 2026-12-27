@@ -118,6 +118,9 @@ export default defineConfig([
     dts: true,
     // `build.ts` empties `dist` before it bundles tsdown into `dist/tsdown`.
     clean: false,
+    // `adaptResolve()` has Node.js load this file by its path. The file imports `adaptResolve` and
+    // `withLoader` from the chunk with `compiled-file.mjs`, which must keep these names.
+    copy: { from: '../../oxc-node/packages/core/hook-adapter.mjs', to: 'dist' },
     deps: {
       alwaysBundle,
       neverBundle: [

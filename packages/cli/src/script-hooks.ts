@@ -2,31 +2,31 @@
  * Shared pieces of the `vpx <script>` loader (see `script-preload.ts`).
  */
 
-import type { LoadHook, LoadHookSync, LoadFnOutput, ResolveFnOutput } from 'node:module';
+import type {
+  LoadFnOutput,
+  LoadHook,
+  LoadHookContext,
+  LoadHookSync,
+  ResolveFnOutput,
+} from 'node:module';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import util from 'node:util';
 
 import type {
   CjsResolveBinding,
   ResolveFilename,
 } from '../../../oxc-node/packages/core/cjs-resolve.mjs';
+import type {
+  LoaderBinding,
+  LoaderHelpers,
+  LoaderOptions,
+} from '../../../oxc-node/packages/core/loader.mjs';
+// oxc-node's own hooks and registration, bundled from the vendored source, so they match the
+// binding. They take the binding from `loaderOptions()`.
+import { isCompiledToCommonJs } from '../../../oxc-node/packages/core/loader.mjs';
 import type { WatchGlob } from '../../../oxc-node/packages/core/watch-report.mjs';
 import type { FrozenTsconfig, oxcNode } from '../binding/index.js';
-
-// oxc-node's watch reporting for a loader of its own (`@oxc-node/core/watch-report`),
-// bundled from the vendored source, so it matches the binding. `script-preload.ts` also
-// imports `@oxc-node/core/signal-ack` and `@oxc-node/core/cjs-resolve` this way. The preload
-// and the `--import` entry are separate bundles, and `watchSink()` gives both the one sink of
-// their thread.
-export {
-  createRelay,
-  flush,
-  reportLoads,
-  watchSink,
-  withFlush,
-} from '../../../oxc-node/packages/core/watch-report.mjs';
 
 // The generated N-API types merge Node's synchronous and asynchronous hooks.
 // The native functions follow nextLoad/nextResolve and preserve their return mode.
@@ -124,10 +124,10 @@ export function unsupportedNodeHint(version: string, execPath: string): string {
  * The in-thread hooks need two fixes: a sync resolve hook had its `conditions`
  * overridden (nodejs/node#59011, in 22.19 and 24.5), and a sync load hook could not
  * return a null source for CommonJS (nodejs/node#59929, in 22.22.3 and 24.11.1). tsx
- * switches at the same releases. Upstream oxc-node waits for 26.2 for a third fix,
- * nodejs/node#62920 (also in 24.18.0), which only matters when a load hook returns
- * CommonJS source. These hooks return it only for source another hook supplied, so
- * without that fix `require()` inside such a module can fail.
+ * switches at the same releases. Upstream oxc-node waits for a third fix,
+ * nodejs/node#62920 (in 24.18.0 and 26.2.0), which only matters when a load hook returns
+ * CommonJS source. Without that fix, `runWithCommonJsLoader` covers the files that oxc-node
+ * compiled, and `require()` can fail inside a module whose source another hook supplied.
  */
 export function canRegisterSyncHooks(version: string): boolean {
   const [major = 0, minor = 0, patch = 0] = version.split('.').map(Number);
@@ -138,6 +138,16 @@ export function canRegisterSyncHooks(version: string): boolean {
     return minor > 11 || (minor === 11 && patch >= 1);
   }
   return major >= 26;
+}
+
+/**
+ * Whether the thread of `module.register()` can resolve and load without a promise
+ * (nodejs/node#60380, in 24.12). `require()` of an ES module that has imports needs that, and so
+ * do in-thread hooks on that thread. Other releases throw `ERR_METHOD_NOT_IMPLEMENTED`.
+ */
+export function hooksThreadLoadsSync(version: string): boolean {
+  const [major = 0, minor = 0] = version.split('.').map(Number);
+  return major >= 26 || (major === 24 && minor >= 12);
 }
 
 /**
@@ -220,35 +230,6 @@ export function createHelperResolver(
 }
 
 /**
- * The first line of oxc-node's error for `require()` of an ES module with top-level
- * await, worded as Node.js words it.
- */
-const REQUIRE_ASYNC_MODULE_MESSAGE =
-  'require() cannot be used on an ESM graph with top-level await. Use import() instead.';
-
-/**
- * Give oxc-node's `require()`-with-top-level-await error the code Node.js uses, which
- * code catches to fall back to `import()`; the binding can only report `GenericFailure`.
- * Mirrors upstream's `register.mjs` (oxc-project/oxc-node#842).
- */
-export function withRequireAsyncModuleCode<T>(error: T): T {
-  if (error instanceof Error && error.message.startsWith(REQUIRE_ASYNC_MODULE_MESSAGE)) {
-    Object.assign(error, { code: 'ERR_REQUIRE_ASYNC_MODULE' });
-  }
-  return error;
-}
-
-/**
- * Whether this request comes from `require()`. Only `module.registerHooks()` shows
- * `require()` to the hooks; those requests stay on Node.js' CommonJS resolution, with
- * oxc-node's resolver around it, and the `pirates` hook. A CommonJS context never carries
- * `importAttributes`.
- */
-export function isCommonJsRequire(context: { importAttributes?: unknown } | undefined): boolean {
-  return context?.importAttributes === undefined;
-}
-
-/**
  * What each runtime helper resolved to in this thread. Many files import the same few helpers,
  * and the off-thread hooks of Node.js resolve the package again for each file. The in-thread
  * hooks have a cache in Node.js.
@@ -256,96 +237,97 @@ export function isCommonJsRequire(context: { importAttributes?: unknown } | unde
 const resolvedHelpers = new Map<string, ResolveFnOutput>();
 
 /**
- * The resolve hook for both hook paths: `require()` goes on to Node.js' resolution, where
- * oxc-node's CommonJS resolver takes it (it resolves from the requiring file and ignores a
- * `parentURL`), runtime helper imports resolve from this package, and everything else goes
- * through oxc-node.
+ * Resolves the import of a runtime helper from this package, for both hook paths. Any other
+ * specifier gives `undefined`, and oxc-node resolves it.
  */
-export function resolveWithOxcNode<
-  Context extends { importAttributes?: unknown },
+export function resolveHelperImport<
+  Context,
   Result extends ResolveFnOutput | Promise<ResolveFnOutput>,
 >(
-  oxcNode: OxcNodeBinding,
   specifier: string,
   context: Context,
   nextResolve: (specifier: string, context?: Context) => Result,
-): Result | ResolveFnOutput {
-  if (isCommonJsRequire(context)) {
-    return nextResolve(specifier, context);
-  }
+): Result | ResolveFnOutput | undefined {
   const helper = runtimeHelperSpecifier(specifier);
-  if (helper) {
-    const known = resolvedHelpers.get(helper);
-    if (known) {
-      return { ...known };
-    }
-    // Keep a copy: a hook of the user can change the result that it gets.
-    const remember = (result: ResolveFnOutput) => {
-      resolvedHelpers.set(helper, { ...result, shortCircuit: true });
-    };
-    const result = nextResolve(helper, { ...context, parentURL: HELPERS_PARENT_URL });
-    if ('then' in result) {
-      // The caller gets the error of a failed lookup, and the next import looks again.
-      result.then(remember, () => {});
-    } else {
-      remember(result);
-    }
-    return result;
+  if (!helper) {
+    return undefined;
   }
-  return oxcNode.createResolve(specifier, context, nextResolve);
+  const known = resolvedHelpers.get(helper);
+  if (known) {
+    return { ...known };
+  }
+  // Keep a copy: a hook of the user can change the result that it gets.
+  const remember = (result: ResolveFnOutput) => {
+    resolvedHelpers.set(helper, { ...result, shortCircuit: true });
+  };
+  const result = nextResolve(helper, { ...context, parentURL: HELPERS_PARENT_URL });
+  if ('then' in result) {
+    // The caller gets the error of a failed lookup, and the next import looks again.
+    result.then(remember, () => {});
+  } else {
+    remember(result);
+  }
+  return result;
 }
 
-// The mark of oxc-node's `register.mjs`: each copy of the loader hides its own handler.
-const CJS_HANDLER: unique symbol = Symbol.for('@oxc-node/core:cjsHandler');
-
-type CommonJsHandler = ((module: NodeJS.Module, filename: string) => void) & {
-  [CJS_HANDLER]?: boolean;
+const helpers: LoaderHelpers = {
+  moduleName: HELPER_MODULE_NAME,
+  resolveImport: resolveHelperImport,
+  createRequireResolver: createHelperResolver,
 };
 
-/** The part of Node.js' `Module` that finds the file and the handler for a `require()`. */
-export interface CommonJsLookup {
-  _extensions: Partial<Record<string, CommonJsHandler>>;
-  _resolveFilename: ResolveFilename;
-}
-
 /**
- * Hide the `.cjs` handler that `pirates` added to `Module._extensions` from Node.js, and from
- * nothing else, as oxc-node's `register.mjs` does.
- *
- * To link `import { x } from './lib.cjs'`, Node.js reads the export names of `lib.cjs`. It
- * follows `module.exports = require('./impl.cjs')` only to a file that the `.js` handler
- * loads, which includes each file whose extension has no handler. A `.cjs` file still gets
- * transformed, because `pirates` hooks the `.js` handler too.
- *
- * Other code needs the key and a function under it. Node.js and tsconfig-paths complete
- * `require('./impl')` with the keys, in their order. proxyquire wraps each handler and calls
- * the one it found, and Node.js must call the handler that it sets.
- *
- * The TypeScript and JSX handlers are not hidden, so Node.js does not follow a re-export of
- * such a file.
- *
- * `earlier` is the handler from before `pirates` added one. The handler of another tool stays
- * visible: `pirates` wrapped it, and the one for `.js` does not call it.
+ * What oxc-node's loader needs from Vite+, for each thread and entry. The Vite+ binding has the
+ * functions of oxc-node's own one, with three differences: `createResolve()` takes no options,
+ * `OxcTransformer` has no `transformForRequire()`, and `import.meta.glob` is always on. The code of
+ * both transforms goes through `rejectLostFieldName()`.
  */
-export function hideCjsHandler(
-  { _extensions: extensions }: Pick<CommonJsLookup, '_extensions'>,
-  earlier: CommonJsHandler | undefined,
-): void {
-  let handler = extensions['.cjs'];
-  if (!handler || (earlier && !earlier[CJS_HANDLER])) {
-    return;
-  }
-  handler[CJS_HANDLER] = true;
-  Object.defineProperty(extensions, '.cjs', {
-    configurable: true,
-    enumerable: true,
-    get() {
-      return handler?.[CJS_HANDLER] && util.getCallSites(2)[1]?.scriptName.startsWith('node:')
-        ? undefined
-        : handler;
+export function loaderOptions(): Omit<LoaderOptions, 'addHook'> {
+  const oxcNode = loadOxcNode();
+  const binding: LoaderBinding = {
+    ...oxcNode,
+    OxcTransformer: class {
+      readonly #transformer: InstanceType<OxcNodeBinding['OxcTransformer']>;
+
+      constructor(cwd: string, helperModuleName: string) {
+        this.#transformer = new oxcNode.OxcTransformer(cwd, helperModuleName);
+      }
+
+      transformForRequire(file: string, code: string) {
+        // The CommonJS loader gives the source of the load hook to `pirates`. To compile it again
+        // would lose the columns of its source map.
+        if (isCompiledToCommonJs(code)) {
+          return { code };
+        }
+        const { source, sourceMap } = this.#transformer.transform(file, code);
+        rejectLostFieldName(file, source);
+        return { code: source, map: sourceMap };
+      }
     },
-    set(value: CommonJsHandler | undefined) {
-      handler = value;
+    createResolve: <Context, Result>(
+      _options: unknown,
+      specifier: string,
+      context: Context,
+      nextResolve: (specifier: string, context?: Context) => Result,
+    ) => oxcNode.createResolve(specifier, context, nextResolve),
+    load(
+      url,
+      context: LoadHookContext,
+      nextLoad: Parameters<LoadHook>[2],
+      helperModuleName,
+    ): ReturnType<LoadHook> {
+      const check = (result: LoadFnOutput) => {
+        rejectLostFieldName(url, result.source);
+        return result;
+      };
+      const result = oxcNode.load(url, context, nextLoad, helperModuleName);
+      return 'then' in result ? result.then(check) : check(result);
     },
-  });
+    getImportGlob: () => true,
+  };
+  return {
+    binding,
+    helpers,
+    hookModule: { specifier: new URL('./script-esm-hooks.js', import.meta.url) },
+  };
 }
