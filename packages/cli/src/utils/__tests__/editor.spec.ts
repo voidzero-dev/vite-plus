@@ -598,12 +598,22 @@ describe('writeEditorConfigs', () => {
     expect(settings).not.toHaveProperty([...fmtPath, 'fmt.configPath']);
     expect(settings).toHaveProperty([...fmtPath, 'fmt.disableNestedConfig'], true);
 
-    for (const language of ['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']) {
+    for (const language of [
+      'Astro',
+      'JavaScript',
+      'JSX',
+      'Svelte',
+      'TypeScript',
+      'TSX',
+      'Vue.js',
+    ]) {
       expect(settings).toHaveProperty(['languages', language, ...fixAllPath], true);
       expect(settings).toHaveProperty(['languages', language, 'formatter'], [oxfmt]);
     }
-    expect(settings).not.toHaveProperty(['languages', 'CSS', 'code_actions_on_format']);
-    expect(settings).toHaveProperty(['languages', 'CSS', 'formatter'], [oxfmt]);
+    for (const language of ['Angular', 'CSS', 'LESS', 'TOML']) {
+      expect(settings).not.toHaveProperty(['languages', language, 'code_actions_on_format']);
+      expect(settings).toHaveProperty(['languages', language, 'formatter'], [oxfmt]);
+    }
   });
 
   it('respects a project-wide Zed fix-all opt-out and explicit language overrides', async () => {
@@ -712,6 +722,22 @@ describe('writeEditorConfigs', () => {
     expect(settings).toHaveProperty(['languages', 'JavaScript', 'formatter'], formatter);
     expect(settings).not.toHaveProperty(['languages', 'JavaScript', 'code_actions_on_format']);
   });
+
+  it.each([
+    { language: 'Svelte', formatter: 'prettier' },
+    { language: 'Astro', formatter: ['prettier', { code_action: 'source.fixAll.eslint' }] },
+    { language: 'CSS', formatter: 'prettier' },
+  ])(
+    'does not disable Prettier for $language with the formatter $formatter',
+    async ({ language, formatter }) => {
+      const custom = { formatter, format_on_save: 'on' };
+      const result = await mergeZedSettingsTwice({ languages: { [language]: custom } });
+
+      const settings = parseJsonObject(result);
+      expect(settings).toHaveProperty(['languages', language], custom);
+      expect(settings).toHaveProperty(['languages', 'TypeScript', 'prettier', 'allowed'], false);
+    },
+  );
 
   it('writes multiple editor configs in one call', async () => {
     const projectRoot = createTempDir();

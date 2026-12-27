@@ -591,7 +591,9 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
       );
       expect(compile(NODE_PROJECT)).toEqual([]);
 
-      const { warnings } = migrate(['packages/app']);
+      const warnings = migrate(['packages/app']).warnings.filter(
+        (warning) => !warning.startsWith('Kept oxlint'),
+      );
 
       expect(compile(NODE_PROJECT)).toEqual([]);
       expect(
@@ -819,7 +821,7 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     expect(read('vite.config.ts')).not.toContain('oxlint.config');
     expect(read('vite.config.ts')).not.toContain('typeAware');
     expect(manifest().devDependencies).toHaveProperty('oxlint');
-    expect(manifest().scripts).toEqual({ lint: 'vp lint -c oxlint.config.ts' });
+    expect(manifest().scripts).toEqual({ lint: 'oxlint -c oxlint.config.ts' });
     expect([...report.warnings, ...report.manualSteps].join('\n')).toContain('oxlint.config.ts');
   });
 

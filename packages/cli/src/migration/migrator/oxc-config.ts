@@ -41,16 +41,24 @@ import {
 } from '../detector.ts';
 import {
   appendRouteTreeIgnores,
+  canAddConfigBlock,
+  canMergeOxcConfig,
   collectProjectDependencyNames,
   defaultFmtIgnorePatterns,
   ensureViteConfig,
+  getExistingOxcConfigPreserveReason,
+  getWorkspaceProjectPaths,
+  hasOnlyInjectedDefaults,
+  hasPendingOxlintMarker,
   mergeConfigExpression,
+  prepareOxlintConfigs,
   prependConfigLines,
   readInjectedDefaults,
   tryConfigImports,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
+import type { KeptOxcTools, OxcMerges, PreparedOxlintConfigs } from './shared.ts';
 import { packageDeclaresRuntimeDependency, warnMigration } from './shared.ts';
 
 const OXC_TOOLS = [
@@ -58,6 +66,7 @@ const OXC_TOOLS = [
     name: 'oxlint',
     configKey: 'lint',
     typeName: 'OxlintConfig',
+    jsonConfig: 'oxlintConfig',
     moduleConfig: 'oxlintModuleConfig',
     jsonFiles: OXLINT_JSON_CONFIG_FILES,
     moduleFiles: OXLINT_MODULE_CONFIG_FILES,
@@ -66,6 +75,7 @@ const OXC_TOOLS = [
     name: 'oxfmt',
     configKey: 'fmt',
     typeName: 'OxfmtConfig',
+    jsonConfig: 'oxfmtConfig',
     moduleConfig: 'oxfmtModuleConfig',
     jsonFiles: OXFMT_JSON_CONFIG_FILES,
     moduleFiles: OXFMT_MODULE_CONFIG_FILES,
@@ -118,7 +128,10 @@ function planOxcConfig(
         };
       }
     }
-    if (!hasDefaultExport(viteConfigPath)) {
+    if (
+      !hasDefaultExport(viteConfigPath) ||
+      !canAddConfigBlock(viteConfigPath, tool.configKey, !!defaults)
+    ) {
       return { problem: manualConnection(file, viteConfig, tool) };
     }
   }
@@ -781,6 +794,150 @@ export function hasPendingOxcModuleConfig(projectPath: string, includeProblems =
     const plan = planOxcConfig(projectPath, configs, tool);
     return plan !== undefined && (includeProblems || !('problem' in plan));
   });
+}
+
+type OxcWorkspace = { rootDir: string; packages?: ReadonlyArray<{ path: string }> };
+
+/**
+ * Find the tools that a project still needs, because `vp lint` or `vp fmt` does not read the config
+ * of the project. A package without a config uses the one of the nearest project above it.
+ *
+ * After the merge, leave out `merges`. Set `connected` to `false` before `connectOxcConfigs` runs.
+ */
+export function findKeptOxcTools(
+  { rootDir, packages }: OxcWorkspace,
+  { merges = 'none', connected = true }: { merges?: OxcMerges; connected?: boolean } = {},
+): KeptOxcTools {
+  const byProject = new Map<string, Set<string>>();
+  const warnings: Array<string> = [];
+  const projectPaths = getWorkspaceProjectPaths({ rootDir, packages });
+  const projects = new Set(projectPaths);
+  const inDirectory = (dir: string) =>
+    byProject.get(findUp(dir, (parent) => projects.has(parent)) ?? rootDir);
+  const declared = [...collectProjectDependencyNames(rootDir, packages).values()];
+  const tools = OXC_TOOLS.filter(({ name }) => declared.some((names) => names.has(name)));
+  if (tools.length === 0) {
+    return { byProject, inDirectory, warnings };
+  }
+  const oxlintConfigs = prepareOxlintConfigs(projectPaths);
+  for (const tool of tools) {
+    const states = new Map(
+      projectPaths.map((dir) => [
+        dir,
+        readOxcConfigState(dir, tool, { rootDir, packages }, oxlintConfigs, merges, connected),
+      ]),
+    );
+    const unmerged = new Set<UnmergedOxcConfig>();
+    const isConfigured = (dir: string) => (states.get(dir) ?? 'none') !== 'none';
+    for (const dir of projectPaths) {
+      const config = states.get(findUp(dir, isConfigured) ?? rootDir);
+      // The scripts of a package that runs the tool at runtime keep it in any case.
+      if (typeof config === 'object' && !packageDeclaresRuntimeDependency(dir, tool.name)) {
+        byProject.set(dir, (byProject.get(dir) ?? new Set()).add(tool.name));
+        unmerged.add(config);
+      }
+    }
+    if (unmerged.size > 0) {
+      const configs = [...unmerged];
+      const files = configs.map(({ file }) => displayRelative(file, rootDir)).join(', ');
+      const pronoun = configs.length > 1 ? 'them' : 'it';
+      const advice = configs.every(({ needsFull }) => needsFull)
+        ? 'Run `vp migrate --full` to merge it.'
+        : `Move the settings to the \`${tool.configKey}\` block of the Vite config in the same directory, then run \`vp migrate\` again.`;
+      warnings.push(
+        `Kept ${tool.name} because \`vp ${tool.configKey}\` does not read ${files}. Scripts that use ${pronoun} still run ${tool.name}. ${advice}`,
+      );
+    }
+  }
+  return { byProject, inDirectory, warnings };
+}
+
+function findUp(dir: string, accepts: (dir: string) => boolean): string | undefined {
+  for (let current = dir; ; current = path.dirname(current)) {
+    if (accepts(current)) {
+      return current;
+    }
+    if (current === path.dirname(current)) {
+      return undefined;
+    }
+  }
+}
+
+interface UnmergedOxcConfig {
+  file: string;
+  /** Whether `vp migrate --full` would merge the config. */
+  needsFull: boolean;
+}
+
+/** `none`: no config. `read`: the Vite config has the settings, or this run adds them. */
+function readOxcConfigState(
+  projectPath: string,
+  tool: OxcTool,
+  { rootDir, packages }: OxcWorkspace,
+  oxlintConfigs: PreparedOxlintConfigs,
+  merges: OxcMerges,
+  connected: boolean,
+): 'none' | 'read' | UnmergedOxcConfig {
+  const isRoot = projectPath === rootDir;
+  const isMerged = merges === 'all' || (merges === 'root' && isRoot);
+  const configs = detectConfigs(projectPath);
+  const plan = planOxcConfig(projectPath, configs, tool, rootDir);
+  if (plan) {
+    // A merged project still has a plan after `connectOxcConfigs` only if the connection failed.
+    const canMerge = !('problem' in plan) && !(isMerged && connected);
+    const file = path.join(projectPath, configs[tool.moduleConfig] ?? '');
+    return canMerge && isMerged ? 'read' : { file, needsFull: canMerge && isRoot };
+  }
+  const viteConfigPath = configs.viteConfig && path.join(projectPath, configs.viteConfig);
+  if (
+    viteConfigPath &&
+    hasConfigBlock(viteConfigPath, tool.configKey) &&
+    // The first migration deletes a JSON config next to several blocks.
+    !(merges === 'all' ? readInjectedDefaults : hasOnlyInjectedDefaults)(
+      viteConfigPath,
+      tool.configKey,
+    )
+  ) {
+    return 'read';
+  }
+  const jsonConfig = configs[tool.jsonConfig];
+  const filename = jsonConfig ?? configs[tool.moduleConfig];
+  if (!filename) {
+    return 'none';
+  }
+  const file = path.join(projectPath, filename);
+  const isRetried =
+    merges !== 'none' &&
+    !!jsonConfig &&
+    !!viteConfigPath &&
+    !hasConfigBlock(viteConfigPath, tool.configKey) &&
+    hasPendingOxlintMarker(viteConfigPath, jsonConfig);
+  // Migration leaves the config of a tool that the package runs at runtime.
+  const canMerge =
+    !!jsonConfig &&
+    !packageDeclaresRuntimeDependency(projectPath, tool.name) &&
+    canMergeOxcConfig(projectPath, tool.configKey, jsonConfig, rootDir, oxlintConfigs) &&
+    // `--full` leaves a config that a command names. The first migration and a retry merge it.
+    (merges === 'all' ||
+      isRetried ||
+      !isRoot ||
+      getExistingOxcConfigPreserveReason(projectPath, viteConfigPath, jsonConfig, tool.configKey, {
+        packages,
+      }) !== 'referenced');
+  return canMerge && (isMerged || isRetried) ? 'read' : { file, needsFull: canMerge && isRoot };
+}
+
+/** Whether `vp fmt` would ignore the settings of a project that still formats with Oxfmt. */
+export function keepsOxfmt(workspace: OxcWorkspace, kept = findKeptOxcTools(workspace)): boolean {
+  return [...kept.byProject.values()].some((tools) => tools.has('oxfmt'));
+}
+
+/** Whether `vp check --fix` in the root, such as in the default commit hook, ignores settings. */
+export function checkIgnoresSettings(
+  workspace: OxcWorkspace,
+  kept = findKeptOxcTools(workspace),
+): boolean {
+  return kept.byProject.has(workspace.rootDir) || keepsOxfmt(workspace, kept);
 }
 
 /** Directories with more than one config for a tool. Oxlint and Oxfmt reject them too. */

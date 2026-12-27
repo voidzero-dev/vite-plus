@@ -1,0 +1,13 @@
+[[case]]
+name = "migration_unmerged_tools_pnpm_run"
+vp = "local"
+local-registry = true
+env = { VP_SKIP_INSTALL = "1" }
+comment = "Web keeps Oxlint, and Demo uses the config of Web. `pnpm run` in Demo finds the tools of Demo and of the root, but not those of Web."
+steps = [
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "print-file", "package.json"],
+  ["vpt", "print-file", "packages/web/examples/demo/package.json"],
+  { argv = ["pnpm", "install", "--no-frozen-lockfile", "--ignore-scripts"], snapshot = false },
+  { argv = ["pnpm", "--dir", "packages/web/examples/demo", "run", "lint"], comment = "exits with code 127 without the dependency in the root" },
+]

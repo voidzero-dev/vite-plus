@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
+  listShellCommands,
   parseLiteralCommands,
   rewriteScripts,
 } from '../../../binding/index.js';
@@ -20,6 +21,7 @@ import { detectConfigs } from '../detector.ts';
 import {
   cleanUpMergedOxcConfigs,
   dropDeadOxlintPluginsDependency,
+  findKeptOxcTools,
   getExistingOxcConfigPreserveReason,
   getWorkspaceProjectPaths,
   hasPendingOxcModuleConfig,
@@ -33,7 +35,7 @@ import {
   rewriteTsconfigTypes,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import type { DependencyBag, MergedOxcConfigs } from './shared.ts';
+import type { DependencyBag, KeptOxcTools, MergedOxcConfigs } from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
   SHELL_STATE_COMMANDS,
@@ -105,19 +107,29 @@ export function getScriptRulesYaml(skipStagedMigration?: boolean): string {
 
 // Script rules that replace a tool's command. A package that still declares the tool
 // at runtime should keep calling it. Consumers of that package may not have Vite+ on PATH.
+// `keptTools` adds the tools whose config the Vite config does not have.
 const RUNTIME_TOOL_SCRIPT_RULES = [
   ['tsdown', 'id: replace-tsdown'],
   ['oxlint', 'id: replace-oxlint'],
   ['oxfmt', 'id: replace-oxfmt'],
 ] as const;
 
+const OXC_TOOL_NAMES: ReadonlySet<string> = new Set(['oxlint', 'oxfmt']);
+
+function isOxcRule(document: string): boolean {
+  return RUNTIME_TOOL_SCRIPT_RULES.some(
+    ([name, rule]) => OXC_TOOL_NAMES.has(name) && document.includes(rule),
+  );
+}
+
 export function scriptRulesYamlForPackage(
   pkg: DependencyBag,
   skipStagedMigration?: boolean,
+  keptTools?: ReadonlySet<string>,
 ): string {
   const yaml = getScriptRulesYaml(skipStagedMigration);
   const keptRules = RUNTIME_TOOL_SCRIPT_RULES.flatMap(([name, rule]) =>
-    declaresRuntimeDependency(pkg, name) ? [rule] : [],
+    keptTools?.has(name) || declaresRuntimeDependency(pkg, name) ? [rule] : [],
   );
   if (keptRules.length === 0) {
     return yaml;
@@ -156,15 +168,114 @@ export type CoreMigrationFinalizationResult = {
   manualWarnings: Array<string>;
 };
 
+interface ScriptRewriteOptions {
+  keepsLintStaged?: boolean;
+  kept?: KeptOxcTools;
+  /** Replace only `oxlint` and `oxfmt`. */
+  onlyOxc?: boolean;
+}
+
 /** The scripts of a `package.json` after the migration, or `undefined` if it changes none. */
 export function rewriteCoreScriptsObject(
   pkg: DependencyBag & { scripts?: Record<string, string> },
+  projectPath: string,
+  { keepsLintStaged = true, kept, onlyOxc }: ScriptRewriteOptions = {},
 ): Record<string, string> | undefined {
+  if (!pkg.scripts) {
+    return undefined;
+  }
+  const yaml = scriptRulesYamlForPackage(pkg, keepsLintStaged);
+  const rules = onlyOxc ? splitRuleDocuments(yaml).filter(isOxcRule).join('\n') : yaml;
+  const rewrite = (scripts: Record<string, string>) =>
+    rewriteScriptMap(scripts, (serialized) => rewriteScripts(serialized, rules));
+  if (!kept?.byProject.size) {
+    return rewrite(pkg.scripts);
+  }
+  // The rules do not know the name of a hidden tool, so they leave its command alone.
+  const hidden = Object.fromEntries(
+    Object.entries(pkg.scripts).map(([name, script]) => [
+      name,
+      hideKeptTools(script, projectPath, kept),
+    ]),
+  );
+  const updated = rewrite(hidden);
   return (
-    pkg.scripts &&
-    rewriteScriptMap(pkg.scripts, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, true)),
+    updated &&
+    Object.fromEntries(
+      Object.entries(updated).map(([name, script]) => [name, showKeptTools(script)]),
     )
+  );
+}
+
+const OXC_TOOL_WORD = /(?<![\w./@-])(?:oxlint|oxfmt)(?![\w./@-])/g;
+const HIDDEN_PREFIX = '__vp_kept_';
+
+/**
+ * The names `oxlint` and `oxfmt` in a script, in source order, with the directory in which the
+ * command runs. The directory is `undefined` after a `cd` that migration cannot follow.
+ */
+function listOxcToolWords(
+  script: string,
+  projectPath: string,
+): Array<{ name: string; dir: string | undefined }> {
+  const words: Array<{ name: string; dir: string | undefined }> = [];
+  // Number the names, because `listShellCommands` returns no positions.
+  const numbered = script.replaceAll(OXC_TOOL_WORD, (name) => {
+    words.push({ name, dir: projectPath });
+    return `${name}__${words.length - 1}`;
+  });
+  if (words.length === 0 || !/\b(?:cd|pushd|popd)\b/.test(script)) {
+    return words;
+  }
+  let dir: string | undefined = projectPath;
+  const outer: Array<string | undefined> = [];
+  for (const command of listShellCommands(numbered)) {
+    if (command[0] === '(') {
+      outer.push(dir);
+    } else if (command[0] === ')') {
+      dir = outer.pop();
+    } else {
+      const values = command.map((word) =>
+        word.replaceAll(/(oxlint|oxfmt)__(\d+)/g, (_match, name: string, index: string) => {
+          words[Number(index)].dir = dir;
+          return name;
+        }),
+      );
+      if (!NON_CWD_SHELL_STATE_COMMANDS.has(values[0])) {
+        dir = advanceScriptCwd(values, dir).nextCwd;
+      }
+    }
+  }
+  return words;
+}
+
+/** Hide the tools that must stay. A command after `cd` reads the config in that directory. */
+function hideKeptTools(script: string, projectPath: string, kept: KeptOxcTools): string {
+  if (typeof script !== 'string') {
+    return script;
+  }
+  const words = listOxcToolWords(script, projectPath);
+  let index = 0;
+  return script.replaceAll(OXC_TOOL_WORD, (name) => {
+    const { dir = projectPath } = words[index++];
+    return kept.inDirectory(dir)?.has(name) ? `${HIDDEN_PREFIX}${name}` : name;
+  });
+}
+
+const showKeptTools = (script: string): string =>
+  typeof script === 'string' ? script.replaceAll(HIDDEN_PREFIX, '') : script;
+
+/** The kept tools that the scripts of a package run, also in another package after `cd`. */
+export function collectKeptScriptTools(projectPath: string, kept: KeptOxcTools): Set<string> {
+  const pkg: PackageManifestWithScripts | undefined = readPackageJsonIfExists(
+    path.join(projectPath, 'package.json'),
+  );
+  return new Set(
+    Object.values(pkg?.scripts ?? {})
+      .filter((script) => typeof script === 'string')
+      .flatMap((script) => listOxcToolWords(script, projectPath))
+      .filter(({ name, dir = projectPath }) => kept.inDirectory(dir)?.has(name))
+      .map(({ name }) => name),
   );
 }
 
@@ -228,16 +339,19 @@ export function dropDefaultTsdownConfigFlags(projectPaths: ReadonlyArray<string>
   }
 }
 
-function hasCorePackageScriptRewrites(projectPath: string): boolean {
+function hasCorePackageScriptRewrites(projectPath: string, kept?: KeptOxcTools): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return false;
   }
   const pkg = readJsonFile(packageJsonPath) as DependencyBag & { scripts?: Record<string, string> };
-  return rewriteCoreScriptsObject(pkg) !== undefined;
+  return rewriteCoreScriptsObject(pkg, projectPath, { kept }) !== undefined;
 }
 
-function rewriteCorePackageScripts(projectPath: string): boolean {
+function rewriteCorePackageScripts(
+  projectPath: string,
+  options: { kept?: KeptOxcTools; onlyOxc?: boolean },
+): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return false;
@@ -245,7 +359,7 @@ function rewriteCorePackageScripts(projectPath: string): boolean {
 
   let changed = false;
   editJsonFile<DependencyBag & { scripts?: Record<string, string> }>(packageJsonPath, (pkg) => {
-    const updated = rewriteCoreScriptsObject(pkg);
+    const updated = rewriteCoreScriptsObject(pkg, projectPath, options);
     if (!updated) {
       return undefined;
     }
@@ -258,10 +372,13 @@ function rewriteCorePackageScripts(projectPath: string): boolean {
 
 export function detectPendingCoreMigration(
   workspaceInfo: CoreMigrationWorkspace,
+  keptTools?: KeptOxcTools,
 ): PendingCoreMigration {
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
   return {
-    scripts: projectPaths.some((projectPath) => hasCorePackageScriptRewrites(projectPath)),
+    scripts: projectPaths.some((projectPath) =>
+      hasCorePackageScriptRewrites(projectPath, keptTools),
+    ),
     tsconfigTypes: projectPaths.some((projectPath) =>
       hasTsconfigTypesToRewrite(projectPath, workspaceInfo),
     ),
@@ -275,6 +392,7 @@ export function finalizeCoreMigrationForExistingVitePlus(
   pending = detectPendingCoreMigration(workspaceInfo),
   // null defers import rewriting until dynamic lint settings can be resolved.
   importRuleConfig?: string | null,
+  keptTools?: KeptOxcTools,
 ): CoreMigrationFinalizationResult {
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
   const result: CoreMigrationFinalizationResult = {
@@ -284,12 +402,13 @@ export function finalizeCoreMigrationForExistingVitePlus(
     imports: false,
     tsdownConfig: false,
     taskCacheConfig: false,
-    manualWarnings: [],
+    manualWarnings: [...(keptTools?.warnings ?? [])],
   };
 
   if (pending.scripts) {
     for (const projectPath of projectPaths) {
-      result.scripts = rewriteCorePackageScripts(projectPath) || result.scripts;
+      result.scripts =
+        rewriteCorePackageScripts(projectPath, { kept: keptTools }) || result.scripts;
     }
   }
 
@@ -5203,12 +5322,13 @@ function rewriteTsdownPackageScripts(
   pkg: PackageManifestWithScripts,
   projectPath: string,
   connectedTargetRealPaths: ReadonlySet<string>,
+  keptTools?: ReadonlySet<string>,
 ): boolean {
   if (!pkg.scripts || declaresRuntimeDependency(pkg, 'tsdown')) {
     return false;
   }
   const hasTsdownScript = Object.hasOwn(pkg.scripts, 'tsdown');
-  const fullRulesYaml = scriptRulesYamlForPackage(pkg, true);
+  const fullRulesYaml = scriptRulesYamlForPackage(pkg, true, keptTools);
   let rulesWithoutTsdown: string | undefined;
   const getRulesWithoutTsdown = () => {
     rulesWithoutTsdown ??= splitRuleDocuments(fullRulesYaml)
@@ -5292,6 +5412,7 @@ function rewriteTsdownPackageScripts(
 function rewriteMigratedTsdownScripts(
   projectPath: string,
   connectedTargetRealPaths: ReadonlySet<string>,
+  keptTools?: ReadonlySet<string>,
 ): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -5299,7 +5420,7 @@ function rewriteMigratedTsdownScripts(
   }
   let changed = false;
   editJsonFile<PackageManifestWithScripts>(packageJsonPath, (pkg) => {
-    if (rewriteTsdownPackageScripts(pkg, projectPath, connectedTargetRealPaths)) {
+    if (rewriteTsdownPackageScripts(pkg, projectPath, connectedTargetRealPaths, keptTools)) {
       changed = true;
       return pkg;
     }
@@ -5364,6 +5485,7 @@ export interface ExistingVitePlusFullConfigOptions {
   // null defers import rewriting until dynamic lint settings can be resolved.
   importRuleConfig?: string | null;
   oxlintOwnerDirs?: Array<string>;
+  keptTools?: KeptOxcTools;
   silent?: boolean;
 }
 
@@ -5390,6 +5512,7 @@ export function finalizeExistingVitePlusFullConfigs(
     report,
     importRuleConfig,
     oxlintOwnerDirs,
+    keptTools,
     silent = true,
   } = options;
   const rootDir = workspaceInfo.rootDir;
@@ -5430,6 +5553,13 @@ export function finalizeExistingVitePlusFullConfigs(
       prepared: oxlintConfigs,
       keepsHooks,
     });
+    if (keptTools) {
+      // After the config of a package merges, the root config that it extends can merge too.
+      const kept = findKeptOxcTools(workspaceInfo);
+      for (const projectPath of projectPaths) {
+        rewriteCorePackageScripts(projectPath, { kept, onlyOxc: true });
+      }
+    }
     // A merged config can stay on disk, so a missing file does not show each merge.
     oxcConfigChanged = merged.size > 0 || (report?.createdViteConfigCount ?? 0) > createdBefore;
   }
@@ -5463,7 +5593,12 @@ export function finalizeExistingVitePlusFullConfigs(
     if (connectedTsdownTargets.length > 0) {
       const connectedTargetRealPaths = new Set(connectedTsdownTargets.map(safeRealpath));
       for (const projectPath of connectedTsdownTargets) {
-        rewriteMigratedTsdownScripts(projectPath, connectedTargetRealPaths);
+        rewriteMigratedTsdownScripts(
+          projectPath,
+          connectedTargetRealPaths,
+          // The steps before this one replaced the commands of Oxlint and Oxfmt.
+          keptTools && OXC_TOOL_NAMES,
+        );
       }
       const allWorkspaceDirs = collectTsdownWorkspaceDirs(workspaceInfo);
       const rootRealPath = safeRealpath(rootDir);

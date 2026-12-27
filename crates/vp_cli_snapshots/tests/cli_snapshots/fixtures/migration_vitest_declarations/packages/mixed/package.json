@@ -1,0 +1,7 @@
+{
+  "name": "mixed",
+  "private": true,
+  "devDependencies": {
+    "vitest": "^5.0.0"
+  }
+}

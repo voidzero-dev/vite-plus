@@ -235,6 +235,12 @@ export default defineConfig(({ mode }) => {
   async function migrateWithOwnBlocks(statements: string) {
     const names = ['.oxfmtrc.json', '.oxlintrc.json', 'tsdown.config.json', '.lintstagedrc.json'];
     const runs = [];
+    write('package.json', {
+      name: 'app',
+      type: 'module',
+      scripts: { lint: 'oxlint .', format: 'oxfmt' },
+      devDependencies: { oxfmt: '^0.150.0', oxlint: '^1.80.0', vite: '^8.0.0' },
+    });
     for (const run of [() => migrate(false), migrateFullAgain]) {
       write(
         'vite.config.mjs',
@@ -254,6 +260,7 @@ export default defineConfig(({ mode }) => {
       runs.push({
         blocks: { fmt, lint, entry: pack?.entry, staged },
         kept: kept(...names),
+        manifest: read('package.json'),
         warnings,
       });
     }
@@ -284,6 +291,10 @@ export default defineConfig(({ mode }) => {
     ],
   ])('keeps the blocks of %s as in a returned object', async (_, statements) => {
     const expected = await migrateWithOwnBlocks(`return ${OWN};`);
+    expect(JSON.parse(expected[0].manifest).scripts).toMatchObject({
+      lint: 'vp lint .',
+      format: 'vp fmt',
+    });
     expect(expected[1].warnings).toContainEqual(
       expect.stringMatching(/^Preserved .*\.oxlintrc\.json because .* already has a lint config/),
     );

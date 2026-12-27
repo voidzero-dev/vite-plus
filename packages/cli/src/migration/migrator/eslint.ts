@@ -27,10 +27,13 @@ import {
   propertyName,
   unwrapTypeExpression,
 } from '../ast-utils.ts';
+import { hasConfigBlock } from '../config-spread.ts';
 import { detectConfigs } from '../detector.ts';
 import {
+  canAddConfigBlock,
   collectConfigFiles,
   collectInstallDependencyNames,
+  findKeptOxcTools,
   getWorkspaceProjectPaths,
   matchSubpathMapTargets,
   prepareOxlintConfigs,
@@ -40,7 +43,7 @@ import {
   walkAstNodes,
 } from '../migrator.ts';
 import type { EslintPeer, MigrationReport } from '../report.ts';
-import type { DependencyBag, OxlintConfigFile } from './shared.ts';
+import type { DependencyBag, KeptOxcTools, OxlintConfigFile } from './shared.ts';
 import {
   findPackageDir,
   LINT_STAGED_JSON_CONFIG_FILES,
@@ -204,6 +207,39 @@ async function runOxlintMigrateStep(
     promptLog.info(manualHint);
     return { ok: false };
   }
+}
+
+/** Whether ESLint must stay, because `vp lint` would not read the converted rules. */
+export function keepsEslint(
+  workspace: { rootDir: string; packages?: ReadonlyArray<{ path: string }> },
+  report?: MigrationReport,
+  keptTools: KeptOxcTools = findKeptOxcTools(workspace, {
+    merges: 'all',
+    connected: false,
+  }),
+): boolean {
+  if (keptTools.byProject.get(workspace.rootDir)?.has('oxlint')) {
+    warnMigration(
+      'Kept ESLint because migration also keeps oxlint. After you move its settings, run `vp migrate --full`.',
+      report,
+    );
+    return true;
+  }
+  const { rootDir } = workspace;
+  const { viteConfig } = detectConfigs(rootDir);
+  const viteConfigPath = viteConfig && path.join(rootDir, viteConfig);
+  if (
+    !viteConfigPath ||
+    hasConfigBlock(viteConfigPath, 'lint') ||
+    canAddConfigBlock(viteConfigPath, 'lint')
+  ) {
+    return false;
+  }
+  warnMigration(
+    `Kept ESLint because migration cannot add a \`lint\` block to ${viteConfig}. Export the config object directly, for example with \`defineConfig({ ... })\`, then run \`vp migrate --full\`.`,
+    report,
+  );
+  return true;
 }
 
 export async function migrateEslintToOxlint(
@@ -1593,7 +1629,7 @@ export async function promptEslintMigration(
     return false;
   }
   const confirmed = await confirmEslintMigration(interactive);
-  if (!confirmed) {
+  if (!confirmed || keepsEslint({ rootDir: projectPath, packages })) {
     return false;
   }
   const ok = await migrateEslintToOxlint(

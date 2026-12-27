@@ -409,6 +409,14 @@ export function cleanUpMergedOxcConfigs(
   for (const file of references.keys()) {
     retainConfigPath(file, kept);
   }
+  // A package whose config did not merge can have a symlink to a merged config.
+  for (const file of projects.flatMap((directory) =>
+    OXFMT_JSON_CONFIG_FILES.map((name) => path.join(directory, name)),
+  )) {
+    if (fs.existsSync(file) && !configs.includes(file)) {
+      retainConfigPath(file, kept);
+    }
+  }
   const removed = removeMigratedOxlintConfigs(prepared, new Set(references.keys()));
   for (const file of merged.keys()) {
     if (!prepared.configs.has(file) && !kept.has(configPathInRealDirectory(file))) {

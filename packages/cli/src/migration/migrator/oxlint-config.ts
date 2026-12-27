@@ -396,9 +396,13 @@ export function prepareOxlintConfigModules(
   workspaceRoot: string,
   sanitize: (file: OxlintConfigFile, config: OxlintConfig) => void,
 ): OxlintModulePlan {
-  viteConfigPath = fs.realpathSync(viteConfigPath);
+  // The check before the merge can run without a Vite config, which the merge then creates.
+  const hasViteConfig = fs.existsSync(viteConfigPath);
+  viteConfigPath = hasViteConfig
+    ? fs.realpathSync(viteConfigPath)
+    : path.join(fs.realpathSync(path.dirname(viteConfigPath)), path.basename(viteConfigPath));
   const viteConfigDir = path.dirname(viteConfigPath);
-  const source = fs.readFileSync(viteConfigPath, 'utf8');
+  const source = hasViteConfig ? fs.readFileSync(viteConfigPath, 'utf8') : 'export default {};';
   const names = new Set<string>();
   const analysis: unknown = JSON.parse(
     analyzeMigrationSource(viteConfigPath, source),

@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "composite": true,
+    "types": [
+      "vitest/globals"
+    ]
+  },
+  "include": [
+    "packages/globals/src",
+    "packages/mixed/src"
+  ]
+}

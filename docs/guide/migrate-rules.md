@@ -159,6 +159,23 @@ The migration also keeps a config that your Git hooks read without naming it. Wh
 
 Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files. Delete the JSON file when no other config `extends` it and no symlink leads to it. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first. Later `vp migrate --full` runs do not merge a kept JSON file again. If you change the file, they ask you to merge it manually. They recognize the file by a `// vp migrate: merged` comment in the Vite config, so if you delete the file, delete the comment too.
 
+## Oxlint and Oxfmt Configs That Cannot Merge
+
+`vp lint` and `vp fmt` read only the Vite config. If the settings of a package cannot move there, its `package.json` scripts still run `oxlint` or `oxfmt`, and migration keeps the config and the dependency. A package without its own config uses the one of the nearest package above it, or the one in the root. A command after `cd packages/web` uses the config of that package. Migration decides this for each package and each tool, in these cases:
+
+- The Vite config does not export an object that migration can edit, for example `export default createConfig()`.
+- The JSON config is invalid, or it `extends` a file that is missing or in `node_modules`.
+- Migration [leaves an `oxlint.config.ts` or `oxfmt.config.ts` alone](#oxlint-and-oxfmt-typescript-configs).
+- An existing Vite+ project has a config that this run does not merge. For example, `vp migrate --full` merges only the configs in the root, and it leaves a JSON config that a command names with `-c`.
+
+A warning names each config. Move its settings to the `lint` or `fmt` block, delete the file, then run `vp migrate` again. If the Vite config already has its own `lint` or `fmt` block, a JSON config does not keep the tool.
+
+Other steps wait for these settings:
+
+- Migration keeps the current Git hooks if the root keeps a tool or if a package keeps Oxfmt. Run `vp migrate --hooks` after you move the settings.
+- Migration keeps ESLint if the root keeps Oxlint, or if it cannot add a `lint` block to the Vite config.
+- `vp migrate` and `vp create` do not format the code if a package keeps Oxfmt.
+
 ## Pack Configuration
 
 `vp migrate` updates static `pack` objects in `vite.config.*` and exported objects in `tsdown.config.*` for [tsdown 0.23](https://github.com/rolldown/tsdown/releases/tag/v0.23.0). This also runs on existing Vite+ projects without `--full`, including workspace packages. Arrays and direct objects returned by `defineConfig` callbacks are supported. JSON tsdown configs receive the same updates after they merge into `vite.config.ts`.
@@ -319,7 +336,7 @@ What happens to each toolchain dependency, at a glance:
 | `@vitest/*`                    | Directly installed lockstep packages aligned to the bundled Vitest version (see [Vitest Ecosystem Packages](#vitest-ecosystem-packages)).                                   |
 | `@voidzero-dev/vite-plus-test` | Removed everywhere: dependencies, overrides, resolutions, and catalog aliases. Imports are rewritten to the current `vite-plus/test*` surface.                              |
 
-Vite+ bundles Oxlint, Oxfmt, tsdown, `@vitest/browser`, and `@vitest/browser-preview`, so migration removes their `devDependencies` entries. It keeps `oxlint` or `oxfmt` when an import of the package remains after the migration, such as `defineConfig` in an `oxlint.config.ts` that migration [left alone](#oxlint-and-oxfmt-typescript-configs), or when a lint-staged command that migration keeps runs the tool. A package that also lists one of them in `dependencies`, `optionalDependencies`, or `peerDependencies` keeps every declaration of it, including the development copy. Such a package publishes or runs the tool, and its consumers may not use Vite+. A tsdown plugin, for example, keeps `tsdown` as a peer and as the devDependency it tests against. Its `tsdown` imports also stay unchanged instead of moving to `vite-plus/pack`. Migration also keeps the catalog entries for these declarations, so a kept `catalog:` reference still resolves. A package also keeps `tsdown` for a script that [passes a config file to it](#package-script-rewrite-rules).
+Vite+ bundles Oxlint, Oxfmt, tsdown, `@vitest/browser`, and `@vitest/browser-preview`, so migration removes their `devDependencies` entries. It keeps `oxlint` or `oxfmt` when an import of the package remains after the migration, such as `defineConfig` in an `oxlint.config.ts` that migration [left alone](#oxlint-and-oxfmt-typescript-configs), when a lint-staged command that migration keeps runs the tool, or when a config of the tool [cannot merge](#oxlint-and-oxfmt-configs-that-cannot-merge). A package that also lists one of them in `dependencies`, `optionalDependencies`, or `peerDependencies` keeps every declaration of it, including the development copy. Such a package publishes or runs the tool, and its consumers may not use Vite+. A tsdown plugin, for example, keeps `tsdown` as a peer and as the devDependency it tests against. Its `tsdown` imports also stay unchanged instead of moving to `vite-plus/pack`. Migration also keeps the catalog entries for these declarations, so a kept `catalog:` reference still resolves. A package also keeps `tsdown` for a script that [passes a config file to it](#package-script-rewrite-rules).
 
 The same rule applies to the tools that migration replaces: ESLint and its plugins, Prettier with its plugins and shareable configs, lint-staged, tsup, tsx, oxnode, and ts-node. A package that keeps tsup also keeps its tsup config and scripts, because migration does not run `tsdown-migrate` there.
 
@@ -430,7 +447,9 @@ Plugin packages (an unscoped name starting with `vite-plugin-` or `unplugin-`, o
 
 ### `vitest` and Browser Imports
 
-- Ordinary `vitest` imports are rewritten to `vite-plus/test`, and `vitest/config` to `vite-plus`. Other `vitest/*` subpaths follow the explicit entry-point map (identical to the table in [Vitest entry points](./vitest-v5.md#entry-points-and-packages)): `vitest/reporters` and `vitest/coverage` → `vite-plus/test/node`, `vitest/environments` and `vitest/snapshot` → `vite-plus/test/runtime`, `vitest/mocker` → `vite-plus/test/mocker`, and `@vitest/browser` subpaths → `vite-plus/test/browser*`. Legacy shims `vite-plus/test/reporters`, `vite-plus/test/coverage`, `vite-plus/test/environments`, and `vite-plus/test/snapshot` also map to `/test/node` and `/test/runtime` respectively.
+- Ordinary `vitest` imports are rewritten to `vite-plus/test`, and `vitest/config` to `vite-plus`. This includes `import type V = require('vitest')` and, in JavaScript files, JSDoc types such as `import('vitest').TestContext`. Other `vitest/*` subpaths follow the explicit entry-point map (identical to the table in [Vitest entry points](./vitest-v5.md#entry-points-and-packages)): `vitest/reporters` and `vitest/coverage` → `vite-plus/test/node`, `vitest/environments` and `vitest/snapshot` → `vite-plus/test/runtime`, `vitest/mocker` → `vite-plus/test/mocker`, and `@vitest/browser` subpaths → `vite-plus/test/browser*`. Legacy shims `vite-plus/test/reporters`, `vite-plus/test/coverage`, `vite-plus/test/environments`, and `vite-plus/test/snapshot` also map to `/test/node` and `/test/runtime` respectively.
+- `declare module 'vitest'`, `'vitest/node'`, and `'vitest/browser'` move to the `vite-plus/test*` entry that the imports use, so custom matchers and context types apply to the API from that entry. TypeScript applies such a declaration only when the program also imports the module. If a file does not import the entry that it declares, migration adds a type import such as `import type {} from 'vite-plus/test'`.
+- A package with `vitest` in `dependencies` or `peerDependencies` keeps its `vitest` imports and declarations. List `vitest` there before you migrate a package that publishes custom matchers for projects without Vite+.
 - Legacy Playwright and WebdriverIO provider imports are detected before this rewrite so their optional provider dependencies are not lost.
 - Scoped `@vitest/browser*` imports are rewritten to the corresponding `vite-plus/test/browser*` exports, provisioning opt-in providers when needed.
 - Existing `vite-plus/test*` imports are left unchanged.
@@ -484,13 +503,30 @@ After the switch, migration resolves each config as `vp build` does, in producti
 
 ### What Is Never Rewritten
 
-- `vp migrate` preserves the module names in `declare module 'vitest'` and `declare module '@vitest/browser*'`. It still rewrites eligible side-effect imports such as `import 'vitest'` to `import 'vite-plus/test'`. TypeScript resolves the module named in the augmentation separately from the import.
-  - To keep `declare module 'vitest'`, keep a direct `vitest` dependency in the package that contains the declaration. The migrator keeps or adds it at the exact version bundled with Vite+. You can use `import 'vite-plus/test'` in the same file.
-  - To remove the direct `vitest` dependency, use both `import 'vite-plus/test'` and `declare module 'vite-plus/test'` in the matcher declaration file. Change the augmentation target by hand and check for [other uses that require Vitest](#when-vitest-is-directly-required) before removing the dependency.
+- `declare module '@vitest/browser*'` and declarations of other `vitest/*` entries, such as `declare module 'vitest/config'`, keep their module names.
+- `declare module 'vitest'`, `'vitest/node'`, and `'vitest/browser'` keep their module names in these cases:
+  - Packages with `vitest` in `dependencies` or `peerDependencies`. Their imports stay too.
+  - Declarations for tests that still use the `vitest` types. See [Declarations That Tests Still Use](#declarations-that-tests-still-use).
+  - Files without an `import` or `export`. There, the declaration can replace the whole module instead of adding to it.
 - References that stay behind, such as `compilerOptions.types`, `require.resolve`, `import.meta.resolve`, and `vitest/package.json`, require package-local Vitest (see [When Vitest Is Directly Required](#when-vitest-is-directly-required)).
 - In a package that declares `@nuxt/test-utils`, every `vitest` and `vitest/*` module specifier is preserved package-wide: the Nuxt transform requires the upstream identity and can otherwise inject a duplicate `vi` import. This exception does not apply to sibling packages or to scoped `@vitest/browser*` imports.
 
 The `prefer-vite-plus-imports` lint rule follows the same Nuxt exception, so lint autofix preserves these imports too.
+
+#### Declarations That Tests Still Use
+
+pnpm can install the same version of Vitest twice, one copy for each set of peer dependencies. Types that you declare for `vitest` may then be missing on imports from `vite-plus/test`, and type checking reports errors such as `TS2339` or `TS2664`. So a declaration must name the module that the tests take their types from.
+
+A test still takes its types from `vitest` in these cases:
+
+- It uses globals such as `expect`, and a TypeScript config that covers the test lists `vitest` types, such as `"types": ["vitest/globals"]`. Migration follows `extends` and `references`, so the config can be in the workspace root and can have any name.
+- Migration keeps its `vitest` import, for example because an override disables `vite-plus/prefer-vite-plus-imports` for the file.
+
+The declaration stays if such a test is in the same package or the same TypeScript project, or in a package that depends on the package with the declaration. Other declarations move, also in a package that lists `vitest/globals` but whose tests import the API.
+
+If a declaration stays but other tests import `vite-plus/test`, migration prints a warning that names a file of each kind. Use the same entry in all of these tests, or declare the types for both modules.
+
+To move a declaration that stays for the globals, replace the `types` entry with `vite-plus/test/globals`, change the declaration to `declare module 'vite-plus/test'`, and add `import 'vite-plus/test'` to that file if it is missing. Check for [other uses that require Vitest](#when-vitest-is-directly-required) before you remove the `vitest` dependency.
 
 ## Package Script Rewrite Rules
 
@@ -511,7 +547,13 @@ Migration rewrites commands provided by the Vite+ toolchain in `package.json` sc
 | `oxnode`      | `vpx`, when its optional migration runs      |
 | `ts-node`     | `vpx`, for supported transpile-only commands |
 
-Migration keeps a `prettier` command that prints formatted code to a pipe or a file, such as `prettier a.json > b.json`, because `vp fmt` writes to the source files instead. A command with `--stdin-filepath` is rewritten, unless it also has `--check` or `--list-different`. Migration keeps `prettier` and its config for the commands that stay.
+Migration keeps a `prettier` command that prints formatted code to a pipe or a file, such as `prettier a.json > b.json`, because `vp fmt` writes to the source files instead. A command with `--stdin-filepath` is rewritten, unless it also has `--check` or `--list-different`.
+
+`vp fmt` has no command-line options for the code style. Migration removes an option such as `--no-semi` if the converted `fmt` settings have the same value, and otherwise keeps the `prettier` command. It removes `--parser` only if Oxfmt uses the same parser for all files of the command, such as `--parser typescript "src/**/*.ts"`. It also keeps a command with `--no-config` or with `--config` for a file other than the converted one, and a rule in the `.lintstagedrc` or `.lintstagedrc.json` of a workspace package that has its own Prettier config.
+
+`--ignore-unknown` becomes `--no-error-on-unmatched-pattern`, so that a lint-staged rule does not fail if all staged files are of a type that Oxfmt does not support.
+
+Migration keeps `prettier` and its config for the commands that stay, and the report lists them.
 
 `vp pack` has no `--config` option. When a `tsdown` command names the default config file, `tsdown.config.*`, the first migration of a project removes `-c` or `--config` and uses `vp pack`. Every `package.json` script command that still has the option keeps running `tsdown`, even when another command in the same script moves to `vp pack`, and the package keeps its `tsdown` devDependency. This happens when a command names another config file, is inside a quoted string, or runs behind `env`, `pnpm exec`, or `npx`.
 

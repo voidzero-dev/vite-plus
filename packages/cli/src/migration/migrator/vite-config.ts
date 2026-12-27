@@ -81,6 +81,7 @@ import {
   hasMergedConfigMarker,
   mergedConfigMarker,
   oxlintMigrationMarker,
+  planVitestDeclarations,
   prepareOxlintConfigs,
   rewriteViteConfigArgs,
   resolveOxlintConfigExtends,
@@ -333,7 +334,7 @@ function safeRealpath(targetPath: string): string {
 
 export interface ExistingOxcConfigReferenceContext {
   workspaceRoot?: string;
-  packages?: ReadonlyArray<WorkspacePackage>;
+  packages?: ReadonlyArray<{ path: string; name?: string }>;
   workspacePatterns?: ReadonlyArray<string>;
 }
 
@@ -3408,6 +3409,29 @@ function readOxcCommand(
   return tool === 'oxlint' || tool === 'oxfmt' ? { tool, index: start + 1, cwd } : undefined;
 }
 
+/**
+ * Whether a script of the package at `directory` runs Oxfmt or `vp check` with formatting, also in
+ * an argument, such as in `concurrently "vp fmt"`. `vp -C docs fmt` leaves the package out.
+ */
+export function runsOxfmt(script: string, directory: string): boolean {
+  return readScriptCommands(script, undefined).some(({ values }) =>
+    values.some((value, index) => {
+      let command = readOxcCommand(values, { start: index, cwd: directory });
+      if (!command && normalizeCommandName(value) === 'vp') {
+        const { start, cwd } = skipVpOptions(values, index + 1, directory);
+        if (values[start] === 'check' && !values.includes('--no-fmt', start)) {
+          command = { tool: 'oxfmt', index: start + 1, cwd };
+        }
+      }
+      if (command?.tool === 'oxfmt') {
+        const { cwd } = command;
+        return cwd === undefined || !path.relative(cwd, directory).startsWith('..');
+      }
+      return value !== script && /\s/.test(value) && runsOxfmt(value, directory);
+    }),
+  );
+}
+
 interface SelectedOxcConfig {
   file: string;
   /** The range of the path in the script. */
@@ -4432,7 +4456,7 @@ function buildWorkspaceScriptContext(
   };
 
   for (const pkg of context?.packages ?? []) {
-    if (pkg.name.length > 0) {
+    if (pkg.name) {
       registerPackageDir(pkg.name, safeRealpath(path.join(workspaceRootDir, pkg.path)));
     }
   }
@@ -5137,6 +5161,32 @@ export function walkAstNodes(
       walkAstNodes(value, node, visit);
     }
   }
+}
+
+/**
+ * The values of the string and template literals in a JS or TS file, which can be commands.
+ * Comments, imports, and property names do not count.
+ */
+export function readStringValues(file: string, source: string): Array<string> {
+  const values: Array<string> = [];
+  let program: Node;
+  try {
+    ({ program } = parseSource(file, source));
+  } catch {
+    return values;
+  }
+  walkAstNodes(program, undefined, (node, parent) => {
+    if (node.type === 'TemplateLiteral') {
+      values.push(node.quasis.map(({ value }) => value.cooked ?? value.raw).join('${}'));
+    } else if (
+      isString(node) &&
+      !(parent && 'source' in parent && parent.source === node) &&
+      !(parent?.type === 'Property' && parent.key === node)
+    ) {
+      values.push(node.value);
+    }
+  });
+  return values;
 }
 
 function collectFunctionOwnReturnStatements(
@@ -6064,6 +6114,58 @@ function pendingOxlintMigrationMarker(filename: string): string {
   return `// vp migrate: pending ${encodeURIComponent(path.basename(filename))}.`;
 }
 
+/** Whether each later run of the migration tries to merge this Oxlint config. */
+export function hasPendingOxlintMarker(viteConfigPath: string, oxlintConfig: string): boolean {
+  return fs
+    .readFileSync(viteConfigPath, 'utf8')
+    .split(/\r?\n/)
+    .includes(pendingOxlintMigrationMarker(oxlintConfig));
+}
+
+/**
+ * Whether migration can move the JSON config into the Vite config. This changes no file.
+ * `oxlintConfigs` tells which Oxlint configs other packages extend, because those become modules.
+ */
+export function canMergeOxcConfig(
+  projectPath: string,
+  configKey: 'lint' | 'fmt',
+  jsonConfig: string,
+  workspaceRoot: string,
+  oxlintConfigs: PreparedOxlintConfigs,
+): boolean {
+  const { viteConfig } = detectConfigs(projectPath);
+  const viteConfigPath = path.join(projectPath, viteConfig ?? 'vite.config.ts');
+  const jsonConfigPath = path.join(projectPath, jsonConfig);
+  try {
+    if (!parseConfigObject(`(${fs.readFileSync(jsonConfigPath, 'utf8')}\n)`)) {
+      return false;
+    }
+    if (configKey === 'lint') {
+      const migration = oxlintConfigs.configs.get(jsonConfigPath);
+      if (!migration || migration instanceof Error) {
+        return false;
+      }
+      const { file } = migration;
+      if (file.shared || file.extends.length > 0) {
+        if (viteConfig && hasConfigBlock(viteConfigPath, 'lint')) {
+          return false;
+        }
+        prepareOxlintConfigModules(file, file.config, viteConfigPath, workspaceRoot, () => {});
+      }
+    }
+    if (!viteConfig) {
+      return true;
+    }
+    const hasBlock = hasConfigBlock(viteConfigPath, configKey);
+    return (
+      (!hasBlock || !!readInjectedDefaults(viteConfigPath, configKey)) &&
+      canAddConfigBlock(viteConfigPath, configKey, hasBlock)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Resume partial migrations without applying lint setup to other existing Vite+ projects. */
 export function retryPreservedOxlintConfigs(
   workspaceRoot: string,
@@ -6687,6 +6789,9 @@ export function readInjectedDefaults(
  * has one value in each.
  */
 export function hasOnlyInjectedDefaults(viteConfigPath: string, configKey: ToolKey): boolean {
+  if (returnsBlock(viteConfigPath, configKey)) {
+    return false;
+  }
   const existing = existingConfigValues(viteConfigPath, configKey);
   return !!existing?.values.every(({ start }) =>
     parseInjectedDefaults(viteConfigPath, existing.source, start, configKey),
@@ -6940,6 +7045,30 @@ export function mergeConfigExpression(
     return (replace ? upsertJsonConfig : mergeJsonConfig)(viteConfigPath, tempConfig, configKey);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/** Whether a block can be added to a Vite config, or replaced in it. This does not change it. */
+export function canAddConfigBlock(
+  viteConfigPath: string,
+  configKey: string,
+  replace = false,
+): boolean {
+  try {
+    const { updated, content } = mergeConfigExpression(
+      path.dirname(viteConfigPath),
+      viteConfigPath,
+      '{}',
+      configKey,
+      { replace },
+    );
+    if (updated) {
+      // The merge matches text, and its result can have a syntax error.
+      parseSource(viteConfigPath, content);
+    }
+    return updated;
+  } catch {
+    return false;
   }
 }
 
@@ -7407,19 +7536,26 @@ export function rewriteAllImports(
     manualWarnings?: Array<string>;
   } = {},
 ): boolean {
+  const declarationPlan = planVitestDeclarations(projectPath, options);
   const result = rewriteImportsInDirectory(
     projectPath,
     options.preserveNuxtVitestImports ?? true,
     options.oxlintOwnerDirs ?? [],
     options.importRuleConfig,
     options.projectPaths,
+    declarationPlan.kept,
   );
   const modified = result.modifiedFiles.length;
   const preserved = result.preservedVitestFiles.length;
   const errors = result.errors.length;
 
-  for (const { path: filePath, message } of result.warnings) {
-    const warning = `${displayRelative(filePath)}: ${message}`;
+  const warnings = [
+    ...declarationPlan.warnings,
+    ...result.warnings.map(
+      ({ path: filePath, message }) => `${displayRelative(filePath)}: ${message}`,
+    ),
+  ];
+  for (const warning of warnings) {
     if (options.manualWarnings) {
       options.manualWarnings.push(warning);
     } else {

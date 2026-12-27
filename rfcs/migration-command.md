@@ -293,7 +293,8 @@ Projects that already have a `pnpm` field in `package.json` (e.g., with `overrid
 - rewrite `import from '@vitest/browser/{name}'` to `import from 'vite-plus/test/browser/{name}'`, e.g.: `import from '@vitest/browser/context'` to `import from 'vite-plus/test/browser/context'`
 - rewrite `import from '@vitest/browser-playwright'` to `import from 'vite-plus/test/browser-playwright'`
 - rewrite `import from '@vitest/browser-playwright/{name}'` to `import from 'vite-plus/test/browser-playwright/{name}'`
-- `declare module 'vitest'`, `declare module 'vitest/{name}'`, and `declare module '@vitest/browser*'` are intentionally **not** rewritten — `vite-plus/test*` is a thin re-export of upstream `vitest*`, so type augmentations have to target the upstream module identity to merge correctly
+- rewrite `import type V = require('vitest')` and JSDoc types such as `import('vitest').TestContext` like the imports
+- rewrite `declare module 'vitest'`, `'vitest/node'`, and `'vitest/browser'` to `'vite-plus/test'`, `'vite-plus/test/node'`, and `'vite-plus/test/browser'`. With pnpm, a package can have another copy of `vitest` than the one that `vite-plus/test` re-exports, and a declaration that stays on `vitest` then adds its types to that copy. `declare module '@vitest/browser*'` stays. The others stay in packages that list `vitest` in `dependencies` or `peerDependencies` or declare `@nuxt/test-utils`, and in files without imports or exports, where they can replace the whole module. They also stay if a test in the same package or TypeScript project still uses the `vitest` types, through globals or an import that is not rewritten. If other tests of the declaration use `vite-plus/test`, migration prints a warning
 
 **Note**: For Yarn, use `resolutions` instead of `overrides`.
 
@@ -684,7 +685,7 @@ When a Prettier configuration file (`.prettierrc*`, `prettier.config.*`, or `"pr
 - Value flags: `--config`, `--ignore-path`, `--plugin`, `--parser`, `--cache-location`, `--cache-strategy`, `--log-level`, `--stdin-filepath`, `--cursor-offset`, `--range-start`, `--range-end`, `--config-precedence`, `--tab-width`, `--print-width`, `--trailing-comma`, `--arrow-parens`, `--prose-wrap`, `--end-of-line`, `--html-whitespace-sensitivity`, `--quote-props`, `--embedded-language-formatting`, `--experimental-ternaries`
 - Boolean flags: `--write`, `--cache`, `--no-config`, `--no-editorconfig`, `--with-node-modules`, `--require-pragma`, `--insert-pragma`, `--no-bracket-spacing`, `--single-quote`, `--no-semi`, `--jsx-single-quote`, `--bracket-same-line`, `--use-tabs`, `--debug-check`, `--debug-print-doc`, `--debug-benchmark`, `--debug-repeat`
 
-**Converted flags**: `--list-different` / `-l` → `--check`
+**Converted flags**: `--list-different` / `-l` → `--check`, `--ignore-unknown` / `-u` → `--no-error-on-unmatched-pattern`
 
 **Kept flags**: `--check`, `--fix`, `--no-error-on-unmatched-pattern`, positional args (file paths/globs)
 
