@@ -266,6 +266,30 @@ export default defineConfig({
     warn.mockRestore();
   });
 
+  it.each(['--migrate=prettier', '--init'])(
+    'keeps the fmt block of a returned variable with %s',
+    async (flag) => {
+      const projectPath = createTempDir();
+      const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+      const viteConfig = `import { defineConfig } from 'vite-plus';
+
+export default defineConfig(() => {
+  const config = { fmt: { semi: true } };
+  return config;
+});
+`;
+      fs.writeFileSync(viteConfigPath, viteConfig);
+      const inspection = inspectInitCommand('fmt', [flag], projectPath);
+      fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), '{ "semi": false }\n');
+
+      const result = await applyToolInitConfigToViteConfig(inspection);
+
+      expect(result.action).toBe('skipped-existing');
+      expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+      expect(fs.existsSync(path.join(projectPath, '.oxfmtrc.json'))).toBe(false);
+    },
+  );
+
   it('treats format as a fmt init alias when merging generated config', async () => {
     const projectPath = createTempDir();
     const inspection = inspectInitCommand('format', ['--init'], projectPath);

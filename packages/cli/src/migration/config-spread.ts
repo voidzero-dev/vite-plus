@@ -2,41 +2,47 @@ import fs from 'node:fs';
 
 import type { Node, ObjectExpression, SpreadElement } from '@oxc-project/types';
 
-import { objectProperty, propertyName, unwrapTypeExpression } from './ast-utils.ts';
+import { hasConfigKey } from '../../binding/index.js';
+import { memberName, objectProperty, propertyName, unwrapTypeExpression } from './ast-utils.ts';
 import { SourceEditor } from './vitest-v5/ast.ts';
 
-/** Whether the file exports the object, or returns it from the exported function. */
-function isConfigObject(editor: SourceEditor, object: ObjectExpression): boolean {
-  let node: Node = object;
+/** The blocks that the migration adds to a Vite config. */
+const BLOCKS = new Set(['fmt', 'lint', 'pack', 'staged']);
+
+/** The export or `defineConfig` call that gets the value, directly or as the result of a function. */
+function findConfigParent(editor: SourceEditor, value: Node): Node | undefined {
+  let node = value;
   for (let parent = editor.parent(node); parent; node = parent, parent = editor.parent(node)) {
     switch (parent.type) {
       case 'ExportDefaultDeclaration':
-        return true;
+        return parent;
       case 'CallExpression':
-        return parent.callee.type === 'Identifier' && parent.callee.name === 'defineConfig';
+        return parent.callee.type === 'Identifier' && parent.callee.name === 'defineConfig'
+          ? parent
+          : undefined;
       // The object is a part of another value, or the result of a local function.
       case 'Property':
       case 'ArrayExpression':
       case 'SpreadElement':
       case 'VariableDeclarator':
       case 'ExpressionStatement':
-        return false;
+        return undefined;
       case 'BlockStatement':
         if (node.type === 'FunctionDeclaration') {
-          return false;
+          return undefined;
         }
         break;
       default:
     }
   }
-  return false;
+  return undefined;
 }
 
 function configObjects(editor: SourceEditor): Array<ObjectExpression> {
   const objects: Array<ObjectExpression> = [];
   editor.visit({
     ObjectExpression(object) {
-      if (isConfigObject(editor, object)) {
+      if (findConfigParent(editor, object)) {
         objects.push(object);
       }
     },
@@ -64,6 +70,80 @@ function canSet(editor: SourceEditor, { argument }: SpreadElement, key: string):
         propertyName(property.key) === key,
     )
   );
+}
+
+function objectLiterals(value: Node): Array<ObjectExpression> {
+  const node = unwrapTypeExpression(value);
+  if (node.type === 'ConditionalExpression') {
+    return [node.consequent, node.alternate].flatMap(objectLiterals);
+  }
+  return node.type === 'ObjectExpression' ? [node] : [];
+}
+
+/** Whether the file writes the `key` property of a variable. */
+function writesKey(editor: SourceEditor, variable: Node, key: string): boolean {
+  const binding = editor.binding(variable);
+  if (binding?.declaration.type !== 'VariableDeclarator') {
+    return false;
+  }
+  const values = [binding.declaration.init];
+  for (const reference of binding.references) {
+    const parent = editor.parent(reference);
+    const isMember = parent?.type === 'MemberExpression' && parent.object === reference;
+    if (isMember && memberName(parent) !== key) {
+      continue;
+    }
+    const target = isMember ? parent : reference;
+    const assignment = editor.parent(target);
+    if (assignment?.type === 'AssignmentExpression' && assignment.left === target) {
+      if (isMember) {
+        return true;
+      }
+      values.push(assignment.right);
+    }
+  }
+  return values.some(
+    (value) => value && objectLiterals(value).some((object) => objectProperty(object, key)),
+  );
+}
+
+/**
+ * Whether the config function returns a variable that already has the `configKey` block. A merge
+ * changes `return config` to `return { fmt, ...config }`, so this also accepts that form.
+ */
+export function returnsBlock(file: string, configKey: string): boolean {
+  let found = false;
+  try {
+    const editor = new SourceEditor(file, fs.readFileSync(file, 'utf8'));
+    editor.visit({
+      ReturnStatement({ argument }) {
+        let variable: Node | null = argument;
+        if (argument?.type === 'ObjectExpression') {
+          const spread = argument.properties.at(-1);
+          const blocks = argument.properties.slice(0, -1);
+          const isMerged =
+            blocks.length > 0 &&
+            blocks.every(
+              (block) => block.type === 'Property' && BLOCKS.has(propertyName(block.key) ?? ''),
+            );
+          variable = isMerged && spread?.type === 'SpreadElement' ? spread.argument : null;
+        }
+        found ||=
+          !!argument &&
+          !!variable &&
+          findConfigParent(editor, argument)?.type === 'CallExpression' &&
+          writesKey(editor, variable, configKey);
+      },
+    });
+  } catch {
+    // CommonJS allows a top-level return that the parser rejects.
+  }
+  return found;
+}
+
+/** Whether the config already has the `configKey` block, also in a returned variable. */
+export function hasConfigBlock(file: string, configKey: string): boolean {
+  return hasConfigKey(file, configKey) || returnsBlock(file, configKey);
 }
 
 /** Whether a config object has a `configKey` block and a spread on that side that can set it. */

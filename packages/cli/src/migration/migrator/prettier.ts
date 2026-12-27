@@ -22,6 +22,7 @@ import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { findViteConfig } from '../../utils/vite-config-lookup.ts';
 import { detectWorkspace } from '../../utils/workspace.ts';
+import { hasConfigBlock } from '../config-spread.ts';
 import {
   PRETTIER_CONFIG_FILES,
   PRETTIER_PACKAGE_JSON_CONFIG,
@@ -297,7 +298,7 @@ export async function migratePrettierToOxfmt(
     };
     let originalViteConfig: string | undefined;
     let ignorePatterns: Array<string> | undefined;
-    if (viteConfigPath && hasConfigKey(viteConfigPath, 'fmt')) {
+    if (viteConfigPath && hasConfigBlock(viteConfigPath, 'fmt')) {
       ignorePatterns = readInjectedDefaults(viteConfigPath, 'fmt')?.ignorePatterns;
       const withoutDefaults = ignorePatterns && removeConfigKey(viteConfigPath, 'fmt');
       if (!withoutDefaults?.updated) {

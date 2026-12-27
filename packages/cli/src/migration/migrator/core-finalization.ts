@@ -4,7 +4,6 @@ import path from 'node:path';
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
-  hasConfigKey,
   parseLiteralCommands,
   rewriteScripts,
 } from '../../../binding/index.js';
@@ -16,6 +15,7 @@ import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { rulesDir } from '../../utils/path.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
+import { hasConfigBlock } from '../config-spread.ts';
 import { detectConfigs } from '../detector.ts';
 import {
   cleanUpMergedOxcConfigs,
@@ -363,7 +363,7 @@ export function mergeWorkspaceTsdownConfigs(
     if (
       keepJsonTsdown &&
       configs.viteConfig &&
-      hasConfigKey(path.join(projectPath, configs.viteConfig), 'pack')
+      hasConfigBlock(path.join(projectPath, configs.viteConfig), 'pack')
     ) {
       continue;
     }

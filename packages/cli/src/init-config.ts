@@ -157,7 +157,9 @@ export async function applyToolInitConfigToViteConfig(
   }
 
   const viteConfigPath = ensureViteConfigPath(projectPath);
-  if (hasConfigKey(viteConfigPath, configKey)) {
+  const { followsSpread, hasConfigBlock, placeMergedBlock, spreadNote } =
+    await import('./migration/config-spread.ts');
+  if (hasConfigBlock(viteConfigPath, configKey)) {
     fs.rmSync(generatedConfigPath, { force: true });
     return { handled: true, action: 'skipped-existing', configKey, viteConfigPath };
   }
@@ -186,8 +188,6 @@ export async function applyToolInitConfigToViteConfig(
     );
   }
 
-  const { followsSpread, placeMergedBlock, spreadNote } =
-    await import('./migration/config-spread.ts');
   fs.writeFileSync(
     viteConfigPath,
     hasProjectSettings

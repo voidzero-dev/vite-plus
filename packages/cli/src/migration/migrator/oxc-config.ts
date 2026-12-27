@@ -11,7 +11,7 @@ import type {
 } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
-import { hasConfigKey, parseLiteralCommands, ResolverFactory } from '../../../binding/index.js';
+import { parseLiteralCommands, ResolverFactory } from '../../../binding/index.js';
 import {
   createDefaultVitePlusLintConfig,
   VITE_PLUS_OXLINT_PLUGIN_SPECIFIER,
@@ -30,7 +30,7 @@ import {
   includeInCompositeProjects,
 } from '../../utils/tsconfig.ts';
 import { isString, objectProperty, parseSource, propertyName } from '../ast-utils.ts';
-import { moveAfterSpreads } from '../config-spread.ts';
+import { hasConfigBlock, moveAfterSpreads } from '../config-spread.ts';
 import type { ConfigFiles } from '../detector.ts';
 import {
   detectConfigs,
@@ -110,7 +110,7 @@ function planOxcConfig(
     if (isConnected(viteConfigPath, filename)) {
       return undefined;
     }
-    if (hasConfigKey(viteConfigPath, tool.configKey)) {
+    if (hasConfigBlock(viteConfigPath, tool.configKey)) {
       defaults = readInjectedDefaults(viteConfigPath, tool.configKey);
       if (!defaults) {
         return {

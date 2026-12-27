@@ -21,7 +21,6 @@ import type { OxlintConfig } from 'oxlint';
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
-  hasConfigKey,
   mergeJsonConfig,
   mergeTsdownConfig,
   migrateTaskCacheConfig,
@@ -66,7 +65,13 @@ import {
   sameStaticValue,
 } from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
-import { followsSpread, placeMergedBlock, spreadNote } from '../config-spread.ts';
+import {
+  followsSpread,
+  hasConfigBlock,
+  placeMergedBlock,
+  returnsBlock,
+  spreadNote,
+} from '../config-spread.ts';
 import type { ConfigFiles } from '../detector.ts';
 import { detectConfigs, detectOxlintConfig } from '../detector.ts';
 import {
@@ -204,7 +209,7 @@ export function rewriteLintStagedConfigFile(
     }
     const { viteConfig } = detectConfigs(projectPath);
     const viteConfigPath = viteConfig && path.join(projectPath, viteConfig);
-    if (!viteConfigPath || !hasConfigKey(viteConfigPath, 'staged')) {
+    if (!viteConfigPath || !hasConfigBlock(viteConfigPath, 'staged')) {
       let importingConfigPath: string | undefined;
       if (filename === '.lintstagedrc.json' && viteConfigPath !== undefined) {
         const source = fs.readFileSync(viteConfigPath, 'utf8');
@@ -4831,7 +4836,7 @@ function inspectExistingOxcConfigPreserve(
 ): ExistingOxcConfigPreserveDetails | undefined {
   // Check live imports, require(), `new URL()`, workspace Vite configs,
   // package scripts, lint-staged configs, and git hooks passing `-c`/`--config`
-  // before `hasConfigKey` so standalone configs are never deleted while still
+  // before `hasConfigBlock` so standalone configs are never deleted while still
   // actively referenced.
   const fullJsonConfigPath = path.join(projectPath, jsonConfig);
   const targetRealPath = safeRealpath(fullJsonConfigPath);
@@ -4938,7 +4943,7 @@ function inspectExistingOxcConfigPreserve(
       reference: { kind: 'hook', filePath: referencingHook },
     };
   }
-  if (!fullViteConfigPath || !hasConfigKey(fullViteConfigPath, configKey)) {
+  if (!fullViteConfigPath || !hasConfigBlock(fullViteConfigPath, configKey)) {
     return undefined;
   }
   const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
@@ -5890,7 +5895,7 @@ export function mergeTsdownConfigFile(
   // Do not prepend a second `pack` key when the config is already wired under
   // a different local import name. If a pack config exists but does not import
   // this tsdown config, leave both files untouched and keep the manual follow-up.
-  if (hasConfigKey(fullViteConfigPath, 'pack')) {
+  if (hasConfigBlock(fullViteConfigPath, 'pack')) {
     const viteConfigContent = fs.readFileSync(fullViteConfigPath, 'utf8');
     const runtimeImportPath = tsdownRelativePath
       .replace(/\.mts$/, '.mjs')
@@ -6079,7 +6084,7 @@ export function retryPreservedOxlintConfigs(
     const existingViteConfig = configs.viteConfig && path.join(projectPath, configs.viteConfig);
     const source = existingViteConfig ? fs.readFileSync(existingViteConfig, 'utf8') : '';
     const lines = source.split(/\r?\n/);
-    if (existingViteConfig && hasConfigKey(existingViteConfig, 'lint')) {
+    if (existingViteConfig && hasConfigBlock(existingViteConfig, 'lint')) {
       if (!(migration instanceof Error)) {
         const marker = oxlintMigrationMarker(filename, migration.file, workspaceRoot);
         migration.migrated = lines.includes(marker);
@@ -6193,7 +6198,7 @@ function mergeOxlintConfigFile(
     };
   }
   // Never discard an inheritance tree when a lint block already exists.
-  if (oxlintJson.extends?.length && hasConfigKey(path.join(projectPath, viteConfig), 'lint')) {
+  if (oxlintJson.extends?.length && hasConfigBlock(path.join(projectPath, viteConfig), 'lint')) {
     recordPendingMigration();
     warnMigration(
       `Preserved ${displayRelative(fullOxlintPath)} because ${viteConfig} already has a lint config. Merge its inherited rules manually.`,
@@ -6571,7 +6576,7 @@ function injectConfigDefaults(
     report,
   }: { configs?: ConfigFiles; tempFileName?: string; silent: boolean; report?: MigrationReport },
 ): string | undefined {
-  if (configs.viteConfig && hasConfigKey(path.join(projectPath, configs.viteConfig), configKey)) {
+  if (configs.viteConfig && hasConfigBlock(path.join(projectPath, configs.viteConfig), configKey)) {
     return undefined;
   }
 
@@ -6669,7 +6674,8 @@ export function readInjectedDefaults(
   viteConfigPath: string,
   configKey: string,
 ): { ignorePatterns: Array<string> } | undefined {
-  if (configKey !== 'fmt' && configKey !== 'lint') {
+  // The block of a returned variable replaces the defaults.
+  if ((configKey !== 'fmt' && configKey !== 'lint') || returnsBlock(viteConfigPath, configKey)) {
     return undefined;
   }
   const value = existingConfigValue(viteConfigPath, configKey);
@@ -6961,7 +6967,7 @@ function mergeAndRemoveJsonConfig(
   // create-fate's vite.config.ts + .oxfmtrc.jsonc) ends up with two of them.
   // AST-based check ignores comments, string-literal occurrences, and nested
   // keys (e.g. `plugins: [{ fmt: ... }]`).
-  const keyExists = hasConfigKey(fullViteConfigPath, configKey);
+  const keyExists = hasConfigBlock(fullViteConfigPath, configKey);
   // A block of injected defaults is not a second copy of the JSON config. The
   // first `vp migrate` writes one even when ESLint stays, so a later `--full`
   // run must replace it with the converted config instead. Prettier takes the
@@ -7211,7 +7217,7 @@ export function hasStagedConfigInViteConfig(projectPath: string): boolean {
   if (!configs.viteConfig) {
     return false;
   }
-  return hasConfigKey(path.join(projectPath, configs.viteConfig), 'staged');
+  return hasConfigBlock(path.join(projectPath, configs.viteConfig), 'staged');
 }
 
 /**

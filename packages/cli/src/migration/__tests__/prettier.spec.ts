@@ -1409,12 +1409,17 @@ export default defineConfig({
     ['has a custom route glob', 'fmt: { ignorePatterns: ["**/src/routeTree.gen.ts"] },'],
     // Vite+ prepends its empty block. One after a spread overrides the spread.
     ['follows a spread', '...{ fmt: { semi: true } },\n  fmt: {},'],
-  ])('keeps Prettier when the fmt block %s', async (_name, properties) => {
+    [
+      'is in a returned variable',
+      'const config = { fmt: { singleQuote: true } };\n  return config;',
+      '() => ',
+    ],
+  ])('keeps Prettier when the fmt block %s', async (_name, properties, callback = '') => {
     fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
     const viteConfigPath = path.join(projectPath, 'vite.config.ts');
     const viteConfig = `import { defineConfig } from 'vite-plus';
 
-export default defineConfig({
+export default defineConfig(${callback}{
   ${properties}
 });
 `;

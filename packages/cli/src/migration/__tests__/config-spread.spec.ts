@@ -224,6 +224,72 @@ export default defineConfig(({ mode }) => {
     expect(warnings).toEqual([]);
   });
 
+  const OWN = `{
+    fmt: { tabWidth: 8 },
+    lint: { rules: { 'no-alert': 'error' } },
+    pack: { entry: 'own.ts' },
+    staged: { '*.md': 'own' },
+  }`;
+
+  /** Migrate the config function with four other configs, first in a new project, then with `--full`. */
+  async function migrateWithOwnBlocks(statements: string) {
+    const names = ['.oxfmtrc.json', '.oxlintrc.json', 'tsdown.config.json', '.lintstagedrc.json'];
+    const runs = [];
+    for (const run of [() => migrate(false), migrateFullAgain]) {
+      write(
+        'vite.config.mjs',
+        `const defineConfig = (config) => config;
+
+export default defineConfig(({ mode }) => {
+  ${statements}
+});
+`,
+      );
+      write('.oxfmtrc.json', { semi: false });
+      write('.oxlintrc.json', { rules: { 'no-console': 'error' } });
+      write('tsdown.config.json', { entry: 'src/index.ts' });
+      write('.lintstagedrc.json', { '*.js': 'eslint' });
+      const { warnings } = run();
+      const { fmt, lint, pack, staged } = await load();
+      runs.push({
+        blocks: { fmt, lint, entry: pack?.entry, staged },
+        kept: kept(...names),
+        warnings,
+      });
+    }
+    return runs;
+  }
+
+  it.each([
+    ['a variable', `const config = ${OWN};\n  return config;`],
+    [
+      'a variable that changes',
+      `let config = ${OWN};\n  config = { ...config };\n  return config;`,
+    ],
+    ['a changed value', `let config = {};\n  config = ${OWN};\n  return config;`],
+    ['a condition', `const config = mode ? ${OWN} : {};\n  return config;`],
+    [
+      'an assignment',
+      `const config = Object({});
+  const own = ${OWN};
+  config.fmt = own.fmt;
+  config.lint = own.lint;
+  config.pack = own.pack;
+  config.staged = own.staged;
+  return config;`,
+    ],
+    [
+      'a variable after default blocks',
+      `const config = ${OWN};\n  return { staged: {}, pack: {}, fmt: {}, lint: { options: { typeAware: true, typeCheck: true } }, ...config };`,
+    ],
+  ])('keeps the blocks of %s as in a returned object', async (_, statements) => {
+    const expected = await migrateWithOwnBlocks(`return ${OWN};`);
+    expect(expected[1].warnings).toContainEqual(
+      expect.stringMatching(/^Preserved .*\.oxlintrc\.json because .* already has a lint config/),
+    );
+    expect(await migrateWithOwnBlocks(statements)).toEqual(expected);
+  });
+
   it('does not change another object for oxlint.config.ts', () => {
     fs.rmSync(path.join(project, 'vite.config.mjs'));
     write(
