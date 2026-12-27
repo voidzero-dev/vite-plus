@@ -7,14 +7,15 @@ import type { Node, Program } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
 
-import { ResolverFactory, rewriteEslint } from '../../../binding/index.js';
+import { readLiteralConfig, ResolverFactory, rewriteEslint } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { runCommandSilently } from '../../utils/command.ts';
 import { VITE_PLUS_NAME } from '../../utils/constants.ts';
-import { isObjectValue } from '../../utils/json-value.ts';
+import { isObjectValue, parseJsonObject } from '../../utils/json-value.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
+import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
@@ -35,6 +36,7 @@ import {
   collectInstallDependencyNames,
   findKeptOxcTools,
   getWorkspaceProjectPaths,
+  hasOnlyInjectedDefaults,
   matchSubpathMapTargets,
   prepareOxlintConfigs,
   readRequiredPeers,
@@ -45,12 +47,17 @@ import {
 import type { EslintPeer, MigrationReport } from '../report.ts';
 import type { DependencyBag, KeptOxcTools, OxlintConfigFile } from './shared.ts';
 import {
+  CODE_EXTENSIONS,
+  commandName,
   findPackageDir,
+  isPlainRecord,
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
+  listFileTypes,
   packageDeclaresRuntimeDependency,
   PRETTIER_ESLINT_PLUGIN,
   getMigrationToolCommand,
+  readCommandRecords,
   readPackageJsonIfExists,
   removeMigratedConfigFile,
   removeReplacedDevDependency,
@@ -228,11 +235,20 @@ export function keepsEslint(
   const { rootDir } = workspace;
   const { viteConfig } = detectConfigs(rootDir);
   const viteConfigPath = viteConfig && path.join(rootDir, viteConfig);
-  if (
-    !viteConfigPath ||
-    hasConfigBlock(viteConfigPath, 'lint') ||
-    canAddConfigBlock(viteConfigPath, 'lint')
-  ) {
+  if (!viteConfigPath) {
+    return false;
+  }
+  if (hasConfigBlock(viteConfigPath, 'lint')) {
+    // An earlier run already converted the config and kept ESLint for these rules.
+    const rules = hasOnlyInjectedDefaults(viteConfigPath, 'lint')
+      ? []
+      : findRulesBeyondOxlint(workspace);
+    for (const { name, types } of rules) {
+      warnKeptEslint(name, types, report);
+    }
+    return rules.length > 0;
+  }
+  if (canAddConfigBlock(viteConfigPath, 'lint')) {
     return false;
   }
   warnMigration(
@@ -250,6 +266,10 @@ export async function migrateEslintToOxlint(
   options?: { silent?: boolean; report?: MigrationReport },
 ): Promise<boolean> {
   const spinner = options?.silent ? getSilentSpinner() : getSpinner(interactive);
+  const workspace = { rootDir: projectPath, packages };
+  const stagedRules = findRulesBeyondOxlint(workspace);
+  const keptTypes = await findTypesInEslintConfig(stagedRules, workspace);
+  const keepEslint = keptTypes.size > 0;
 
   // Steps 1-2: Only run @oxlint/migrate if there's an eslint config at root
   if (eslintConfigFile) {
@@ -289,18 +309,21 @@ export async function migrateEslintToOxlint(
       warnMigration(migrateResult.skippedRules, options?.report);
     }
 
-    // Step 2: Replace eslint-disable comments with oxlint-disable
-    spinner.start('Replacing ESLint comments with Oxlint equivalents...');
-    const replaceResult = await runOxlintMigrateStep(
-      projectPath,
-      migratePackage,
-      ['--replace-eslint-comments'],
-      spinner,
-      'ESLint comment replacement failed',
-      `You can run \`vp dlx "${migratePackage}" --replace-eslint-comments\` manually later`,
-    );
-    if (replaceResult.ok) {
-      spinner.stop('ESLint comments replaced');
+    // Step 2: Replace eslint-disable comments with oxlint-disable. Oxlint also reads the
+    // ESLint comments, so a kept ESLint can still use them.
+    if (!keepEslint) {
+      spinner.start('Replacing ESLint comments with Oxlint equivalents...');
+      const replaceResult = await runOxlintMigrateStep(
+        projectPath,
+        migratePackage,
+        ['--replace-eslint-comments'],
+        spinner,
+        'ESLint comment replacement failed',
+        `You can run \`vp dlx "${migratePackage}" --replace-eslint-comments\` manually later`,
+      );
+      if (replaceResult.ok) {
+        spinner.stop('ESLint comments replaced');
+      }
     }
     // Continue with cleanup regardless — .oxlintrc.json was generated successfully
   }
@@ -326,13 +349,21 @@ export async function migrateEslintToOxlint(
   // plugin that only another workspace package declares.
   const resolver = createJsPluginResolver();
   const preserveJsPlugins = collectJsPluginPackageNames(resolver, cleanupTargets);
-  for (const target of cleanupTargets) {
-    deleteEslintConfigFiles(target, options?.report, options?.silent);
+  for (const rule of stagedRules) {
+    const types = rule.types.filter((type) => keptTypes.has(type));
+    if (types.length > 0) {
+      warnKeptEslint(rule.name, types, options?.report);
+    }
+  }
+  if (!keepEslint) {
+    for (const target of cleanupTargets) {
+      deleteEslintConfigFiles(target, options?.report, options?.silent);
+    }
   }
   const sourceJsPlugins = new Set<string>();
   const imported = new RetainedDevDependencies({ rootDir: projectPath, packages });
   imported.scanImports(
-    (name) => isEslintEcosystemDep(name) && !preserveJsPlugins.has(name),
+    (name) => !keepEslint && isEslintEcosystemDep(name) && !preserveJsPlugins.has(name),
     (source, file) =>
       addSourceJsPluginNames(resolver, cleanupTargets, file, source, sourceJsPlugins),
   );
@@ -340,6 +371,7 @@ export async function migrateEslintToOxlint(
   const jsPlugins = new Set([...preserveJsPlugins, ...sourceJsPlugins]);
   const eslintPeers = collectEslintPeers(cleanupTargets, preserveJsPlugins, sourceJsPlugins).filter(
     ({ dir, name }) =>
+      !keepEslint &&
       !jsPlugins.has(name) &&
       !imported.get(dir)?.has(name) &&
       !packageDeclaresRuntimeDependency(dir, name),
@@ -348,15 +380,25 @@ export async function migrateEslintToOxlint(
     options.report.eslintPeers = eslintPeers;
   }
   for (const target of cleanupTargets) {
+    const packageJsonPath = path.join(target, 'package.json');
     rewriteEslintPackageJson(
-      path.join(target, 'package.json'),
+      packageJsonPath,
       new Set([
+        ...(keepEslint
+          ? collectInstallDependencyNames(readPackageJsonIfExists(packageJsonPath))
+          : []),
         ...jsPlugins,
         ...(imported.get(target)?.keys() ?? []),
         ...eslintPeers.flatMap(({ dir, name }) => (dir === target ? [name] : [])),
       ]),
+      keptTypes,
     );
-    rewriteEslintLintStagedConfigFiles(target, options?.report);
+    rewriteToolLintStagedConfigFiles(
+      target,
+      (rules) => rewriteStagedEslint(rules, keptTypes),
+      'eslint',
+      options?.report,
+    );
   }
 
   return true;
@@ -898,12 +940,15 @@ function isEslintEcosystemDep(name: string): boolean {
  *
  * `preserved` names packages in the `jsPlugins` of an Oxlint config, which
  * Oxlint will need to `import()` at lint time, the required peers of those
- * packages, and packages that project files still import. They override `isEslintEcosystemDep` so the cleanup
- * step doesn't break either.
+ * packages, packages that project files still import, and all packages if ESLint stays. They override
+ * `isEslintEcosystemDep` so the cleanup step doesn't break either.
+ *
+ * `keptTypes` is the result of `findTypesInEslintConfig`.
  */
 export function rewriteEslintPackageJson(
   packageJsonPath: string,
   preserved: ReadonlySet<string> = new Set(),
+  keptTypes: ReadonlySet<string> = new Set(),
 ): void {
   editJsonFile<{
     devDependencies?: Record<string, string>;
@@ -928,7 +973,11 @@ export function rewriteEslintPackageJson(
     if (changed && Object.keys(pkg.devDependencies ?? {}).length === 0) {
       delete pkg.devDependencies;
     }
-    const scriptsChanged = rewritePackageScriptFields(pkg, rewriteEslint);
+    const scriptsChanged = rewritePackageScriptFields(
+      pkg,
+      (scripts) => rewriteEslint(scripts, false),
+      (rules) => rewriteStagedEslint(rules, keptTypes),
+    );
     return changed || scriptsChanged ? pkg : undefined;
   });
 }
@@ -971,8 +1020,111 @@ export function rewriteToolLintStagedConfigFiles(
   }
 }
 
-function rewriteEslintLintStagedConfigFiles(projectPath: string, report?: MigrationReport): void {
-  rewriteToolLintStagedConfigFiles(projectPath, rewriteEslint, 'eslint', report);
+/** Rewrite the lint-staged rules, except those for the `keptTypes`. */
+function rewriteStagedEslint(serialized: string, keptTypes: ReadonlySet<string>): string | null {
+  const rules = parseJsonObject(serialized);
+  const converted = Object.entries(rules).filter(
+    ([pattern]) => !listFileTypes(pattern).some((type) => keptTypes.has(type)),
+  );
+  const updated = rewriteEslint(JSON.stringify(Object.fromEntries(converted)), true);
+  return updated && JSON.stringify({ ...rules, ...parseJsonObject(updated) });
+}
+
+interface StagedEslintRule {
+  dir: string;
+  /** The name in messages. */
+  name: string;
+  /** The file types in the pattern that Oxlint does not support, such as `*.json`. */
+  types: Array<string>;
+}
+
+type Workspace = Parameters<typeof getWorkspaceProjectPaths>[0];
+
+const warnKeptEslint = (name: string, types: Array<string>, report?: MigrationReport) =>
+  warnMigration(
+    `Kept eslint and its config for ${name}, because vp lint does not support ${types.join(', ')} files.`,
+    report,
+  );
+
+/** Read the `staged` rules in the Vite config, where migration moves the lint-staged rules. */
+function readStagedBlock(dir: string) {
+  const { viteConfig } = detectConfigs(dir);
+  const file = path.join(dir, viteConfig ?? '');
+  const { staged } = parseJsonObject((viteConfig && readLiteralConfig(file, ['staged'])) || '{}');
+  return isPlainRecord(staged) ? [{ file, field: 'staged' as const, record: staged }] : [];
+}
+
+/** Find the lint-staged rules that run ESLint on file types that Oxlint does not support. */
+export function findRulesBeyondOxlint(workspace: Workspace): Array<StagedEslintRule> {
+  const dirs = getWorkspaceProjectPaths(workspace);
+  return [...dirs.flatMap(readCommandRecords), ...dirs.flatMap(readStagedBlock)]
+    .filter(({ field }) => field !== 'scripts')
+    .flatMap(({ record, ...source }) =>
+      Object.entries(record).flatMap(([pattern, commands]) => {
+        const types = listFileTypes(pattern).filter(
+          (type) => !CODE_EXTENSIONS.has(path.extname(type)),
+        );
+        return types.length > 0 && rewriteEslint(JSON.stringify({ commands }), true)
+          ? [
+              {
+                dir: path.dirname(source.file),
+                name: commandName(source, pattern, workspace.rootDir),
+                types,
+              },
+            ]
+          : [];
+      }),
+    );
+}
+
+/**
+ * Find the file types in the rules that ESLint checks. With `vp lint`, the rules would pass without
+ * a check of these files. ESLint only warns about a file that its config does not cover.
+ */
+async function findTypesInEslintConfig(
+  rules: Array<StagedEslintRule>,
+  workspace: Workspace,
+): Promise<Set<string>> {
+  const covered = new Set<string>();
+  // A config can cover only some files of a type, such as `src/locales/*.json`.
+  const configs = getWorkspaceProjectPaths(workspace).map((dir) => {
+    const { eslintConfig } = detectConfigs(dir);
+    return eslintConfig ? fs.readFileSync(path.join(dir, eslintConfig), 'utf8') : '';
+  });
+  const words = new Set(
+    configs
+      .join('\n')
+      .replaceAll(/tsconfig[\w.*-]*\.json/g, '')
+      .match(/[\w-]+/g),
+  );
+  for (const { dir, types } of rules) {
+    const eslint = detectPackageMetadata(dir, 'eslint');
+    for (const type of types) {
+      if (
+        !eslint ||
+        words.has(type.replace(/^.*\./, '')) ||
+        (await coversFile(eslint.path, dir, type.replace('*', 'file')))
+      ) {
+        covered.add(type);
+      }
+    }
+  }
+  return covered;
+}
+
+async function coversFile(eslintPath: string, cwd: string, file: string): Promise<boolean> {
+  try {
+    const { exitCode, stdout } = await runCommandSilently({
+      command: process.execPath,
+      args: [path.join(eslintPath, 'bin/eslint.js'), '--print-config', file],
+      cwd,
+      envs: process.env,
+      timeoutMs: 60_000,
+    });
+    return exitCode !== 0 || stdout.toString().trim() !== 'undefined';
+  } catch {
+    return true;
+  }
 }
 
 /**

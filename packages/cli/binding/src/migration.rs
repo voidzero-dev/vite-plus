@@ -283,13 +283,15 @@ pub fn rewrite_scripts(scripts_json: String, rules_yaml: String) -> Result<Optio
 /// # Arguments
 ///
 /// * `scripts_json` - The scripts section as a JSON string
+/// * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
 ///
 /// # Returns
 ///
 /// * `updated` - The updated scripts JSON string, or `null` if no changes were made
 #[napi]
-pub fn rewrite_eslint(scripts_json: String) -> Result<Option<String>> {
-    let updated = vp_migration::rewrite_eslint(&scripts_json).map_err(anyhow::Error::from)?;
+pub fn rewrite_eslint(scripts_json: String, appends_files: bool) -> Result<Option<String>> {
+    let updated =
+        vp_migration::rewrite_eslint(&scripts_json, appends_files).map_err(anyhow::Error::from)?;
     Ok(updated)
 }
 

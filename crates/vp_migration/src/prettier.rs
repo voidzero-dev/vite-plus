@@ -5,8 +5,8 @@ use brush_parser::{
 };
 
 use crate::script_rewrite::{
-    FlagConversion, ScriptRewriteConfig, parse_program, rewrite_script, split_combined_flags,
-    visit_simple_commands, words_of_command,
+    FlagConversion, NO_UNMATCHED_ERROR_FLAG, ScriptRewriteConfig, parse_program, rewrite_script,
+    split_combined_flags, visit_simple_commands, words_of_command,
 };
 
 const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
@@ -86,17 +86,19 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         // Oxfmt skips unsupported files, but fails when that leaves nothing to format.
         FlagConversion {
             source_flags: &["--ignore-unknown", "--ignore-unknown=true", "-u"],
-            target_flag: "--no-error-on-unmatched-pattern",
-            dedup_flag: "--no-error-on-unmatched-pattern",
+            target_flag: NO_UNMATCHED_ERROR_FLAG,
+            dedup_flag: NO_UNMATCHED_ERROR_FLAG,
             overridden_by: &[],
         },
     ],
     keeps_command: |cmd, is_piped| needs_prettier(cmd, is_piped, false),
+    appends_files: false,
 };
 
 /// The same for a lint-staged rule, which gets the staged files as extra arguments.
 const LINT_STAGED_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
     keeps_command: |cmd, is_piped| needs_prettier(cmd, is_piped, true),
+    appends_files: true,
     ..PRETTIER_CONFIG
 };
 
@@ -377,9 +379,9 @@ mod tests {
         }
         // lint-staged adds the files
         for (rule, expected) in [
-            ("prettier --write", "vp fmt"),
-            ("prettier --write --list-different", "vp fmt"),
-            ("prettier -cw '!dist/**'", "vp fmt '!dist/**'"),
+            ("prettier --write", "vp fmt --no-error-on-unmatched-pattern"),
+            ("prettier --write --list-different", "vp fmt --no-error-on-unmatched-pattern"),
+            ("prettier -cw '!dist/**'", "vp fmt --no-error-on-unmatched-pattern '!dist/**'"),
         ] {
             assert_eq!(super::rewrite_prettier_script(rule, true), expected);
             assert!(!super::keeps_prettier(rule, true), "{rule}");
@@ -614,5 +616,23 @@ mod tests {
             rewrite_prettier_script("prettier --check-ignore-pragma=false --write src/"),
             "vp fmt src/"
         );
+    }
+
+    #[test]
+    fn test_rewrite_prettier_lint_staged_rule() {
+        for (input, expected) in [
+            ("prettier --write", "vp fmt --no-error-on-unmatched-pattern"),
+            ("prettier --ignore-unknown --write", "vp fmt --no-error-on-unmatched-pattern"),
+            ("prettier --check", "vp fmt --no-error-on-unmatched-pattern --check"),
+            (
+                "prettier --write --no-error-on-unmatched-pattern",
+                "vp fmt --no-error-on-unmatched-pattern",
+            ),
+            // Commands that stay on Prettier do not get the flag.
+            ("prettier --write --check-ignore-pragma", "prettier --write --check-ignore-pragma"),
+            ("git add", "git add"),
+        ] {
+            assert_eq!(super::rewrite_prettier_script(input, true), expected);
+        }
     }
 }

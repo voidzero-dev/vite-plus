@@ -8,3 +8,15 @@ steps = [
   { argv = ["vpt", "stat-file", ".lintstagedrc.json", "--assert-not", "file"], comment = "check lintstagedrc.json is removed", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "check oxlint config merged into vite.config.ts", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_eslint_lintstagedrc_unsupported_files"
+vp = "global"
+comment = "Oxlint does not support JSON files, so ESLint and its config stay for the rule"
+steps = [
+  { argv = ["vpt", "write-file", ".lintstagedrc.json", '{ "*.ts": "eslint --fix", "*.json": "eslint --fix" }'], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+  ["vpt", "stat-file", "eslint.config.mjs"],
+  ["vpt", "print-file", "vite.config.ts"],
+]
