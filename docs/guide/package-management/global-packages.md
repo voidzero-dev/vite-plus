@@ -104,4 +104,4 @@ If this version needs another Node.js version than Vite+'s, for example because 
 
 If you installed the tool from another source than the registry, with npm or with Vite+, write the source of the new version after the `@`, for example `some-pkg@./some-pkg-1.2.3.tgz` or `some-pkg@github:user/some-pkg`.
 
-`vp update -g` then keeps this version. To follow a tag again, see [Updating Packages](#updating-packages).
+`vp update -g` then keeps this version.
