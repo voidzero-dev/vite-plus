@@ -642,6 +642,22 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
     );
 
     it.each([
+      ['lint-staged.config.mjs', "import rules from './rules.mjs';\nexport default rules;"],
+      ['lint-staged.config.mjs', "export { default } from './rules.mjs';"],
+      ['scripts/check.mjs', "import '../node_modules/oxfmt/bin/oxfmt.js';"],
+      ['scripts/check.mjs', "await import('../node_modules/oxfmt/dist/cli.js');"],
+    ])('keeps the tool that %s imports: %s', (file, code) => {
+      write('package.json', { devDependencies: { oxfmt: '^0.84.0' } });
+      write('rules.mjs', "export default { '*.js': 'oxfmt --check' };");
+      write(file, code);
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\nnpx lint-staged\nnode scripts/check.mjs\n');
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it.each([
       ["execSync('npm run check');", ['oxfmt']],
       ["spawnSync('oxfmt', ['--check', '.']);", ['oxfmt']],
       ["execSync('oxfmt --check .');", ['oxfmt']],
@@ -652,8 +668,9 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
     ])('reads the commands in a script that the hook runs: %s', (code, expected) => {
       write('package.json', {
         devDependencies: { oxfmt: '^0.84.0' },
-        scripts: { check: 'npx oxfmt --check .', fmt: 'oxfmt' },
+        scripts: { check: 'sh check.sh', fmt: 'oxfmt' },
       });
+      write('check.sh', 'npx oxfmt --check .\n');
       write('scripts/check.mjs', code);
       writeHook('.git/hooks/pre-commit', '#!/bin/sh\nnode scripts/check.mjs\n');
 

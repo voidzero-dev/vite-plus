@@ -39,6 +39,7 @@ import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, KeptOxcTools, MergedOxcConfigs } from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
+  OXC_TOOL_NAMES,
   SHELL_STATE_COMMANDS,
   collectOxlintOwnerDirs,
   declaresRuntimeDependency,
@@ -119,8 +120,6 @@ const RUNTIME_TOOL_SCRIPT_RULES = [
   ['oxlint', 'id: replace-oxlint'],
   ['oxfmt', 'id: replace-oxfmt'],
 ] as const;
-
-const OXC_TOOL_NAMES: ReadonlySet<string> = new Set(['oxlint', 'oxfmt']);
 
 function isOxcRule(document: string): boolean {
   return RUNTIME_TOOL_SCRIPT_RULES.some(
