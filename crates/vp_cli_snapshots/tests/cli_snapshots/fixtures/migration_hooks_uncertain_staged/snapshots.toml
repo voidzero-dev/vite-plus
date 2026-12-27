@@ -98,3 +98,29 @@ steps = [
   { argv = ["git", "add", "vite.config.ts"], snapshot = false },
   { argv = ["git", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test"], comment = "the hook finds Oxlint" },
 ]
+
+[[case]]
+name = "migration_hooks_uncertain_staged_root_package"
+vp = "global"
+comment = "The root is one of the workspace packages, but its hooks are not the hooks of another package."
+skip-platforms = [{ os = "linux", libc = "musl" }]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '''
+{
+  "name": "migration-hooks-uncertain-staged-root-package",
+  "private": true,
+  "scripts": {
+    "prepare": "vp config --hooks-dir .config/hooks"
+  },
+  "devDependencies": {
+    "vite-plus": "latest"
+  },
+  "packageManager": "pnpm@12.11.2"
+}
+'''], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - .\n  - packages/*\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".config/hooks/pre-commit", "vp staged\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "the dispatcher for the existing hook is set up" },
+  { argv = ["git", "config", "--local", "core.hooksPath"] },
+]

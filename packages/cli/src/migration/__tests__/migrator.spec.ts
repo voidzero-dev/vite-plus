@@ -13440,6 +13440,26 @@ export default defineConfig({ plugins: [{ config: () => ({ staged: rules }) }], 
       });
 
       it.each([
+        ['.config/hooks', 'npm test\n'],
+        ['.config/hooks', undefined],
+        ['.vite-hooks', 'npm test\n'],
+      ])('ignores the root in the workspace packages for %s with hook %j', (hooksDir, hook) => {
+        writeScripts({ prepare: `vp config --hooks-dir ${hooksDir}` });
+        if (hook) {
+          fs.mkdirSync(path.join(tmpDir, hooksDir), { recursive: true });
+          fs.writeFileSync(path.join(tmpDir, hooksDir, 'pre-commit'), hook);
+        }
+        const packages = [{ name: 'root', path: '.' }];
+
+        // The second run finds the `core.hooksPath` of the first one.
+        for (let run = 0; run < 2; run++) {
+          expect(preflightGitHooksSetup(tmpDir, undefined, packages)).toBeNull();
+          expect(installGitHooks(tmpDir, true, undefined, undefined, packages)).toBe(true);
+          expect(hooksPath()).toBe(`${hooksDir}/_`);
+        }
+      });
+
+      it.each([
         ['has no Vite+ dispatcher', '.config/hooks/_', '.config/hooks'],
         ['is not the directory of the script', '.other-hooks/_', '.other-hooks'],
       ])('keeps a hooks path that %s', (_name, configured, directory) => {

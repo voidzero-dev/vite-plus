@@ -399,6 +399,10 @@ function findWorkspacePackageHookPolicy(
 ): string | null {
   for (const pkg of packages) {
     const packagePath = path.join(workspaceRoot, pkg.path);
+    // The preflight of the root covers a root that is also a workspace package.
+    if (path.resolve(packagePath) === path.resolve(workspaceRoot)) {
+      continue;
+    }
     if (hasExistingViteHooksPolicy(packagePath)) {
       return `Detected project-owned Vite+ hooks in workspace package "${pkg.path}" — leaving the existing hook setup unchanged.`;
     }
