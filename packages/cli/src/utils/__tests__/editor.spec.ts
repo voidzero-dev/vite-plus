@@ -723,6 +723,22 @@ describe('writeEditorConfigs', () => {
     expect(settings).not.toHaveProperty(['languages', 'JavaScript', 'code_actions_on_format']);
   });
 
+  it.each([
+    { language: 'Svelte', formatter: 'prettier' },
+    { language: 'Astro', formatter: ['prettier', { code_action: 'source.fixAll.eslint' }] },
+    { language: 'CSS', formatter: 'prettier' },
+  ])(
+    'does not disable Prettier for $language with the formatter $formatter',
+    async ({ language, formatter }) => {
+      const custom = { formatter, format_on_save: 'on' };
+      const result = await mergeZedSettingsTwice({ languages: { [language]: custom } });
+
+      const settings = parseJsonObject(result);
+      expect(settings).toHaveProperty(['languages', language], custom);
+      expect(settings).toHaveProperty(['languages', 'TypeScript', 'prettier', 'allowed'], false);
+    },
+  );
+
   it('writes multiple editor configs in one call', async () => {
     const projectRoot = createTempDir();
 

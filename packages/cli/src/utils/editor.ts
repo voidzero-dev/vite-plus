@@ -620,18 +620,22 @@ function mergeZedSettings(
   const projectDisablesFixAll = isObjectValue(actions) && actions[ZED_FIX_ALL] === false;
   const legacyLanguages: Array<string> = [];
 
-  for (const language of ZED_OXLINT_LANGUAGES) {
+  for (const language of Object.keys(languages)) {
     const settings = configured[language];
     const formatter = isObjectValue(settings) ? settings.formatter : undefined;
-    const hasLegacyFixAll = isDeepStrictEqual(formatter, ZED_LEGACY_FORMATTER);
+    const supportsOxlint = ZED_OXLINT_LANGUAGES.has(language);
+    const hasLegacyFixAll = supportsOxlint && isDeepStrictEqual(formatter, ZED_LEGACY_FORMATTER);
     if (hasLegacyFixAll) {
       legacyLanguages.push(language);
     }
 
-    // Only add fix-all for a missing formatter or one of the two Vite+ defaults.
+    // Only a missing formatter or one of the two Vite+ defaults gets the other Oxc settings.
     const usesDefaultFormatter =
       formatter === undefined || hasLegacyFixAll || isDeepStrictEqual(formatter, ZED_OXFMT_ONLY);
-    if (projectDisablesFixAll || !usesDefaultFormatter) {
+    if (!usesDefaultFormatter) {
+      // A custom formatter can be Prettier, which fails in Zed if `prettier.allowed` is false.
+      languages[language] = { format_on_save: 'on' };
+    } else if (projectDisablesFixAll) {
       languages[language] = zedLanguageSettings(false);
     }
   }
