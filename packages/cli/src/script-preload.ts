@@ -4,8 +4,9 @@
  * The CLIs pass `--require <dist/script-preload.cjs> --import <dist/script-register.js>`.
  * This preload runs first, before any user `--require` or `--import`, so a
  * `--require ./setup.ts` preload works too. It checks the Node.js version, installs the
- * CommonJS hook, and registers the in-thread ESM hooks where `canRegisterSyncHooks`
- * allows; elsewhere `script-register.js` registers off-thread ESM hooks instead.
+ * CommonJS resolver and hook, and registers the in-thread ESM hooks where
+ * `canRegisterSyncHooks` allows; elsewhere `script-register.js` registers off-thread ESM
+ * hooks instead.
  *
  * It uses the oxc-node hooks compiled into the Vite+ native binding (exported as
  * `oxcNode`). Adapted from oxc-node's `packages/core/register.mjs`; keep them in sync
@@ -15,25 +16,30 @@
 import type { LoadFnOutput, LoadHookSync, ResolveHookSync } from 'node:module';
 import Module, { registerHooks, setSourceMapsSupport } from 'node:module';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { isMainThread } from 'node:worker_threads';
 
 import { addHook } from 'pirates';
 
+import { createResolveFilename } from '../../../oxc-node/packages/core/cjs-resolve.mjs';
 import { installSignalAck } from '../../../oxc-node/packages/core/signal-ack.mjs';
+import type { CommonJsLookup } from './script-hooks.ts';
 import {
   canRegisterSyncHooks,
+  createHelperResolver,
   flush,
   HELPER_MODULE_NAME,
+  hideCjsHandler,
   isCommonJsRequire,
   isSupportedNodeVersion,
   loadOxcNode,
   rejectLostFieldName,
+  reportLoads,
   resolveWithOxcNode,
-  routeHelperRequires,
   SUPPORTED_NODE_RANGE,
   threadScriptConfig,
-  threadWatchSink,
   unsupportedNodeHint,
+  watchSink,
   withFlush,
   withRequireAsyncModuleCode,
 } from './script-hooks.ts';
@@ -58,7 +64,7 @@ const oxcNode = loadOxcNode();
 // Under `vpx --watch`, report what Node.js does not: the tsconfig files oxc-node read,
 // the paths a failed resolve looked for, and the globs a transform expanded. Turned on
 // before the first transform or resolve, which is when tsconfig files are read.
-const watch = threadWatchSink();
+const watch = watchSink();
 if (watch) {
   oxcNode.enableWatchReport();
 }
@@ -70,17 +76,40 @@ oxcNode.initializeLoader(tsconfig.path, tsconfig.source);
 // Dependencies run as published, except TypeScript, which Node.js refuses to strip
 // under `node_modules`. Set the same way, before the first transform or resolve.
 oxcNode.setTransformDeps('typescript');
+// `import.meta.glob` is Vite's syntax, so oxc-node expands it only when asked to.
+oxcNode.setImportGlob(true);
 
 setSourceMapsSupport(true, { nodeModules: true, generatedCode: true });
-// Node exposes this resolver on Module at runtime, but omits it from its public declarations.
-// @ts-expect-error _resolveFilename is Node's internal CommonJS resolver.
-routeHelperRequires(Module);
+
+// `require()` never reaches the `module.register()` hooks, and `registerHooks()` hands it
+// to Node.js' CommonJS resolution. Both call `Module._resolveFilename`, so oxc-node's
+// resolver wraps it, as upstream's `register.mjs` does. A `require()`, also one that
+// oxc-node compiled from an `import`, then finds what the import finds: `./lib.js` that
+// names `lib.ts`, a source before the output next to it, and tsconfig `paths`.
+// @ts-expect-error Node.js has these internals at runtime, but its declarations omit them.
+const CommonJsModule: CommonJsLookup = Module;
+/* oxlint-disable no-underscore-dangle -- Node.js' CommonJS resolver */
+const resolveFilename = CommonJsModule._resolveFilename;
+CommonJsModule._resolveFilename = createResolveFilename(resolveFilename, {
+  // Only oxc-node's own binding takes options before the specifier.
+  createResolve: (_options, specifier, context, nextResolve) =>
+    oxcNode.createResolve(specifier, context, nextResolve),
+  resolveHelper: createHelperResolver(resolveFilename),
+  takeWatchDependencies: oxcNode.takeWatchDependencies,
+  transformsDep: oxcNode.transformsDep,
+  tsconfigPathCandidates: oxcNode.tsconfigPathCandidates,
+  watch,
+});
+/* oxlint-enable no-underscore-dangle */
 
 const EXTENSIONS = ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts', '.cjs', '.cts', '.es6', '.es'];
 const NODE_MODULES = `${path.sep}node_modules${path.sep}`;
 const SOURCEMAP_PREFIX = '\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,';
 
 const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
+
+// oxlint-disable-next-line no-underscore-dangle -- Node.js' CommonJS loader
+const earlierCjsHandler = CommonJsModule._extensions['.cjs'];
 
 addHook(
   (code, filename) => {
@@ -106,9 +135,17 @@ addHook(
     exts: EXTENSIONS,
     // oxc-node decides which dependencies to transform, as for `import`.
     ignoreNodeModules: false,
-    matcher: (filename) => !filename.includes(NODE_MODULES) || oxcNode.transformsDep(filename),
+    matcher: (filename) => {
+      // `pirates` asks for each file before it loads it. Node.js does not report a file
+      // whose export names it read first, as it does for a re-export, and the off-thread
+      // hooks do not see it. The sink sends each file once.
+      watch?.({ 'watch:import': [pathToFileURL(filename).href] });
+      return !filename.includes(NODE_MODULES) || oxcNode.transformsDep(filename);
+    },
   },
 );
+
+hideCjsHandler(CommonJsModule, earlierCjsHandler);
 
 const resolve: ResolveHookSync = (specifier, context, nextResolve) =>
   resolveWithOxcNode(oxcNode, specifier, context, nextResolve);
@@ -138,12 +175,18 @@ const load: LoadHookSync = (url, context, nextLoad) => {
 
 if (canRegisterSyncHooks(process.versions.node)) {
   // Each hook reports what it read or looked for, even when it throws. Only a load
-  // expands globs.
+  // expands globs. It also reports the file before it loads it: Node.js can miss one with
+  // an error or one that a worker thread loads.
   registerHooks(
     watch
       ? {
           resolve: withFlush(resolve, watch, oxcNode.takeWatchDependencies),
-          load: withFlush(load, watch, oxcNode.takeWatchDependencies, oxcNode.takeWatchGlobs),
+          load: withFlush(
+            reportLoads(load, watch),
+            watch,
+            oxcNode.takeWatchDependencies,
+            oxcNode.takeWatchGlobs,
+          ),
         }
       : { resolve, load },
   );

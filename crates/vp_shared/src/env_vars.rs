@@ -196,6 +196,24 @@ pub const VP_GLOBAL_CLI_JS_SCRIPTS_DIR: &str = "VP_GLOBAL_CLI_JS_SCRIPTS_DIR";
 /// Value is a `PATH`-style list of directories to bypass.
 pub const VP_BYPASS: &str = "VP_BYPASS";
 
+/// The system tool that the last shim ran under `VP_BYPASS` or for
+/// `vp env default system`, as JSON.
+///
+/// The next shim reads it to detect a version manager that ran the shim again.
+/// It describes one chain of processes, so `vp run` must not pass it to cached
+/// tasks.
+pub const VP_BYPASS_HANDOFF: &str = "VP_BYPASS_HANDOFF";
+
+/// Set when Vite+ asks a tool on `PATH` for its version, to find out whether it is
+/// a version manager that runs the shim again, or asks a `node` for the path of its
+/// executable. The shim then prints a fixed answer.
+///
+/// The value is a JSON object with the name of the asked tool, the arguments of the
+/// question, and the directories that the shim skips for every other command of that
+/// tool. Only the processes of the question have the variable, so `vp run` must not
+/// pass it to cached tasks.
+pub const VP_SYSTEM_TOOL_QUERY: &str = "VP_SYSTEM_TOOL_QUERY";
+
 /// Comma-separated tools whose real binary directories have been injected into PATH.
 pub const VP_PATH_INJECTED_TOOLS: &str = "VP_PATH_INJECTED_TOOLS";
 
@@ -246,7 +264,8 @@ pub const VP_RAW_SUBCOMMAND: &str = "VP_RAW_SUBCOMMAND";
 /// its arguments.
 pub const VP_EXPLICIT_CHDIR: &str = "VP_EXPLICIT_CHDIR";
 
-/// One-shot origin for copyable bare `vp dev` suggestions after global delegation.
+/// One-shot origin for copyable bare `vp dev` and `vp migrate` suggestions after
+/// global delegation.
 pub const VP_DEV_INVOCATION_DIR: &str = "VP_DEV_INVOCATION_DIR";
 
 /// Path to the vp binary, passed to JS scripts so they can invoke CLI commands.

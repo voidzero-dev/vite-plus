@@ -30,6 +30,9 @@ VITE+ - The Unified Toolchain for the Web
 ! Warnings:
   - Kept oxnode in package.json scripts "run": an additional startup preload can configure oxc-node hooks or dependency transforms; migrate it manually.
   - Kept the @oxc-node/cli / @oxc-node/core devDependency in package.json: `scripts` in package.json still uses oxnode.
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json setup.cjs`

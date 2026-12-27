@@ -1,0 +1,12 @@
+{
+  "name": "@acme/hooks-generator",
+  "version": "1.0.0",
+  "description": "Writes a package with a prepare script",
+  "type": "module",
+  "bin": {
+    "acme-hooks-generator": "bin/index.mjs"
+  },
+  "dependencies": {
+    "bingo": "^0.17.0"
+  }
+}

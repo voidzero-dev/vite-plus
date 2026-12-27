@@ -31,12 +31,12 @@ vi.mock(import('node:module'), async (importOriginal) => {
 
 vi.mock('node:fs', { spy: true });
 
+/** The plugin that marks a server as one of Vitest's. */
+const VITEST_CONFIG_PLUGIN = { name: 'vitest:config' };
+
 function loadVitestConfig(root: string) {
   return resolveConfig(
-    {
-      ...defineConfig({ root, environments: { __vitest__: {} } }),
-      configFile: false,
-    },
+    { ...defineConfig({ root, plugins: [VITEST_CONFIG_PLUGIN] }), configFile: false },
     'serve',
   );
 }
@@ -88,13 +88,10 @@ describe('Vitest config runtime caches', () => {
     },
   );
 
-  it('skips matcher detection in builds with a Vitest environment', async () => {
+  it('skips matcher detection in builds with the Vitest plugin', async () => {
     installMatcher('jest-extended');
     const config = await resolveConfig(
-      {
-        ...defineConfig({ root, environments: { __vitest__: {} } }),
-        configFile: false,
-      },
+      { ...defineConfig({ root, plugins: [VITEST_CONFIG_PLUGIN] }), configFile: false },
       'build',
     );
     expect(matcherProbes()).toEqual([]);
@@ -112,12 +109,8 @@ describe('Vitest config runtime caches', () => {
   });
 
   it('refreshes missing package lookups when the same plugins reload the config', async () => {
-    const plugins = defineConfig({}).plugins;
-    const load = () =>
-      resolveConfig(
-        { root, plugins, configFile: false, environments: { __vitest__: {} } },
-        'serve',
-      );
+    const { plugins } = defineConfig({ plugins: [VITEST_CONFIG_PLUGIN] });
+    const load = () => resolveConfig({ root, plugins, configFile: false }, 'serve');
     const first = await load();
     expect(first).not.toHaveProperty('test');
     installMatcher('jest-extended');
@@ -151,7 +144,7 @@ describe('Vitest config runtime caches', () => {
     for (let index = 0; index < 2; index++) {
       const config: UserConfig = {
         root,
-        environments: { __vitest__: {} },
+        plugins: [VITEST_CONFIG_PLUGIN],
         test: { browser: { enabled: true } },
       };
       const resolved = await resolveConfig({ ...defineConfig(config), configFile: false }, 'serve');

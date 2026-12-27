@@ -263,6 +263,7 @@ comment = "What this proves." # rendered into the snapshot
 cwd = "packages/app"          # optional, relative to the fixture root
 skip-platforms = ["windows"]  # or { os = "linux", libc = "musl" }
 requires = ["bash"]           # "sh" | "bash" | "zsh" | "cmd" | "fish" | "nu" | "pwsh"
+requires-js-build = false     # true: ignored when `packages/cli/dist` is not built
 ignore = false                # true: only runs with `-- --ignored`
 serial = false                # true: run alone across cargo test/nextest workers
 seed-runtime = true           # false: start from an empty VP_HOME
@@ -349,8 +350,9 @@ lines), plus task payloads for `vp run` tests:
 self-tests), `vpt check-tty`, `vpt read-stdin`, `vpt exit <code>`,
 `vpt exit-on-ctrlc`, `vpt barrier`, and the Unix-only `vpt check-blocking`
 (prints whether the inherited stdin is non-blocking) and
-`vpt backpressure-run [--digest <head>,<tail>] -- <argv...>`
-for running a command with deliberately backpressured, non-blocking stdout.
+`vpt backpressure-run [--digest <head>,<tail>] [--merge-stderr] -- <argv...>`
+for running a command with deliberately backpressured, non-blocking stdout
+(`--merge-stderr` sends stderr to the same pipe).
 
 ## Interactive cases
 

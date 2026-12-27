@@ -42,6 +42,9 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Dependencies installed in <duration>
 • 2 files had imports rewritten
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt stat-file node_modules/vite-plus/package.json --assert file`

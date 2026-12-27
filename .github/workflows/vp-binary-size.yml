@@ -5,8 +5,8 @@ permissions: {}
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-  # Measure macOS and Windows once per native change on main. Pull requests
-  # reuse the numbers, so their base needs no build on these platforms.
+  # On main, measure Linux for each commit and the other platforms for each
+  # native change. Pull requests build only the bases missing from the cache.
   push:
     branches: [main]
 
@@ -34,6 +34,7 @@ jobs:
       changed: ${{ steps.compare.outputs.changed }}
       merge_base_sha: ${{ steps.merge_base.outputs.sha }}
       base_hash: ${{ steps.base.outputs.hash }}-${{ steps.merge_base.outputs.workflow_hash }}
+      linux_base_key: ${{ steps.linux.outputs.cache-primary-key }}
       builds: ${{ steps.plan.outputs.builds }}
     steps:
       - name: Check out head
@@ -96,9 +97,17 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # The key holds the hash of this workflow, so a change to the measurement
-      # below does not compare against old numbers. Linux has no stored base: its
-      # report includes the dist packages, which the native hash does not cover.
+      # All keys include the workflow hash so measurement changes invalidate old
+      # results. Linux also measures CLI and core dist files outside the native
+      # input hash, so only reuse its numbers for the exact merge base.
+      - name: Restore Linux base measurement
+        id: linux
+        if: github.event_name == 'push' || steps.compare.outputs.changed == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native-size-base-linux.json
+          key: native-size-v1-linux-${{ steps.merge_base.outputs.sha }}-${{ steps.merge_base.outputs.workflow_hash }}
+
       - name: Restore macOS base measurement
         id: macos
         if: github.event_name == 'push' || steps.compare.outputs.changed == 'true'
@@ -119,6 +128,7 @@ jobs:
         id: plan
         env:
           CHANGED: ${{ steps.compare.outputs.changed }}
+          LINUX_HIT: ${{ steps.linux.outputs.cache-hit }}
           MACOS_HIT: ${{ steps.macos.outputs.cache-hit }}
           WINDOWS_HIT: ${{ steps.windows.outputs.cache-hit }}
           PLATFORMS: >-
@@ -145,9 +155,10 @@ jobs:
         run: |
           builds=()
           if [[ "$GITHUB_EVENT_NAME" == 'pull_request' && "$CHANGED" == 'true' ]]; then
-            builds+=(head-linux head-macos head-windows base-linux)
+            builds+=(head-linux head-macos head-windows)
           fi
           if [[ "$GITHUB_EVENT_NAME" == 'push' || "$CHANGED" == 'true' ]]; then
+            [[ "$LINUX_HIT" == 'true' ]] || builds+=(base-linux)
             [[ "$MACOS_HIT" == 'true' ]] || builds+=(base-macos)
             [[ "$WINDOWS_HIT" == 'true' ]] || builds+=(base-windows)
           fi
@@ -160,6 +171,15 @@ jobs:
           ' --args "${builds[@]}")
           echo "builds=$builds_json" >> "$GITHUB_OUTPUT"
           echo "$builds_json"
+
+      - name: Reuse Linux base measurement
+        if: github.event_name == 'pull_request' && steps.linux.outputs.cache-hit == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-size-base-linux
+          path: native-size-base-linux.json
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Reuse macOS base measurement
         if: github.event_name == 'pull_request' && steps.macos.outputs.cache-hit == 'true'
@@ -331,7 +351,7 @@ jobs:
   save-base:
     name: Save base measurements
     needs: [inputs, build]
-    # Keep the platform that passed when the other build fails.
+    # Keep successful measurements even if another platform fails.
     if: ${{ !cancelled() && github.event_name == 'push' && needs.build.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -343,6 +363,13 @@ jobs:
         with:
           pattern: native-size-base-*
           merge-multiple: true
+
+      - name: Save Linux base measurement
+        if: needs.inputs.outputs.linux_base_key != '' && hashFiles('native-size-base-linux.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native-size-base-linux.json
+          key: ${{ needs.inputs.outputs.linux_base_key }}
 
       - name: Save macOS base measurement
         if: hashFiles('native-size-base-macos.json') != ''

@@ -12,7 +12,7 @@ use vp_pm_cli::PackageManagerType;
 pub use vp_pm_cli::{Config, ShimMode, get_config_path, load_config, save_config};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
-use crate::error::Error;
+use crate::{error::Error, shim::system_node};
 
 /// Version resolution result
 #[derive(Debug)]
@@ -104,6 +104,20 @@ pub async fn read_session_version() -> Option<String> {
     let content = tokio::fs::read_to_string(&path).await.ok()?;
     let trimmed = content.trim().to_string();
     if trimmed.is_empty() { None } else { Some(trimmed) }
+}
+
+/// The session version from `VP_NODE_VERSION` or the session file, as written.
+pub(super) async fn read_session_override() -> Option<String> {
+    let environment = vp_shared::EnvConfig::get().node_version.clone();
+    current_override(read_session_version().await, environment)
+}
+
+/// The value of a session variable, or of its session file if the variable is blank.
+pub(super) fn current_override(
+    session: Option<String>,
+    environment: Option<String>,
+) -> Option<String> {
+    environment.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()).or(session)
 }
 
 pub async fn read_session_package_manager(kind: PackageManagerType) -> Option<String> {
@@ -247,8 +261,9 @@ pub(crate) async fn resolve_project_version_source(
 /// This is used by `vp env use` without arguments to revert to file-based resolution.
 pub async fn resolve_version_from_files(cwd: &AbsolutePath) -> Result<VersionResolution, Error> {
     let provider = NodeProvider::new();
+    let directory = pin_directory(cwd).await;
 
-    if let Some(project_source) = resolve_project_version_source(cwd, true).await? {
+    if let Some(project_source) = resolve_project_version_source(directory, true).await? {
         let spec = &project_source.version;
         let is_range = !NodeProvider::is_exact_version(spec);
         let (version, project_index) = if is_range && !NodeProvider::is_version_alias(spec) {
@@ -271,14 +286,121 @@ pub async fn resolve_version_from_files(cwd: &AbsolutePath) -> Result<VersionRes
     resolve_default_version(&provider).await
 }
 
+/// The value of `defaultNodeVersion` that selects the system Node.js.
+pub(crate) const SYSTEM_DEFAULT: &str = "system";
+
+/// Whether a default or a selector means the system Node.js, not a version.
+pub(crate) fn is_system_default(version: &str) -> bool {
+    version.eq_ignore_ascii_case(SYSTEM_DEFAULT)
+}
+
+pub(super) fn has_system_default(config: &Config) -> bool {
+    config.default_node_version.as_deref().is_some_and(is_system_default)
+}
+
+/// Whether the managed `node` shim uses the system Node.js without a pin.
+pub(super) fn has_managed_system_default(config: &Config) -> bool {
+    config.node_shim_mode == ShimMode::Managed && has_system_default(config)
+}
+
+/// The directory whose files select the Node.js version for `cwd`.
+///
+/// With the default `system`, a package in `node_modules` belongs to the project
+/// around it. Other defaults also read the files of the package.
+pub(crate) async fn pin_directory(cwd: &AbsolutePath) -> &AbsolutePath {
+    let project = system_node::project_directory(cwd);
+    if project == cwd || !load_config().await.is_ok_and(|config| has_system_default(&config)) {
+        return cwd;
+    }
+    project
+}
+
+/// The configured default, unless it is `system`, which names no managed version.
+pub(crate) fn default_managed_version(config: &Config) -> Option<&str> {
+    config.default_node_version.as_deref().filter(|version| !is_system_default(version))
+}
+
+/// Whether the default `system` applies in `cwd`: managed mode, no pin, and no
+/// session version.
+pub(crate) async fn uses_system_default(
+    config: &Config,
+    cwd: &AbsolutePath,
+) -> Result<bool, Error> {
+    // Every call of the `node` shim gets here, so read the session file only for
+    // this default.
+    if !has_managed_system_default(config) {
+        return Ok(false);
+    }
+    // A session version also applies where the project files are not valid.
+    Ok(read_session_override().await.is_none() && files_use_system_default(config, cwd).await?)
+}
+
+/// Like [`uses_system_default`], but without the session version.
+pub(crate) async fn files_use_system_default(
+    config: &Config,
+    cwd: &AbsolutePath,
+) -> Result<bool, Error> {
+    // In system-first mode, a shim runs only after the search on PATH failed.
+    // `VP_ENV_FORBIDDEN=1` lets no command search past the shims.
+    if !has_managed_system_default(config) || vp_shared::EnvConfig::get().env_forbidden {
+        return Ok(false);
+    }
+    let project = system_node::project_directory(cwd);
+    Ok(resolve_project_version_source(project, false).await?.is_none())
+}
+
+/// The system Node.js that commands use in `cwd`, or `None` for a managed one.
+pub(crate) async fn select_system_node(
+    config: &Config,
+    cwd: &AbsolutePath,
+) -> Result<Option<AbsolutePathBuf>, Error> {
+    if config.node_shim_mode == ShimMode::SystemFirst {
+        return Ok(crate::shim::find_system_tool("node"));
+    }
+    select_default_system_node(config, cwd).await
+}
+
+/// The system Node.js that the default `system` selects in `cwd`, if any.
+pub(crate) async fn find_default_system_node(
+    config: &Config,
+    cwd: &AbsolutePath,
+) -> Result<Option<AbsolutePathBuf>, Error> {
+    if uses_system_default(config, cwd).await? { system_node::resolve(cwd).await } else { Ok(None) }
+}
+
+/// Like [`find_default_system_node`], for a command that reports ignored versions.
+pub(crate) async fn select_default_system_node(
+    config: &Config,
+    cwd: &AbsolutePath,
+) -> Result<Option<AbsolutePathBuf>, Error> {
+    let node = find_default_system_node(config, cwd).await?;
+    if node.is_some() {
+        // Warn about an invalid version in a project file, as for the latest LTS.
+        resolve_project_version_source(system_node::project_directory(cwd), true).await?;
+    }
+    Ok(node)
+}
+
+/// The managed version that is current in `cwd`, or `None` when the default
+/// `system` selects a system Node.js, or when the resolution fails.
+pub(super) async fn resolve_managed_version(config: &Config, cwd: &AbsolutePath) -> Option<String> {
+    match select_default_system_node(config, cwd).await {
+        Ok(None) => resolve_version(cwd).await.ok().map(|resolution| resolution.version),
+        _ => None,
+    }
+}
+
 /// Resolve the user default, or the latest LTS when none is set.
+///
+/// The default `system` also resolves to the latest LTS here. Callers that can
+/// use a system Node.js check [`select_system_node`] first.
 async fn resolve_default_version(provider: &NodeProvider) -> Result<VersionResolution, Error> {
     // CLI-specific: Check user default from config
     let config = load_config().await?;
-    if let Some(default_version) = config.default_node_version {
-        let resolved = resolve_version_alias(&default_version, provider).await?;
+    if let Some(default_version) = default_managed_version(&config) {
+        let resolved = resolve_version_alias(default_version, provider).await?;
         let is_alias = default_version.eq_ignore_ascii_case("lts")
-            || NodeProvider::is_latest_alias(&default_version);
+            || NodeProvider::is_latest_alias(default_version);
         return Ok(VersionResolution {
             version: resolved,
             project_version_spec: None,
@@ -287,7 +409,7 @@ async fn resolve_default_version(provider: &NodeProvider) -> Result<VersionResol
             // Don't set source_path for aliases (lts, latest) so cache can refresh
             source_path: if is_alias { None } else { Some(get_config_path()?) },
             project_root: None,
-            is_range: !NodeProvider::is_exact_version(&default_version),
+            is_range: !NodeProvider::is_exact_version(default_version),
         });
     }
 
@@ -677,6 +799,70 @@ mod tests {
                 assert!(resolution.is_range);
                 assert!(resolution.source_path.is_none());
                 index.assert_calls(1);
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn system_default_applies_without_a_pin_or_a_session_version() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = AbsolutePathBuf::new(temp_dir.path().canonicalize().unwrap()).unwrap();
+        let home = root.join("home");
+        let project = root.join("project");
+        let dependency = project.join("node_modules/dependency");
+        let pinned = root.join("pinned");
+        let invalid = root.join("invalid");
+        for directory in [&home, &dependency, &invalid, &pinned.join("node_modules/dependency")] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        let alias = r#"{ "devEngines": { "runtime": { "name": "node", "version": "lts/*" } } }"#;
+        std::fs::write(invalid.join("package.json"), alias).unwrap();
+        let engines = r#"{ "engines": { "node": "20.18.0" } }"#;
+        std::fs::write(dependency.join("package.json"), engines).unwrap();
+        std::fs::write(pinned.join("package.json"), engines).unwrap();
+        let config =
+            Config { default_node_version: Some(SYSTEM_DEFAULT.into()), ..Config::default() };
+        let vars =
+            |name, value| [(env_vars::VP_HOME, Some(home.as_path().as_os_str())), (name, value)];
+
+        vp_shared::EnvConfig::with_vars_async(vars(VERSION_ENV_VAR, None), |_| async {
+            assert!(uses_system_default(&config, &project).await.unwrap());
+            assert!(uses_system_default(&config, &dependency).await.unwrap());
+            assert!(!uses_system_default(&config, &pinned).await.unwrap());
+            let dependency = pinned.join("node_modules/dependency");
+            assert!(!uses_system_default(&config, &dependency).await.unwrap());
+            assert!(uses_system_default(&config, &invalid).await.is_err());
+
+            let lts = Config { default_node_version: Some("lts".into()), ..Config::default() };
+            assert!(!uses_system_default(&lts, &project).await.unwrap());
+            let system_first = Config {
+                default_node_version: Some(SYSTEM_DEFAULT.into()),
+                node_shim_mode: ShimMode::SystemFirst,
+                ..Config::default()
+            };
+            assert!(!uses_system_default(&system_first, &project).await.unwrap());
+
+            write_session_version("20.18.0").await.unwrap();
+            assert!(!uses_system_default(&config, &project).await.unwrap());
+            assert!(!uses_system_default(&config, &invalid).await.unwrap());
+            assert!(files_use_system_default(&config, &project).await.unwrap());
+            delete_session_version().await.unwrap();
+        })
+        .await;
+
+        let version = Some(std::ffi::OsStr::new("20.18.0"));
+        vp_shared::EnvConfig::with_vars_async(vars(VERSION_ENV_VAR, version), |_| async {
+            assert!(!uses_system_default(&config, &project).await.unwrap());
+            assert!(!uses_system_default(&config, &invalid).await.unwrap());
+        })
+        .await;
+
+        let forbidden = Some(std::ffi::OsStr::new("1"));
+        vp_shared::EnvConfig::with_vars_async(
+            vars(env_vars::VP_ENV_FORBIDDEN, forbidden),
+            |_| async {
+                assert!(!uses_system_default(&config, &project).await.unwrap());
             },
         )
         .await;

@@ -297,6 +297,21 @@ impl Commands {
             _ => false,
         }
     }
+
+    /// Whether the command is a server or a watcher, which replaces this process.
+    #[cfg(unix)]
+    pub(crate) fn runs_until_stopped(&self) -> bool {
+        let (command, args) = match self {
+            Self::Dev { args } => ("dev", args),
+            Self::Preview { args } => ("preview", args),
+            Self::Build { args } => ("build", args),
+            Self::Test { args } => ("test", args),
+            Self::Pack { args } => ("pack", args),
+            _ => return false,
+        };
+        vt_path::current_dir()
+            .is_ok_and(|cwd| crate::js_executor::runs_until_stopped(&cwd, command, args))
+    }
 }
 
 /// Arguments for the `env` command
@@ -321,6 +336,9 @@ pub enum EnvSubcommands {
     },
 
     /// Print shell snippet to set environment for current session
+    #[command(after_long_help = "\
+Environment:
+  VP_SHELL  Choose the shell syntax for the PATH snippet (e.g. fish)")]
     Print {
         /// Limit output to node, pm, npm, pnpm, yarn, or bun
         scope: Option<String>,
@@ -331,6 +349,7 @@ pub enum EnvSubcommands {
 Examples:
   vp env default          # Show both current defaults
   vp env default 22.19.0  # Set the Node.js default
+  vp env default system   # Use the system Node.js without a project version
   vp env default pnpm@12  # Set pnpm's default version")]
     Default {
         /// Versions, such as 22 or pnpm@10, or a scope, such as pm
@@ -451,6 +470,10 @@ Notes:
         name = "list-remote",
         visible_alias = "ls-remote",
         after_long_help = "\
+Environment:
+  VP_NODE_DIST_MIRROR  Set the Node.js distribution mirror
+  VP_PM_REGISTRY       Set the registry for package manager version lookups
+
 Examples:
   vp env list-remote          # List Node.js and package manager versions
   vp env list-remote 22       # Match a prefix across all components
@@ -535,6 +558,11 @@ Examples:
     #[command(
         visible_alias = "i",
         after_help = "\
+Environment:
+  VP_NODE_DIST_MIRROR  Set the Node.js distribution mirror
+  VP_PM_REGISTRY       Set the registry for package manager downloads
+  VP_DOWNLOAD_TIMEOUT  Set the timeout per download in seconds (default 600)
+
 Examples:
   vp env install          # Install the project environment
   vp env install 22       # Install the latest Node.js 22
@@ -1228,7 +1256,7 @@ pub async fn run_command(
         // Category B: JS Script Commands
         Commands::Create { args } => commands::create::execute(cwd, &args, raw_subcommand).await,
 
-        Commands::Migrate { args } => commands::migrate::execute(cwd, &args).await,
+        Commands::Migrate { args } => commands::migrate::execute(cwd, &args, invocation_dir).await,
 
         Commands::SyncVersions { args } => {
             commands::sync_versions::execute(cwd, &args, raw_subcommand).await

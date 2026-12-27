@@ -25,6 +25,9 @@ VITE+ - The Unified Toolchain for the Web
 • Kept .lintstagedrc.json because vite.config.ts imports it, and `vp staged` uses the copy in `staged`.
 • Git hooks configured
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt stat-file .lintstagedrc.json --assert file`

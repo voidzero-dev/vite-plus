@@ -18,6 +18,9 @@ VITE+ - The Unified Toolchain for the Web
 • 1 config update applied
 • Git hooks configured
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json`
