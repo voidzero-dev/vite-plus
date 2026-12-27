@@ -600,7 +600,19 @@ export function installGitHooks(
 
   // Resolve the staged rules before installing a lifecycle script or dispatcher.
   let migratedScripts: Record<string, string> | undefined;
-  if (!hasExistingHookPolicy && !hasStagedConfigInViteConfig(projectPath)) {
+  const hasStagedConfig = hasStagedConfigInViteConfig(projectPath);
+  if (
+    !hasExistingHookPolicy &&
+    hasStagedConfig &&
+    readJsonFile(packageJsonPath)['lint-staged'] !== undefined
+  ) {
+    warnMigration(
+      `Found lint-staged rules in package.json, but the Vite config already has "staged" — skipping git hooks setup. Merge the rules manually, see ${documentationUrl('/guide/migrate#lint-staged')}`,
+      report,
+    );
+    return false;
+  }
+  if (!hasExistingHookPolicy && !hasStagedConfig) {
     const pkg: DependencyBag & {
       scripts?: Record<string, string>;
       'lint-staged'?: Record<string, string | Array<string>>;
