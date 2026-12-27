@@ -43,11 +43,7 @@ import type { TemplateBuildPolicy } from '../utils/approve-builds.ts';
 import { approveInstallBuilds } from '../utils/approve-builds.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { cancelAndExit, multiselect, select, text } from '../utils/cli-prompts.ts';
-import {
-  isForceOverrideMode,
-  SKIP_LIFECYCLE_CONFIG_ENV,
-  VITE_CONFIG_FILES,
-} from '../utils/constants.ts';
+import { isForceOverrideMode, SKIP_LIFECYCLE_CONFIG_ENV } from '../utils/constants.ts';
 import { documentationUrl } from '../utils/documentation.ts';
 import { detectExistingEditors, selectEditors, writeEditorConfigs } from '../utils/editor.ts';
 import { errorMessage } from '../utils/error.ts';
@@ -97,7 +93,13 @@ import {
 import { getRandomProjectName } from './random-name.ts';
 import { registerLocalTemplate } from './register-template.ts';
 import type { MergeResult, StagingArea } from './staging.ts';
-import { createStagingArea, mergeIntoTarget, relativeStagingDir } from './staging.ts';
+import {
+  createStagingArea,
+  findKeptLintStagedConfig,
+  findKeptViteConfig,
+  mergeIntoTarget,
+  relativeStagingDir,
+} from './staging.ts';
 import { showCreateSummary } from './summary.ts';
 import type { ProjectNode } from './template-node.ts';
 import { readProjectNodeVersion, setUpProjectNode } from './template-node.ts';
@@ -917,12 +919,15 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     return { result: { ...result, projectDir: dir }, staging };
   };
 
-  // Hooks setup adds its config to `vite.config.*`, so it must not edit a kept user file.
-  const canSetUpHooks = (merged: MergeResult | undefined) => {
-    const keptViteConfig = VITE_CONFIG_FILES.find((file) => merged?.skipped.includes(file));
-    if (keptViteConfig) {
+  // Hooks setup adds its config to `vite.config.*` and moves lint-staged rules there,
+  // so it must not edit or delete a kept user file.
+  const canSetUpHooks = (projectPath: string, merged: MergeResult | undefined) => {
+    const keptConfig =
+      merged &&
+      (findKeptViteConfig(projectPath, merged) ?? findKeptLintStagedConfig(projectPath, merged));
+    if (keptConfig) {
       pauseCreateProgress();
-      promptLog.warn(`Skipped Git hooks setup to leave the existing ${keptViteConfig} unchanged`);
+      promptLog.warn(`Skipped Git hooks setup to leave the existing ${keptConfig} unchanged`);
       resumeCreateProgress();
       return false;
     }
@@ -1051,7 +1056,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     // Setup can also find a hook tool of the target and skip.
     const hooksSetUp =
       shouldSetupHooks &&
-      canSetUpHooks(merged) &&
+      canSetUpHooks(fullPath, merged) &&
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, hookPackages);
     if (!hooksSetUp && !merged) {
       keepRepositoryHooks(fullPath, { packages, userScripts });
@@ -1650,6 +1655,11 @@ function reportMergedProject(merged: MergeResult) {
         ? `, and ${merged.skipped.length - MAX_LISTED_PATHS} more`
         : '';
     promptLog.info(`Kept existing files instead of the template versions: ${listed}${more}`);
+  }
+  for (const { kept, template } of merged.viteConfigs) {
+    promptLog.warn(
+      `Kept your ${kept}. The template's Vite config is saved as ${template}, which Vite does not load. Copy the settings that you need, then delete it`,
+    );
   }
   for (const { path: gitignorePath, patterns } of merged.gitignorePatterns) {
     promptLog.info(

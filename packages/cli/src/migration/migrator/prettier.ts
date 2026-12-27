@@ -34,6 +34,7 @@ import {
   collectWorkspaceDirs,
   createEsmViteConfig,
   getWorkspaceProjectPaths,
+  hasOnlyInjectedDefaults,
   keepPackagesLoadedByName,
   readInjectedDefaults,
   removeEslintPeers,
@@ -104,6 +105,63 @@ export function detectPrettierProject(projectPath: string, packages?: Array<Work
   return { hasDependency, configFile };
 }
 
+const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
+/** Prettier that changes or checks files, unlike `npm run prettier` or a filter in a pipe. */
+const FORMATS_WITH_PRETTIER =
+  /(^|[\s"'(;&/])prettier(@\S+)? ("[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*?(?<=\s)(-[wcl]|--(write|check|list-different))\b/m;
+const DEFAULT_COMMIT_HOOK = /(["'])\*\1\s*:\s*(["'])vp check --fix\2/;
+
+/**
+ * Whether a script, task, or commit hook of the package at `packagePath` formats with Prettier, and
+ * none runs Oxfmt. The default hook does not count, because Vite+ adds it without asking.
+ */
+export function formatsWithPrettierCommand(packagePath: string): boolean {
+  const { viteConfig } = detectConfigs(packagePath);
+  const pkg: { scripts?: Record<string, string>; 'lint-staged'?: unknown } = readJsonFile(
+    path.join(packagePath, 'package.json'),
+  );
+  const commands = [
+    ...Object.values(pkg.scripts ?? {}),
+    JSON.stringify(pkg['lint-staged']),
+    viteConfig &&
+      fs.readFileSync(path.join(packagePath, viteConfig), 'utf8').replace(DEFAULT_COMMIT_HOOK, ''),
+  ].join('\n');
+  return FORMATS_WITH_PRETTIER.test(commands) && !RUNS_OXFMT.test(commands);
+}
+
+/**
+ * Whether the package at `packagePath` has a Prettier config or script, and no script, task, or
+ * `fmt` settings for Oxfmt. The caller checks that the project still has Prettier.
+ */
+export function usesPrettier(packagePath: string): boolean {
+  const { prettierConfig, viteConfig } = detectConfigs(packagePath);
+  const pkg: { scripts?: Record<string, string> } = readJsonFile(
+    path.join(packagePath, 'package.json'),
+  );
+  const scripts = Object.values(pkg.scripts ?? {}).join('\n');
+  if (
+    !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
+    RUNS_OXFMT.test(scripts)
+  ) {
+    return false;
+  }
+  if (!viteConfig) {
+    return true;
+  }
+  const viteConfigPath = path.join(packagePath, viteConfig);
+  // A task in `run.tasks` can run Oxfmt too.
+  if (RUNS_OXFMT.test(fs.readFileSync(viteConfigPath, 'utf8'))) {
+    return false;
+  }
+  const settings = readLiteralConfig(viteConfigPath, ['fmt']);
+  return (
+    settings === '{}' ||
+    hasOnlyInjectedDefaults(viteConfigPath, 'fmt') ||
+    // `null`: only running the config tells what it sets.
+    (settings === null && !hasConfigKey(viteConfigPath, 'fmt'))
+  );
+}
+
 /**
  * Oxfmt lists conversion notes under "Please review:" on stderr after a successful migration.
  * The `printWidth` note reports a default that Oxfmt kept, so it can be omitted.
@@ -165,7 +223,7 @@ async function runPrettierMigrateStep(
   spinner: ReturnType<typeof getSpinner>,
   failMessage: string,
   manualHint: string,
-): Promise<{ status: 'migrated' | 'skipped' | 'failed'; reviewNotes?: string }> {
+): Promise<{ status: 'migrated' | 'unmerged' | 'skipped' | 'failed'; reviewNotes?: string }> {
   try {
     const result = await runCommandSilently({
       ...getVpCommand(['fmt', '--migrate=prettier']),
@@ -180,6 +238,10 @@ async function runPrettierMigrateStep(
         (stderr.includes('YAML, JSON5 and TOML formats are not supported.') ||
           stderr.includes('Only JSON format is supported for `.prettierrc`.'));
       const existingOxfmtConfig = stderr.includes('Oxfmt config file already exists.');
+      if (stderr.includes('Failed to merge .oxfmtrc.json into ')) {
+        spinner.stop('Prettier migration skipped');
+        return { status: 'unmerged', reviewNotes: extractReviewNotes(result.stderr) };
+      }
       spinner.stop(
         unsupportedConfig || existingOxfmtConfig ? 'Prettier migration skipped' : failMessage,
       );
@@ -223,19 +285,22 @@ export async function migratePrettierToOxfmt(
     // `vp fmt --migrate` skips conversion if `fmt` exists. Remove recognized defaults first.
     const { viteConfig } = detectConfigs(projectPath);
     const viteConfigPath = viteConfig && path.join(projectPath, viteConfig);
+    const warnKeptPrettier = (reason: string) => {
+      const hasPlugin = collectInstalledPackageCounts(projectPath, packages).has(
+        PRETTIER_ESLINT_PLUGIN,
+      );
+      warnMigration(
+        `Kept Prettier because ${viteConfig} ${reason}, then remove Prettier${hasPlugin ? `, the prettier/prettier lint rule, and ${PRETTIER_ESLINT_PLUGIN}, also from jsPlugins` : ''}.`,
+        options?.report,
+      );
+    };
     let originalViteConfig: string | undefined;
     let ignorePatterns: Array<string> | undefined;
     if (viteConfigPath && hasConfigKey(viteConfigPath, 'fmt')) {
       ignorePatterns = readInjectedDefaults(viteConfigPath, 'fmt')?.ignorePatterns;
       const withoutDefaults = ignorePatterns && removeConfigKey(viteConfigPath, 'fmt');
       if (!withoutDefaults?.updated) {
-        const hasPlugin = collectInstalledPackageCounts(projectPath, packages).has(
-          PRETTIER_ESLINT_PLUGIN,
-        );
-        warnMigration(
-          `Kept Prettier because ${viteConfig} already has a fmt config. Move the Prettier options into it manually, then remove Prettier${hasPlugin ? `, the prettier/prettier lint rule, and ${PRETTIER_ESLINT_PLUGIN}, also from jsPlugins` : ''}.`,
-          options?.report,
-        );
+        warnKeptPrettier('already has a fmt config. Move the Prettier options into it manually');
         return 'skipped';
       }
       originalViteConfig = fs.readFileSync(viteConfigPath, 'utf8');
@@ -272,7 +337,14 @@ export async function migratePrettierToOxfmt(
         if (viteConfigPath && originalViteConfig !== undefined) {
           fs.writeFileSync(viteConfigPath, originalViteConfig);
         }
-        return result.status;
+        if (result.status !== 'unmerged') {
+          return result.status;
+        }
+        warnKeptPrettier('could not be changed. Add .oxfmtrc.json to it as `fmt` manually');
+        if (result.reviewNotes) {
+          warnMigration(result.reviewNotes, options?.report);
+        }
+        return 'skipped';
       }
       if (viteConfigPath && ignorePatterns?.length) {
         appendRouteTreeIgnores(viteConfigPath, 'fmt', ignorePatterns);

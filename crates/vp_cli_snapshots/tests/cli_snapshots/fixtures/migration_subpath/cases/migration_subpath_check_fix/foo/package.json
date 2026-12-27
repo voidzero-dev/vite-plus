@@ -1,0 +1,8 @@
+{
+  "name": "migration-subpath",
+  "private": true,
+  "devDependencies": {
+    "vite-plus": "latest"
+  },
+  "packageManager": "pnpm@11.0.0"
+}

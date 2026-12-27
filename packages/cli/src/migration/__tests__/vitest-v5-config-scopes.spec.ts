@@ -161,6 +161,14 @@ describe('Vitest config factory ownership', () => {
     expect(finishVitestV5Migration(plan)).toEqual([]);
   });
 
+  it('does not review files in a directory whose name starts with the package name', () => {
+    const { root, plan } = workspace({
+      'web/vite.config.ts': `export default { test: { setupFiles: [setup] } };`,
+      'web-extra/example.test.ts': `test.sequential('works', () => {});`,
+    });
+    expect(plan.findings.map(({ file }) => file)).toEqual([path.join(root, 'web/vite.config.ts')]);
+  });
+
   it('keeps browser CLI overrides within their owning package', () => {
     const input = `import { expect } from 'vitest'; expect(element).toHaveTextContent('partial');`;
     const { plan } = workspace({

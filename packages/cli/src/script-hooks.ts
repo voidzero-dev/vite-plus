@@ -2,7 +2,7 @@
  * Shared pieces of the `vpx <script>` loader (see `script-preload.ts`).
  */
 
-import type { LoadHook, LoadHookSync, LoadFnOutput } from 'node:module';
+import type { LoadHook, LoadHookSync, LoadFnOutput, ResolveFnOutput } from 'node:module';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -202,9 +202,20 @@ export function createHelperResolver(
   resolveFilename: ResolveFilename,
 ): NonNullable<CjsResolveBinding['resolveHelper']> {
   const paths = [path.dirname(fileURLToPath(HELPERS_PARENT_URL))];
+  // Many files require the same few helpers, and Node.js reads the `exports` of the package
+  // again for each folder or file. Look each helper up once, as oxc-node does.
+  const files = new Map<string, string>();
   return function resolveHelper(this: unknown, request, parent, isMain) {
     const helper = runtimeHelperSpecifier(request);
-    return helper ? resolveFilename.call(this, helper, parent, isMain, { paths }) : undefined;
+    if (!helper) {
+      return undefined;
+    }
+    let file = files.get(helper);
+    if (file === undefined) {
+      file = resolveFilename.call(this, helper, parent, isMain, { paths });
+      files.set(helper, file);
+    }
+    return file;
   };
 }
 
@@ -238,23 +249,48 @@ export function isCommonJsRequire(context: { importAttributes?: unknown } | unde
 }
 
 /**
+ * What each runtime helper resolved to in this thread. Many files import the same few helpers,
+ * and the off-thread hooks of Node.js resolve the package again for each file. The in-thread
+ * hooks have a cache in Node.js.
+ */
+const resolvedHelpers = new Map<string, ResolveFnOutput>();
+
+/**
  * The resolve hook for both hook paths: `require()` goes on to Node.js' resolution, where
  * oxc-node's CommonJS resolver takes it (it resolves from the requiring file and ignores a
  * `parentURL`), runtime helper imports resolve from this package, and everything else goes
  * through oxc-node.
  */
-export function resolveWithOxcNode<Context extends { importAttributes?: unknown }, Result>(
+export function resolveWithOxcNode<
+  Context extends { importAttributes?: unknown },
+  Result extends ResolveFnOutput | Promise<ResolveFnOutput>,
+>(
   oxcNode: OxcNodeBinding,
   specifier: string,
   context: Context,
   nextResolve: (specifier: string, context?: Context) => Result,
-): Result {
+): Result | ResolveFnOutput {
   if (isCommonJsRequire(context)) {
     return nextResolve(specifier, context);
   }
   const helper = runtimeHelperSpecifier(specifier);
   if (helper) {
-    return nextResolve(helper, { ...context, parentURL: HELPERS_PARENT_URL });
+    const known = resolvedHelpers.get(helper);
+    if (known) {
+      return { ...known };
+    }
+    // Keep a copy: a hook of the user can change the result that it gets.
+    const remember = (result: ResolveFnOutput) => {
+      resolvedHelpers.set(helper, { ...result, shortCircuit: true });
+    };
+    const result = nextResolve(helper, { ...context, parentURL: HELPERS_PARENT_URL });
+    if ('then' in result) {
+      // The caller gets the error of a failed lookup, and the next import looks again.
+      result.then(remember, () => {});
+    } else {
+      remember(result);
+    }
+    return result;
   }
   return oxcNode.createResolve(specifier, context, nextResolve);
 }

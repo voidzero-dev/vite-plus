@@ -825,7 +825,8 @@ function prepareRun(
   return { tokens: normalized, edits, keepReason: prepared?.keepReason };
 }
 
-function quoteArgument(value: string): string | undefined {
+/** Return `undefined` if a shell can read the quoted `value` differently. */
+export function quoteArgument(value: string): string | undefined {
   if (/^[\w./:=@+-]+$/.test(value)) {
     return value;
   }

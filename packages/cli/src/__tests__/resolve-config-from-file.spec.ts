@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { normalizePath } from 'vite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { resolveConfigFromFile } from '../index.ts';
+import { lazyPlugins, resolveConfigFromFile } from '../index.ts';
 
 let tempDir: string;
 const exec = promisify(execFile);
@@ -46,6 +46,56 @@ function writeConfig(dir: string, root?: string): string {
 // short names on Windows.
 function realPath(file: string): string {
   return fs.realpathSync.native(file);
+}
+
+function builtEntry(file: string): URL {
+  return new URL(`../../dist/${file}`, import.meta.url);
+}
+
+// Each config waits in its factory until the script releases it, and then
+// calls `lazyPlugins` from the vite-plus copy that the script selects.
+function writePausedConfig(name: string): string {
+  const configFile = path.join(tempDir, `${name}.config.mjs`);
+  fs.writeFileSync(
+    configFile,
+    `export default async () => {
+  await globalThis.pause(${JSON.stringify(name)});
+  return {
+    plugins: globalThis.lazyPlugins[${JSON.stringify(name)}](() => [{ name: ${JSON.stringify(`lazy-${name}`)} }]),
+  };
+};\n`,
+  );
+  return configFile;
+}
+
+async function runOverlapScript(script: string): Promise<void> {
+  await exec(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      `import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import * as esm from ${JSON.stringify(builtEntry('index.js').href)};
+const cjs = createRequire(import.meta.url)(${JSON.stringify(fileURLToPath(builtEntry('index.cjs')))});
+const gates = {};
+function hold(name) {
+  const gate = {};
+  gate.started = new Promise((resolve) => { gate.start = resolve; });
+  gate.released = new Promise((resolve) => { gate.release = resolve; });
+  gates[name] = gate;
+  return gate;
+}
+globalThis.pause = (name) => {
+  gates[name]?.start();
+  return gates[name]?.released;
+};
+const lazyNames = (config) =>
+  config.plugins.map((plugin) => plugin.name).filter((name) => name.startsWith('lazy-'));
+${script}`,
+    ],
+    { cwd: tempDir, env: { ...process.env, VP_RESOLVING_CONFIG_METADATA: undefined } },
+  );
 }
 
 describe('resolveConfigFromFile', () => {
@@ -199,7 +249,6 @@ function checkMetadata(config) {
   assert.ok(config.configFileDependencies.map((file) => realpathSync.native(file)).includes(
     realpathSync.native(${JSON.stringify(dependency)}),
   ));
-  assert.equal(process.env.VP_RESOLVING_CONFIG_METADATA, '1');
 }
 export default {
   lint,
@@ -350,16 +399,20 @@ assert.equal(second.nodeEnv, ${JSON.stringify(expected)});`,
     const configFile = path.join(tempDir, 'vite.config.mjs');
     fs.writeFileSync(
       configFile,
-      'export default () => ({ metadata: process.env.VP_RESOLVING_CONFIG_METADATA });\n',
+      `import { lazyPlugins } from ${JSON.stringify(normalizePath(fileURLToPath(builtEntry('index.js'))))};
+export default () => ({
+  metadata: process.env.VP_RESOLVING_CONFIG_METADATA ?? 'unset',
+  plugins: lazyPlugins(() => { throw new Error('lazy plugin factory must not run'); }),
+});\n`,
     );
 
     const config = await resolveConfigFromFile(configFile);
 
-    expect(config).toHaveProperty('metadata', '1');
+    // The variable applies to the whole process, so it would affect other builds.
+    expect(config).toHaveProperty('metadata', 'unset');
   });
 
-  it('restores the metadata marker when a plugin rejects', async () => {
-    const originalMetadata = process.env.VP_RESOLVING_CONFIG_METADATA;
+  it('leaves the metadata scope when a plugin rejects', async () => {
     const configFile = path.join(tempDir, 'vite.config.mjs');
     fs.writeFileSync(
       configFile,
@@ -370,8 +423,52 @@ assert.equal(second.nodeEnv, ${JSON.stringify(expected)});`,
 
     await expect(resolveConfigFromFile(configFile)).rejects.toThrow('plugin rejected');
 
-    expect(process.env.VP_RESOLVING_CONFIG_METADATA).toBe(originalMetadata);
+    expect(lazyPlugins(() => [{ name: 'after' }])).toEqual([{ name: 'after' }]);
   });
+
+  it('skips lazy plugins in overlapping reads from the ESM and CommonJS entries', async () => {
+    const first = writePausedConfig('first');
+    const second = writePausedConfig('second');
+
+    const script = `globalThis.lazyPlugins = { first: esm.lazyPlugins, second: cjs.lazyPlugins };
+const firstGate = hold('first');
+const secondGate = hold('second');
+const firstRead = esm.resolveConfigFromFile(${JSON.stringify(first)});
+await firstGate.started;
+const secondRead = cjs.resolveConfigFromFile(${JSON.stringify(second)});
+await secondGate.started;
+firstGate.release();
+assert.deepEqual(lazyNames(await firstRead), []);
+// The end of the first read must not enable plugins in the second one.
+secondGate.release();
+assert.deepEqual(lazyNames(await secondRead), []);
+// Later configs in this process must load their plugins again.
+for (const { lazyPlugins } of [esm, cjs]) {
+  assert.deepEqual(lazyPlugins(() => [{ name: 'after' }]), [{ name: 'after' }]);
+}
+assert.equal(process.env.VP_RESOLVING_CONFIG_METADATA, undefined);`;
+    await expect(runOverlapScript(script)).resolves.toBeUndefined();
+  });
+
+  it.each(['bundle', 'runner', 'native'])(
+    'keeps lazy plugins in a build that runs during a metadata read with the %s loader',
+    async (configLoader) => {
+      const read = writePausedConfig('read');
+      const build = writePausedConfig('build');
+
+      const script = `const { withConfigMetadataResolution } = await import(${JSON.stringify(builtEntry('define-config.js').href)});
+globalThis.lazyPlugins = { read: esm.lazyPlugins, build: esm.lazyPlugins };
+const resolve = (configFile) =>
+  esm.resolveConfig({ configFile, configLoader: ${JSON.stringify(configLoader)} }, 'build');
+const gate = hold('read');
+const metadataRead = withConfigMetadataResolution(() => resolve(${JSON.stringify(read)}));
+await gate.started;
+assert.deepEqual(lazyNames(await resolve(${JSON.stringify(build)})), ['lazy-build']);
+gate.release();
+assert.deepEqual(lazyNames(await metadataRead), []);`;
+      await expect(runOverlapScript(script)).resolves.toBeUndefined();
+    },
+  );
 
   it.each(['import', 'require'])('resolves through the built %s entry', async (entryType) => {
     const launcher = path.join(tempDir, 'launcher');
@@ -407,7 +504,6 @@ export default defineConfig({
       config(config) { return { seenRoot: config.root }; },
       configResolved(config) {
         assert.equal(config.configFile, ${JSON.stringify(normalizePath(configFile))});
-        assert.equal(process.env.VP_RESOLVING_CONFIG_METADATA, '1');
       },
     },
   ],

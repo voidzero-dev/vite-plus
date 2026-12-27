@@ -18,6 +18,9 @@ VITE+ - The Unified Toolchain for the Web
 • Package manager settings configured
 • Removed `vite` from pnpm peerDependencyRules: the core version now matches the bundled Vite
 • Removed `vitest` from pnpm peerDependencyRules: the managed `vitest` is pinned to the real bundled Vitest version
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json`
