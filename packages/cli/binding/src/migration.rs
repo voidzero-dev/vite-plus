@@ -265,6 +265,12 @@ pub fn rewrite_prettier(scripts_json: String) -> Result<Option<String>> {
     Ok(updated)
 }
 
+/// Whether a script has a command that `rewrite_prettier` leaves on Prettier.
+#[napi]
+pub fn keeps_prettier(script: String) -> bool {
+    vp_migration::keeps_prettier(&script)
+}
+
 /// Result of merging JSON config into vite config
 #[napi(object)]
 pub struct MergeJsonConfigResult {

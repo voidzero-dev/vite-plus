@@ -147,6 +147,14 @@ impl NodeProvider {
         }
     }
 
+    /// Find the install that [`Self::resolve_project_range`] selects without a network.
+    /// If no cached index shows which matches are LTS, the highest match wins.
+    pub async fn find_offline_install(&self, version_req: &str) -> Option<Str> {
+        let matches = self.matching_installs(version_req).await.ok()?;
+        let index = load_cache(&index_cache_path()).await.map_or_else(Vec::new, |c| c.versions);
+        Self::preferred_install(&matches, &index)
+    }
+
     /// Resolve an LTS or `latest` alias from the cached version index without fetching it.
     /// As in the offline fallback of [`Self::fetch_version_index`], any cached index answers.
     pub async fn resolve_cached_alias(&self, alias: &str) -> Option<Str> {
@@ -1374,12 +1382,14 @@ fedcba987654  node-v22.13.1-win-x64.zip";
                 tokio::fs::write(path, "node").await.unwrap();
             }
             assert_eq!(provider.find_cached_version_offline("22.x").await, None);
+            assert_eq!(provider.find_offline_install("22.x").await, None);
             assert_eq!(
                 provider.find_cached_version_offline("25.x").await.as_deref(),
                 Some("25.1.0")
             );
             // Without the index, we cannot tell which matching version is LTS.
             assert_eq!(provider.find_cached_version_offline(">=24").await, None);
+            assert_eq!(provider.find_offline_install(">=24").await.as_deref(), Some("25.1.0"));
             assert!(!dir.join("index_cache.json").as_path().exists());
 
             provider.fetch_version_index().await.unwrap();
@@ -1387,6 +1397,7 @@ fedcba987654  node-v22.13.1-win-x64.zip";
                 provider.find_cached_version_offline(">=24").await.as_deref(),
                 Some("24.11.0")
             );
+            assert_eq!(provider.find_offline_install(">=24").await.as_deref(), Some("24.11.0"));
         })
         .await;
     }

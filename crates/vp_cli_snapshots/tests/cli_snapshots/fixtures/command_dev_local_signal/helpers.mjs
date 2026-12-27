@@ -57,9 +57,14 @@ export function parseListening(line) {
  * Report a probe failure and stop the probe's process group. The runner starts
  * the probe in its own group, so this also stops a Vite process that outlived
  * its launcher, and the runner does not wait for that process's pipes.
+ *
+ * Windows has no process groups. A probe that runs there ends its server itself.
  */
 export function failAndStopGroup(error) {
   // Write synchronously, because SIGKILL drops output that is still queued.
   writeSync(2, `${inspect(error)}\n`);
+  if (process.platform === 'win32') {
+    process.exit(1);
+  }
   process.kill(-process.pid, 'SIGKILL');
 }

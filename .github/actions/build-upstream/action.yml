@@ -178,7 +178,14 @@ runs:
     - name: Build NAPI bindings (non-Linux targets)
       if: steps.native.outputs.build == 'true' && !contains(inputs.target, 'linux') && inputs.skip-binding != 'true'
       shell: bash
-      run: pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET"
+      run: |
+        args=(--profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET")
+        # Test builds use the committed types, which the Linux GNU job checks.
+        # Type generation makes Cargo rebuild the cached Rolldown crates.
+        if [[ "$INPUTS_PROFILE" == ci ]]; then
+          args+=(--binary-only)
+        fi
+        pnpm --filter=vite-plus build-native "${args[@]}"
       env:
         INPUTS_TARGET: ${{ inputs.target }}
         INPUTS_PROFILE: ${{ inputs.profile }}

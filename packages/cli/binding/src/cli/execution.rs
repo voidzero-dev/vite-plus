@@ -65,31 +65,36 @@ fn in_process_command(
         args: args.to_vec(),
         cwd: cwd.clone(),
         env,
+        queue_output: false,
         note: None,
     })
 }
 
 /// Resolve a single subcommand and execute it.
 ///
-/// With `in_process_dev`, `vp dev` returns [`Outcome::InProcess`] and starts
-/// no process. The dev command runs `node <vite.js> dev`, and the launcher is
-/// already that Node.js.
+/// With `in_process`, a command that
+/// [`SynthesizableSubcommand::runs_in_launcher`] selects returns
+/// [`Outcome::InProcess`] and starts no process. It runs `node <entry> ...`,
+/// and the launcher is already that Node.js.
 pub(super) async fn resolve_and_execute(
     resolver: &SubcommandResolver,
     subcommand: SynthesizableSubcommand,
     envs: &Arc<EnvMap>,
     cwd: &AbsolutePathBuf,
-    in_process_dev: bool,
+    in_process: bool,
     note: Option<Str>,
 ) -> Result<Outcome, Error> {
-    let is_dev = matches!(subcommand, SynthesizableSubcommand::Dev { .. });
-    let is_interactive = is_dev || matches!(subcommand, SynthesizableSubcommand::Preview { .. });
+    let is_vite_server = matches!(
+        subcommand,
+        SynthesizableSubcommand::Dev { .. } | SynthesizableSubcommand::Preview { .. }
+    );
+    let in_process = in_process && subcommand.runs_in_launcher();
     let resolved = resolver.resolve(subcommand, envs, cwd).await;
-    if is_dev
-        && in_process_dev
+    if in_process
         && let Ok(resolved) = &resolved
         && let Some(mut command) = in_process_command(resolved, cwd)
     {
+        command.queue_output = is_vite_server;
         command.note = note;
         return Ok(Outcome::InProcess(command));
     }
@@ -102,7 +107,7 @@ pub(super) async fn resolve_and_execute(
     let mut cmd = build_resolved_command(&resolved, cwd)?;
 
     // For interactive commands (dev, preview), use terminal guard to restore terminal state on exit
-    let status = if is_interactive {
+    let status = if is_vite_server {
         vp_command::execute_with_terminal_guard(cmd).await?
     } else {
         let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;

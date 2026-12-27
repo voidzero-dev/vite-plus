@@ -20,6 +20,7 @@ mod script_rewrite;
 mod shell_command;
 mod source_analysis;
 mod task_cache;
+mod vite_command;
 mod vite_config;
 
 pub use create_template::append_create_template;
@@ -34,6 +35,7 @@ pub use pack_config::{
     classify_native_preview_pack_config, rewrite_native_preview_pack_config_to_tsc,
 };
 pub use package::{rewrite_eslint, rewrite_prettier, rewrite_scripts};
+pub use prettier::keeps_prettier;
 pub use shell_command::{LiteralCommandToken, list_shell_commands, parse_literal_commands};
 pub use source_analysis::analyze_migration_source;
 pub use task_cache::{TaskCacheMigrationResult, migrate_task_cache_config};

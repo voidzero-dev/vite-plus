@@ -4,6 +4,8 @@ Vite+ is the web toolchain behind `vp`: Vite, Rolldown, Vitest, tsdown, Oxlint, 
 
 For changes to the guidance shipped to user projects, use `packages/cli/AGENTS.template.md` and `packages/cli/src/utils/agent.ts`. Leave those files unchanged for root-guide tasks.
 
+Keep the generated instructions concise and version-independent. Assume the project already uses Vite+ and focus on everyday development. Put installation, migration, upgrade, troubleshooting, and feature-specific guidance in bundled docs, CLI help, or diagnostics. Every addition consumes context even in unrelated agent sessions.
+
 ## Context by Task
 
 - **CLI routing**: `packages/cli/src/bin.ts` dispatches JS commands; `packages/cli/binding/src/lib.rs` and `packages/cli/binding/src/cli/mod.rs` handle local NAPI commands. Global routing starts at `crates/vp_global_cli/src/main.rs` and `crates/vp_global_cli/src/cli.rs`. Compare global and local paths for routing bugs.

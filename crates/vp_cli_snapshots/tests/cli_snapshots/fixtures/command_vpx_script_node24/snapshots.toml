@@ -9,3 +9,16 @@ steps = [
   { argv = ["vpx", "./deco.ts"], cwd = "cjs", comment = "CommonJS output require()s runtime helpers that the project cannot resolve itself" },
   { argv = ["vpx", "./quoted-field.ts"], cwd = "commonjs", comment = "ES module syntax compiled to CommonJS: a decorated field with a quoted name fails here too", continue-on-failure = true },
 ]
+
+[[case]]
+name = "vpx_script_commonjs_decorators"
+vp = ["local", "global"]
+# Node.js 22.18.0 has off-thread hooks too, but oxc-node compiles ES module syntax to
+# CommonJS only from 22.22.3 and 24.8.
+comment = "Standard decorators in CommonJS output require() runtime helpers that the project cannot resolve itself. Node.js 24.22.1 uses the in-thread hooks, and 24.11.0 uses the off-thread hooks."
+steps = [
+  { argv = ["vpx", "./decorators.ts"], cwd = "commonjs", comment = "ES module syntax compiled to CommonJS" },
+  { argv = ["vpx", "./decorators.ts"], cwd = "commonjs", envs = [["VP_NODE_VERSION", "24.11.0"]] },
+  { argv = ["vpx", "./deco.ts"], cwd = "cjs/standard", comment = "No import or export, in a package without \"type\"" },
+  { argv = ["vpx", "./deco.ts"], cwd = "cjs/standard", envs = [["VP_NODE_VERSION", "24.11.0"]] },
+]

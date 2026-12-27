@@ -27,7 +27,8 @@ export function getParentDirectories(directory: string): Array<string> {
 
 export function isSamePath(a: string, b: string): boolean {
   try {
-    return fs.realpathSync(a) === fs.realpathSync(b);
+    // The native function also normalizes the letter case and Windows short names.
+    return fs.realpathSync.native(a) === fs.realpathSync.native(b);
   } catch {
     return path.resolve(a) === path.resolve(b);
   }

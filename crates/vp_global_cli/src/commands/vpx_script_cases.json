@@ -9,6 +9,12 @@
     "-r",
     "--allow-fs-read",
     "--allow-fs-write",
+    "--bench-isolation",
+    "--bench-name-pattern",
+    "--bench-reporter",
+    "--bench-reporter-destination",
+    "--bench-samples",
+    "--bench-warmup",
     "--build-sea",
     "--build-snapshot-config",
     "--conditions",
@@ -47,6 +53,7 @@
     "--network-family-autoselection-attempt-timeout",
     "--openssl-config",
     "--print",
+    "--process-timeout",
     "--redirect-warnings",
     "--report-dir",
     "--report-directory",
@@ -56,6 +63,8 @@
     "--run",
     "--secure-heap",
     "--secure-heap-min",
+    "--security-revert",
+    "--security-reverts",
     "--snapshot-blob",
     "--test-concurrency",
     "--test-coverage-branches",
@@ -82,10 +91,21 @@
     "--unhandled-rejections",
     "--use-largepages",
     "--v8-pool-size",
+    "--vfs-load",
     "--watch-kill-signal",
     "--watch-path"
   ],
-  "nodeOptionsWithoutEntry": ["-e", "--eval", "-p", "-pe", "--print", "--run", "--test"],
+  "nodeOptionsWithoutEntry": [
+    "-e",
+    "--eval",
+    "-p",
+    "-pe",
+    "--print",
+    "--run",
+    "--test",
+    "--bench",
+    "--vfs-load"
+  ],
   "watchOptionsWithValue": [
     "--exclude",
     "--ignore",
@@ -100,7 +120,11 @@
     { "spec": "create-vue@latest", "versioned": true, "command": "create-vue" },
     { "spec": "@vue/cli", "versioned": false, "command": "cli" },
     { "spec": "@vue/cli@5.0.0", "versioned": true, "command": "cli" },
-    { "spec": "@scope", "versioned": false, "command": "@scope" }
+    { "spec": "@scope", "versioned": false, "command": "@scope" },
+    { "spec": "./deploy.sh", "versioned": false, "command": "./deploy.sh" },
+    { "spec": "./@scope/deploy.sh", "versioned": false, "command": "./@scope/deploy.sh" },
+    { "spec": "../app@2/deploy.sh", "versioned": false, "command": "../app@2/deploy.sh" },
+    { "spec": "/opt/@scope/deploy", "versioned": false, "command": "/opt/@scope/deploy" }
   ],
   "explicitPrograms": [
     {
@@ -294,7 +318,7 @@
       },
       "args": ["--watch-path", "src", "./server.ts"],
       "expect": {
-        "script": ["--watch-path", "src", "./server.ts"],
+        "script": ["--watch-path=src", "./server.ts"],
         "watch": true
       }
     },
@@ -305,8 +329,92 @@
       },
       "args": ["--watch", "--exclude", "./gen.ts", "--kill-timeout", "100", "./main.ts"],
       "expect": {
-        "script": ["--exclude", "./gen.ts", "--kill-timeout", "100", "./main.ts"],
+        "script": ["--exclude=./gen.ts", "--kill-timeout=100", "./main.ts"],
         "watch": true
+      }
+    },
+    {
+      "name": "--watch after the separate value of --process-timeout runs the watcher",
+      "files": {
+        "main.ts": ""
+      },
+      "args": ["--process-timeout", "30s", "--watch", "./main.ts"],
+      "expect": {
+        "script": ["--process-timeout=30s", "./main.ts"],
+        "watch": true
+      }
+    },
+    {
+      "name": "the watcher gets the separate value of each long Node.js option after =, as its own option list can lack one",
+      "files": {
+        "main.ts": ""
+      },
+      "args": [
+        "--test-concurrency",
+        "1",
+        "--watch",
+        "--env-file",
+        ".env",
+        "--redirect_warnings",
+        "w.log",
+        "./main.ts",
+        "--title",
+        "x"
+      ],
+      "expect": {
+        "script": [
+          "--test-concurrency=1",
+          "--env-file=.env",
+          "--redirect_warnings=w.log",
+          "./main.ts",
+          "--title",
+          "x"
+        ],
+        "watch": true
+      }
+    },
+    {
+      "name": "the watcher gets the value of a short option as the next argument, because Node.js takes no = there",
+      "files": {
+        "main.ts": ""
+      },
+      "args": ["-r", "./setup.cjs", "-C", "dev", "--watch", "./main.ts"],
+      "expect": {
+        "script": ["-r", "./setup.cjs", "-C", "dev", "./main.ts"],
+        "watch": true
+      }
+    },
+    {
+      "name": "the watcher gets an empty value, or one that starts with -, as the next argument, because Node.js reads it another way after =",
+      "files": {
+        "main.ts": ""
+      },
+      "args": ["--watch", "--title", "", "--title", "-x", "./main.ts"],
+      "expect": {
+        "script": ["--title", "", "--title", "-x", "./main.ts"],
+        "watch": true
+      }
+    },
+    {
+      "name": "the watcher gets a value that starts with \\- without the backslash after =, as Node.js reads it",
+      "files": {
+        "main.ts": ""
+      },
+      "args": ["--test-name-pattern", "\\-x", "--watch", "./main.ts"],
+      "expect": {
+        "script": ["--test-name-pattern=-x", "./main.ts"],
+        "watch": true
+      }
+    },
+    {
+      "name": "--tsconfig after the separate value of --process-timeout is not a Node.js option",
+      "files": {
+        "main.ts": ""
+      },
+      "args": ["--process-timeout", "30s", "--tsconfig", "x.json", "./main.ts"],
+      "expect": {
+        "script": ["--process-timeout", "30s", "./main.ts"],
+        "tsconfig": "x.json"
       }
     },
     {
@@ -344,7 +452,7 @@
       },
       "args": ["--experimental-config-file", "--watch", "--include", "extra.json", "main.ts"],
       "expect": {
-        "script": ["--experimental-config-file", "--include", "extra.json", "main.ts"],
+        "script": ["--experimental-config-file", "--include=extra.json", "main.ts"],
         "watch": true
       }
     },
@@ -412,13 +520,7 @@
         "main.ts"
       ],
       "expect": {
-        "script": [
-          "--experimental-config-file",
-          "custom.json",
-          "--include",
-          "extra.json",
-          "main.ts"
-        ],
+        "script": ["--experimental-config-file", "custom.json", "--include=extra.json", "main.ts"],
         "watch": true
       }
     },
@@ -531,6 +633,31 @@
       "args": ["--test", "./tests/**/*.test.ts"],
       "expect": {
         "script": ["--test", "./tests/**/*.test.ts"]
+      }
+    },
+    {
+      "name": "--bench files and globs are not an entry file",
+      "args": ["--bench", "--bench-name-pattern", "parse", "./bench/**/*.ts"],
+      "expect": {
+        "script": ["--bench", "--bench-name-pattern", "parse", "./bench/**/*.ts"]
+      }
+    },
+    {
+      "name": "arguments after a --vfs-load mount are not an entry file",
+      "args": ["--experimental-vfs", "--vfs-load", "./app", "./missing.ts"],
+      "expect": {
+        "script": ["--experimental-vfs", "--vfs-load", "./app", "./missing.ts"]
+      }
+    },
+    {
+      "name": "the value of --security-revert, which node --help hides, is not the script",
+      "files": {
+        "main.ts": ""
+      },
+      "args": ["--security-revert", "CVE-2023-46809", "--watch", "./main.ts"],
+      "expect": {
+        "script": ["--security-revert=CVE-2023-46809", "./main.ts"],
+        "watch": true
       }
     },
     {

@@ -35,6 +35,7 @@ const ESLINT_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         target_flag: "--no-error-on-unmatched-pattern",
         dedup_flag: "--no-error-on-unmatched-pattern",
     }],
+    keeps_command: |_, _| false,
 };
 
 /// Rewrite a single script: rename `eslint` → `vp lint` and strip ESLint-only flags.

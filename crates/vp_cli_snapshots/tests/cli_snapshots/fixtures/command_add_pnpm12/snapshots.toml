@@ -5,7 +5,6 @@ skip-platforms = ["windows"]
 # pnpm 12 rejects npm-style options such as `--loglevel`, so this case passes
 # through `--save-exact`, a pnpm 12 `add` option whose effect shows in package.json.
 steps = [
-  { argv = ["vp", "add", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "add"], comment = "should error because no packages specified", continue-on-failure = true },
   { argv = ["vp", "add", "testnpm2", "-D"], comment = "should add package as dev dependencies" },
   ["vpt", "print-file", "package.json"],

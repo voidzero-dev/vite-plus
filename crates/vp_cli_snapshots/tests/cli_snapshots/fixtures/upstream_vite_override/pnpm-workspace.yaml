@@ -1,0 +1,3 @@
+minimumReleaseAge: 0
+overrides:
+  vite: 8.4.6

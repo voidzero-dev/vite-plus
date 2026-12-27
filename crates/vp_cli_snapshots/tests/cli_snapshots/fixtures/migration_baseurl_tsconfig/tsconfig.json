@@ -2,7 +2,7 @@
   "compilerOptions": {
     // JSONC comments should not prevent baseUrl detection.
     "target": "ES2023",
-    "module": "NodeNext",
-    "baseUrl": "."
+    "baseUrl": "." /* The fixer expects the comma before this comment. */,
+    "module": "NodeNext"
   }
 }

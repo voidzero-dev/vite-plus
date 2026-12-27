@@ -76,6 +76,7 @@ import {
   workspaceUsesWebdriverio,
   workspaceSupportsCatalog,
   workspaceUsesWebdriverioProvider,
+  yarnScriptsNeedVitePlus,
   yarnSupportsPreapprovedPackages,
   wrapLazyPluginsInViteConfig,
 } from '../migrator.ts';
@@ -133,7 +134,7 @@ export function rewriteStandaloneProject(
     { rootDir: projectPath },
     importRuleConfig,
     report,
-    { keepsLintStaged: !!skipStagedMigration },
+    { keepsHooks: !!skipStagedMigration },
   );
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
@@ -386,7 +387,9 @@ export function rewriteStandaloneProject(
   mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages, undefined, undefined, {
     merged,
   });
-  cleanUpMergedOxcConfigs(projectPath, workspaceInfo.packages, merged, report);
+  cleanUpMergedOxcConfigs(projectPath, workspaceInfo.packages, merged, report, {
+    keepsHooks: !!skipStagedMigration,
+  });
   injectLintTypeCheckDefaults(projectPath, silent, report);
   const directDependencies = originalDependencies.get(projectPath);
   injectFmtDefaults(projectPath, silent, report, directDependencies);
@@ -466,7 +469,7 @@ export function rewriteMonorepo(
     workspaceInfo,
     importRuleConfig,
     report,
-    { keepsLintStaged: !!skipStagedMigration },
+    { keepsHooks: !!skipStagedMigration },
   );
   const workspaceUsesVitest = workspaceUsesVitestDirectly(
     workspaceInfo.rootDir,
@@ -610,13 +613,10 @@ export function rewriteMonorepo(
     workspaceInfo.rootDir,
     workspaceContext.oxlintConfigs,
   );
-  cleanUpMergedOxcConfigs(
-    workspaceInfo.rootDir,
-    workspaceInfo.packages,
-    merged,
-    report,
-    workspaceContext.oxlintConfigs,
-  );
+  cleanUpMergedOxcConfigs(workspaceInfo.rootDir, workspaceInfo.packages, merged, report, {
+    prepared: workspaceContext.oxlintConfigs,
+    keepsHooks: !!skipStagedMigration,
+  });
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
   ignoreTanStackRouteTrees(workspaceInfo, originalDependencies, silent, report);
@@ -711,7 +711,7 @@ export function rewriteMonorepoProject(
   const retainedImportDependencies =
     workspaceContext?.retainedImportDependencies ??
     collectRetainedImportDependencies({ rootDir: projectPath }, undefined, report, {
-      keepsLintStaged: !!skipStagedMigration,
+      keepsHooks: !!skipStagedMigration,
     });
   let extractedStagedConfig: Record<string, string | Array<string>> | null = null;
   editJsonFile<{
@@ -754,6 +754,16 @@ export function rewriteMonorepoProject(
     });
     if (counts) {
       updateInstalledPackageCounts(counts, pkg, 1);
+    }
+    if (
+      packageManager === PackageManager.yarn &&
+      yarnScriptsNeedVitePlus(pkg, packageManagerVersion, yarnHoisting?.limit)
+    ) {
+      const canonicalSpec =
+        supportCatalog && !VITE_PLUS_VERSION.startsWith('file:')
+          ? (catalogDependencyResolver?.preferredCatalogSpec ?? 'catalog:')
+          : VITE_PLUS_VERSION;
+      pkg.devDependencies = { ...pkg.devDependencies, [VITE_PLUS_NAME]: canonicalSpec };
     }
     // If this SUB-workspace now depends on `vite-plus` and Yarn isolates its
     // hoisting (via the root `nmHoistingLimits` OR the workspace's own

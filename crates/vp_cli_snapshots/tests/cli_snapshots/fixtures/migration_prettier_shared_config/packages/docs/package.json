@@ -1,0 +1,9 @@
+{
+  "name": "docs",
+  "private": true,
+  "devDependencies": {
+    "@acme/prettier-config-docs": "^1.0.0",
+    "prettier": "^3.0.0"
+  },
+  "prettier": "@acme/prettier-config-docs"
+}
