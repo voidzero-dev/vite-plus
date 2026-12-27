@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  findMonorepoRoot,
   findRetainedOxcPackages,
   findRetainedVitestPackages,
   GitignoreMatcher,
@@ -15,14 +16,24 @@ import { isPlainObject, parseJsonObject } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { hasVitestTypesInTsconfig, TSCONFIG_FILE_RE } from '../../utils/tsconfig.ts';
-import { collectHookTools, projectUsesVitestDirectly } from '../migrator.ts';
+import {
+  ANY_TSCONFIG_FILE_RE,
+  findVitestTypesConfig,
+  hasVitestTypesInTsconfig,
+  withReferencedConfigs,
+} from '../../utils/tsconfig.ts';
+import {
+  collectHookTools,
+  planVitestDeclarations,
+  projectUsesVitestDirectly,
+} from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
 import {
   CODE_EXTENSIONS,
   collectOxlintOwnerDirs,
   DISABLED_IMPORT_RULE_CONFIG,
+  findPackageDir,
   MODULE_REFERENCE_START,
   OPT_IN_BROWSER_PROVIDERS,
   OXLINT_PLUGINS_PACKAGE,
@@ -91,6 +102,13 @@ export function collectRetainedImportDependencies(
     for (const name of dependencies) {
       retainSuppliers(packageDir, name);
     }
+  }
+  const { vitestPackages } = planVitestDeclarations(workspace.rootDir, {
+    importRuleConfig: ruleConfig,
+    projectPaths,
+  });
+  for (const packageDir of vitestPackages) {
+    retainSuppliers(packageDir, 'vitest');
   }
 
   const declaring = (name: string) =>
@@ -333,6 +351,26 @@ interface ScannedSourceFile {
   path: string;
 }
 
+/** The TypeScript configs of a workspace, also with names such as `tsconfig.unit.test.json`. */
+export function findWorkspaceTsconfigFiles(
+  rootDir: string,
+  projectPaths: ReadonlyArray<string>,
+): Set<string> {
+  const files = new Set<string>();
+  // The scan from the root skips directories such as `build`, which can be a package.
+  for (const dir of [rootDir, ...projectPaths]) {
+    const configs = scannedSourceFiles(dir, {
+      extensions: new Set(),
+      fileNamePattern: ANY_TSCONFIG_FILE_RE,
+      crossPackageBoundaries: dir === rootDir,
+    });
+    for (const file of configs) {
+      files.add(file.path);
+    }
+  }
+  return files;
+}
+
 /**
  * Walk the files that a source-tree scan reads, in scan order. The walk lists a
  * directory only when the caller asks for a file in it, so a caller that stops
@@ -440,9 +478,22 @@ function hintMatcher(hints: ReadonlyArray<string>): ContentPredicate {
   return (content) => hints.some((hint) => content.includes(hint));
 }
 
+// The import rewriter moves these declarations to `vite-plus/test*`.
+const VITEST_DECLARATION_RE = /\bdeclare\s+module\s+['"]vitest(?:\/(?:browser|node))?['"]/;
+
+/**
+ * Whether the rewriter can leave a declaration, because the file has no top-level import or
+ * export. A wrong `true` only keeps `vitest`, so an import after the declaration doesn't count.
+ */
+function mayKeepVitestDeclaration(content: string): boolean {
+  const start = content.search(VITEST_DECLARATION_RE);
+  return start >= 0 && !/^(?:import\b(?!\s*[.(])|export\b)/m.test(content.slice(0, start));
+}
+
 function matchesRetainedVitestModule(content: string): boolean {
   return (
-    /\bdeclare\s+module\s+['"]vitest(?:\/[^'"]*)?['"]/.test(content) ||
+    mayKeepVitestDeclaration(content) ||
+    /\bdeclare\s+module\s+['"]vitest\/(?!(?:browser|node)['"])/.test(content) ||
     content.includes('vitest/package.json') ||
     /\brequire\.resolve\s*\(\s*['"]vitest(?:\/[^'"]*)?['"]/.test(content) ||
     /\bimport\.meta\.resolve\s*\(\s*['"]vitest(?:\/[^'"]*)?['"]/.test(content)
@@ -455,6 +506,7 @@ function matchesRetainedVitestModule(content: string): boolean {
 const SOURCE_SIGNAL_PREDICATES = {
   browserMode: hintMatcher(VITEST_BROWSER_SPECIFIER_HINTS),
   retainedVitestModule: matchesRetainedVitestModule,
+  vitestDeclaration: (content) => VITEST_DECLARATION_RE.test(content),
   webdriverioProvider: hintMatcher(WEBDRIVERIO_PROVIDER_SPECIFIER_HINTS),
   [PLAYWRIGHT_PROVIDER]: hintMatcher(PLAYWRIGHT_PROVIDER_SPECIFIER_HINTS),
 } satisfies Record<string, ContentPredicate>;
@@ -472,9 +524,17 @@ export function sourceTreeReferencesRetainedVitestModule(
   projectPath: string,
   sourceScans?: PackageSourceScanCache,
 ): boolean {
-  return (
+  if (
     tsconfigListsVitestTypes(projectPath, sourceScans) ||
     matchesSourceSignal(projectPath, 'retainedVitestModule', sourceScans)
+  ) {
+    return true;
+  }
+  // The rewriter leaves these packages alone. `planVitestDeclarations` covers the others.
+  const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json'));
+  return (
+    (pkg?.dependencies?.vitest !== undefined || pkg?.peerDependencies?.vitest !== undefined) &&
+    matchesSourceSignal(projectPath, 'vitestDeclaration', sourceScans)
   );
 }
 
@@ -484,22 +544,51 @@ function tsconfigListsVitestTypes(
 ): boolean {
   const scan = sourceScans && packageSourceScan(projectPath, sourceScans);
   const listsVitestTypes = () => {
-    if (scan && !scan.files) {
-      return scan.tsconfigFiles.some(hasVitestTypesInTsconfig);
-    }
-    // A source scan may have stopped early. Check configs without reading more sources.
+    const files: Array<string> = [];
     // A loop, because the generator has no `some()` on Node.js 20, which `vp migrate` upgrades.
-    for (const file of scannedSourceFiles(projectPath, {
-      extensions: new Set(),
-      fileNamePattern: TSCONFIG_FILE_RE,
-    })) {
-      if (hasVitestTypesInTsconfig(file.path)) {
+    for (const file of tsconfigFilesOf(projectPath, scan)) {
+      if (hasVitestTypesInTsconfig(file)) {
         return true;
       }
+      files.push(file);
     }
-    return false;
+    return Array.from(withReferencedConfigs(files)).some((file) => {
+      const source =
+        findPackageDir(path.dirname(file)) === projectPath && findVitestTypesConfig(file);
+      return source && !isKeptByWorkspaceRoot(projectPath, source);
+    });
   };
   return scan ? (scan.tsconfigListsVitestTypes ??= listsVitestTypes()) : listsVitestTypes();
+}
+
+/**
+ * Whether the workspace root keeps `vitest` for this config, because the scan of the root reads it.
+ * TypeScript then also finds that `vitest` from the packages below.
+ */
+function isKeptByWorkspaceRoot(projectPath: string, tsconfigPath: string): boolean {
+  const { dir, base } = path.parse(tsconfigPath);
+  const root = findPackageDir(dir);
+  return (
+    projectPath.startsWith(root + path.sep) &&
+    ANY_TSCONFIG_FILE_RE.test(base) &&
+    !path
+      .relative(root, dir)
+      .split(path.sep)
+      .some((name) => VITEST_SCAN_SKIP_DIRS.has(name)) &&
+    findMonorepoRoot(projectPath) === root
+  );
+}
+
+function* tsconfigFilesOf(projectPath: string, scan?: PackageSourceScan): Generator<string> {
+  if (scan && !scan.files) {
+    yield* scan.tsconfigFiles;
+    return;
+  }
+  // A source scan may have stopped early. Check configs without reading more sources.
+  const options = { extensions: new Set<string>(), fileNamePattern: ANY_TSCONFIG_FILE_RE };
+  for (const file of scannedSourceFiles(projectPath, options)) {
+    yield file.path;
+  }
 }
 
 export function usesVitestBrowserMode(
@@ -573,7 +662,7 @@ function packageSourceScan(
   let scan = sourceScans.get(projectPath);
   if (!scan) {
     scan = {
-      files: scannedSourceFiles(projectPath, { fileNamePattern: TSCONFIG_FILE_RE }),
+      files: scannedSourceFiles(projectPath, { fileNamePattern: ANY_TSCONFIG_FILE_RE }),
       tsconfigFiles: [],
       unmatched: new Map(Object.entries(SOURCE_SIGNAL_PREDICATES)),
     };
@@ -602,7 +691,7 @@ function matchesSourceSignal(
       scan.files = undefined;
       return false;
     }
-    if (TSCONFIG_FILE_RE.test(next.value.name)) {
+    if (ANY_TSCONFIG_FILE_RE.test(next.value.name)) {
       scan.tsconfigFiles.push(next.value.path);
       continue;
     }

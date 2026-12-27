@@ -1150,6 +1150,7 @@ module.exports.ensureBlockingStdio = nativeBinding.ensureBlockingStdio;
 module.exports.findMonorepoRoot = nativeBinding.findMonorepoRoot;
 module.exports.findRetainedOxcPackages = nativeBinding.findRetainedOxcPackages;
 module.exports.findRetainedVitestPackages = nativeBinding.findRetainedVitestPackages;
+module.exports.findVitestTypeFiles = nativeBinding.findVitestTypeFiles;
 module.exports.getPackageManagerOverride = nativeBinding.getPackageManagerOverride;
 module.exports.getVpDirs = nativeBinding.getVpDirs;
 module.exports.hasConfigKey = nativeBinding.hasConfigKey;
