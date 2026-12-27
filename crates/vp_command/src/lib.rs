@@ -21,9 +21,13 @@ use vp_error::Error;
 use vt_path::RelativePathBuf;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
+#[cfg(windows)]
+mod child_job;
 mod external_tool;
 mod ps1_shim;
 
+#[cfg(windows)]
+pub use child_job::run_in_place;
 pub use external_tool::{
     ExternalToolQuery, FirstPathMatch, classify_first_path_match, find_external_tool,
     is_global_package, is_managed_install,
@@ -134,7 +138,8 @@ pub fn build_command(bin_path: &AbsolutePath, cwd: &AbsolutePath) -> Command {
 ///
 /// On Unix, saves the terminal state before spawning the child process and restores
 /// it after the child exits, and ignores SIGINT meanwhile. On Windows, Ctrl+C is ignored
-/// meanwhile (`ConsoleCtrlGuard`), so this process waits for the child's own cleanup.
+/// meanwhile (`ConsoleCtrlGuard`), so this process waits for the child's own cleanup, and
+/// the child ends when this process is terminated (`ChildJob`).
 pub async fn execute_with_terminal_guard(mut cmd: Command) -> Result<ExitStatus, Error> {
     // Save terminal state and ignore SIGINT (Unix) or Ctrl+C (Windows) until the child exits.
     #[cfg(unix)]
@@ -143,7 +148,49 @@ pub async fn execute_with_terminal_guard(mut cmd: Command) -> Result<ExitStatus,
     let _guard = ConsoleCtrlGuard::install();
 
     let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+    #[cfg(windows)]
+    let _job = child.raw_handle().and_then(child_job::ChildJob::assign);
     child.wait().await.map_err(|e| Error::Anyhow(e.into()))
+}
+
+/// Execute a command as [`execute_with_terminal_guard`] does, and forward SIGTERM to it.
+///
+/// For a process that is PID 1. The kernel discards a signal that PID 1 does not
+/// handle, so `docker stop` would wait for its timeout and then kill the container.
+#[cfg(unix)]
+pub async fn execute_forwarding_sigterm(mut cmd: Command) -> Result<ExitStatus, Error> {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let _guard = TerminalStateGuard::save(nix::libc::STDIN_FILENO);
+    // Listen before the spawn, so that no signal is lost.
+    let mut sigterm = signal(SignalKind::terminate()).map_err(|e| Error::Anyhow(e.into()))?;
+    let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+    loop {
+        tokio::select! {
+            status = child.wait() => return status.map_err(|e| Error::Anyhow(e.into())),
+            _ = sigterm.recv() => {
+                if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+                    // This fails only if the child is gone, and then `wait` returns.
+                    let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
+                }
+            }
+        }
+    }
+}
+
+/// Replace this process with the command, which keeps the process ID.
+///
+/// Returns only when the replacement fails. On success no destructor runs, and a
+/// child that this process started becomes a child of the new program.
+#[cfg(unix)]
+pub fn exec_in_place(mut cmd: Command) -> Error {
+    use std::os::unix::process::CommandExt;
+
+    Error::Anyhow(cmd.as_std_mut().exec().into())
 }
 
 /// Build a `tokio::process::Command` for shell execution.
@@ -472,6 +519,51 @@ mod tests {
         let mut permissions = fs::metadata(path).unwrap().permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(path, permissions).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_forwarding_sigterm_passes_the_signal_to_the_child() {
+        use std::time::Duration;
+
+        use nix::{
+            sys::signal::{Signal, kill},
+            unistd::getpid,
+        };
+
+        let temp_dir = create_temp_dir();
+        let ready = temp_dir.path().join("ready");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("trap 'exit 7' TERM; touch \"$0\"; while :; do sleep 0.05; done")
+            .arg(&ready)
+            .kill_on_drop(true);
+        let signal_when_ready = async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // The child exists, so this process already handles SIGTERM.
+            kill(getpid(), Signal::SIGTERM).unwrap();
+        };
+        let (status, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(execute_forwarding_sigterm(cmd), signal_when_ready)
+        })
+        .await
+        .expect("the child must end on the forwarded SIGTERM");
+        assert_eq!(vp_shared::exit_code_from_status(status.unwrap()), 7);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_in_place_returns_the_error_of_a_missing_program() {
+        let temp_dir = create_temp_dir();
+        let error = exec_in_place(Command::new(temp_dir.path().join("missing")));
+        assert!(matches!(
+            error,
+            Error::Anyhow(error)
+                if error.downcast_ref::<std::io::Error>().map(std::io::Error::kind)
+                    == Some(std::io::ErrorKind::NotFound)
+        ));
     }
 
     #[cfg(unix)]

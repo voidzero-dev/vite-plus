@@ -9,7 +9,7 @@ use crate::resolution::{
 #[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
 pub struct UpdateArgs {
     /// Update to the latest versions, ignoring version ranges
-    #[arg(short = 'L', long, not_supported(npm))]
+    #[arg(short = 'L', long, not_supported(npm => "Run `vp add <pkg>@latest` instead. Keep `--filter` if you used it. For an npm alias, run `vp add <alias>@npm:<pkg>@latest`."))]
     pub(crate) latest: bool,
 
     /// Update global packages
@@ -49,7 +49,7 @@ pub struct UpdateArgs {
     pub(crate) prod: bool,
 
     /// Interactive mode
-    #[arg(short = 'i', long, conflicts_with = "global", not_supported(npm))]
+    #[arg(short = 'i', long, conflicts_with = "global", not_supported(npm => "Run `vp outdated` to list updates, then `vp add <pkg>@latest`. Keep `--filter` on both commands if you used it. For an npm alias, run `vp add <alias>@npm:<pkg>@latest`."))]
     pub(crate) interactive: bool,
 
     /// Exclude optionalDependencies
@@ -754,7 +754,10 @@ mod tests {
         let resolution = resolve(&npm("11.0.0"), options);
         expect_unsupported(
             resolution,
-            &["npm does not support --latest.", "npm does not support --interactive."],
+            &[
+                "npm does not support --latest. Run `vp add <pkg>@latest` instead. Keep `--filter` if you used it. For an npm alias, run `vp add <alias>@npm:<pkg>@latest`.",
+                "npm does not support --interactive. Run `vp outdated` to list updates, then `vp add <pkg>@latest`. Keep `--filter` on both commands if you used it. For an npm alias, run `vp add <alias>@npm:<pkg>@latest`.",
+            ],
         );
     }
 

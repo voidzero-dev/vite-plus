@@ -1,0 +1,11 @@
+{
+  "name": "env-default-system-alias-ignore",
+  "private": true,
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "lts/*",
+      "onFail": "ignore"
+    }
+  }
+}

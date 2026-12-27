@@ -1,18 +1,16 @@
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
-import url from 'node:url';
 
 import type { SgNode } from '@ast-grep/napi';
 import { Lang, parse as parseAst } from '@ast-grep/napi';
 import type { Plugin } from '@voidzero-dev/vite-plus-core';
 import { transformWithOxc } from '@voidzero-dev/vite-plus-core';
 import { build } from '@voidzero-dev/vite-plus-core/rolldown';
-import { init, parse } from 'es-module-lexer';
 import { glob } from 'tinyglobby';
-import { satisfies } from 'verkit';
 import { describe, expect, it } from 'vite-plus/test';
 
+import vitePkg from '../../../vite/packages/vite/package.json' with { type: 'json' };
+import cliPkg from '../../cli/package.json' with { type: 'json' };
 import corePkg from '../package.json' with { type: 'json' };
 
 const coreDir = path.resolve(import.meta.dirname, '..');
@@ -133,36 +131,6 @@ describe('build artifacts', () => {
     expect(output[0].map?.sources).toEqual(['entry.ts']);
   });
 
-  it('should include esm-shims.js in dist for tsdown shims support', async () => {
-    const shimsPath = path.join(distDir, 'esm-shims.js');
-    expect(fs.existsSync(shimsPath), `${shimsPath} should exist`).toBe(true);
-
-    // tsdown's `shims` option injects named imports of these bindings into user bundles.
-    expect(await import(url.pathToFileURL(shimsPath).href)).toMatchObject({
-      __dirname: distDir,
-      __filename: shimsPath,
-    });
-  });
-
-  it('should include tsdown client.d.ts in dist/tsdown for pack/client support', () => {
-    const clientPath = path.join(distDir, 'tsdown/client.d.ts');
-    expect(fs.existsSync(clientPath), `${clientPath} should exist`).toBe(true);
-
-    // `vite-plus/pack/client` must publish the declarations of the tsdown version core bundles.
-    expect(fs.readFileSync(clientPath, 'utf8')).toBe(
-      fs.readFileSync(path.join(coreDir, 'node_modules/tsdown/client.d.ts'), 'utf8'),
-    );
-  });
-
-  it('exposes tsdown/internal as pack/internal for vp pack', () => {
-    // `vp pack` expands `pack.workspace` with these functions.
-    const exportList =
-      /export \{[^}]*\bcreateConcurrencyExecutor\b[^}]*\bresolveWorkspace\b[^}]*\}/;
-    for (const file of ['tsdown/internal.js', 'tsdown/internal-types.d.ts']) {
-      expect(fs.readFileSync(path.join(distDir, file), 'utf8')).toMatch(exportList);
-    }
-  });
-
   it('should include the Vite bin script pointing at the bundled CLI', () => {
     const binPath = path.join(distDir, 'vite/bin/vite.js');
     expect(fs.existsSync(binPath), `${binPath} should exist`).toBe(true);
@@ -172,79 +140,20 @@ describe('build artifacts', () => {
     expect(fs.existsSync(path.resolve(path.dirname(binPath), '../node/cli.js'))).toBe(true);
   });
 
-  it('keeps the native Yuku package and its utilities external', async () => {
-    await init();
-    const tsdownDir = path.join(distDir, 'tsdown');
-    const imports = fs.readdirSync(tsdownDir).flatMap((file) => {
-      if (!file.endsWith('.js')) {
-        return [];
-      }
-      const [imports] = parse(fs.readFileSync(path.join(tsdownDir, file), 'utf8'));
-      return imports.map((entry) => entry.specifier);
-    });
-    expect(imports).toContain('yuku');
-    expect(imports).toContain('yuku/utils');
-  });
-
-  it('pins Yuku to the version used by the bundled dts plugin', () => {
-    const coreRequire = createRequire(path.join(coreDir, 'package.json'));
-    const pkg = coreRequire('./package.json');
-    const tsdownRequire = createRequire(coreRequire.resolve('tsdown/package.json'));
-    const pluginRequire = createRequire(tsdownRequire.resolve('rolldown-plugin-dts/package.json'));
-    const yukuVersion = pluginRequire('yuku/package.json').version;
-
-    expect(pkg.dependencies.yuku).toBe(yukuVersion);
-    expect(coreRequire('yuku/package.json').version).toBe(yukuVersion);
-  });
-
-  // The bundled dts plugin resolves `vue-tsc`, `@volar/typescript` and
-  // `@vue/language-core` from core at runtime,
-  // so isolated installs such as pnpm's global virtual store need core to
-  // declare them. The plugin also loads `tsrs`, which core ships as a
-  // dependency (see the next test).
-  it('should declare the peers of the bundled rolldown-plugin-dts as optional', () => {
-    const pkg = JSON.parse(fs.readFileSync(path.join(coreDir, 'package.json'), 'utf8'));
-    // Read the copy that tsdown depends on, which is the one bundled into dist/tsdown.
-    const tsdownPkgPath = fs.realpathSync(path.join(coreDir, 'node_modules/tsdown/package.json'));
-    const dtsPkg = createRequire(tsdownPkgPath)('rolldown-plugin-dts/package.json');
-
-    // `rolldown` is bundled into core, so it must not be a peer.
-    expect(pkg.peerDependencies).not.toHaveProperty('rolldown');
-    const peers = Object.keys(dtsPkg.peerDependencies).filter(
-      (name) => name !== 'rolldown' && name !== 'tsrs',
-    );
-    expect(peers).toContain('vue-tsc');
-    for (const name of peers) {
-      expect(pkg.peerDependencies).toHaveProperty([name]);
-      expect(pkg.peerDependenciesMeta).toHaveProperty([name], { optional: true });
-    }
-  });
-
   // pnpm resolves core's peers from the package that depends on core. A peer
   // that `vite-plus` ships as a dependency resolves for the core under
   // `vite-plus`, but not for a direct `vite` alias to core. One workspace then
   // gets two core variants and two Vitest instances (#3742).
   it('declares no peer that vite-plus ships as a dependency', () => {
-    const pkg = JSON.parse(fs.readFileSync(path.join(coreDir, 'package.json'), 'utf8'));
-    const cliPkg = JSON.parse(
-      fs.readFileSync(path.join(coreDir, '..', 'cli', 'package.json'), 'utf8'),
+    const shared = Object.keys(corePkg.peerDependencies).filter(
+      (name) => name in cliPkg.dependencies,
     );
-    const shared = Object.keys(pkg.peerDependencies).filter((name) => name in cliPkg.dependencies);
     expect(shared).toEqual([]);
-    expect(pkg.peerDependenciesMeta).not.toHaveProperty('tsrs');
-    // Core and `vite-plus` use one catalog entry, so they ship the same `tsrs`.
-    expect(pkg.dependencies.tsrs).toBe('catalog:');
-    expect(cliPkg.dependencies.tsrs).toBe('catalog:');
   });
 
-  it('accepts stable TypeScript compilers as peers', () => {
-    const range = corePkg.peerDependencies.typescript;
-    for (const version of ['5.9.3', '6.0.3', '7.0.2', '7.1.2']) {
-      expect(satisfies(version, range)).toBe(true);
-    }
-    // rolldown-plugin-dts 0.31.3 dropped the TypeScript 7.1 prereleases from its peer range.
-    for (const version of ['7.1.0-beta', '7.1.1-rc', '7.2.0-beta']) {
-      expect(satisfies(version, range)).toBe(false);
-    }
+  it('declares only the peers of the bundled Vite', () => {
+    // The bundled tsdown and its peers belong to `vite-plus`.
+    expect(corePkg.peerDependencies).toEqual(vitePkg.peerDependencies);
+    expect(corePkg.peerDependenciesMeta).toEqual(vitePkg.peerDependenciesMeta);
   });
 });

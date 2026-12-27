@@ -25,6 +25,8 @@ VITE+ - The Unified Toolchain for the Web
 • Package manager settings configured
 → Manual follow-up:
   - Please manually merge packages/standalone/tsdown.config.ts into packages/standalone/vite.config.ts, see https://viteplus.dev/guide/migrate#tsdown
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file tsdown.config.ts`

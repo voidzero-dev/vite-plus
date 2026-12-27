@@ -2,17 +2,31 @@
  * Shared pieces of the `vpx <script>` loader (see `script-preload.ts`).
  */
 
-import type { LoadHook, LoadHookSync, LoadFnOutput } from 'node:module';
+import type { LoadHook, LoadHookSync, LoadFnOutput, ResolveFnOutput } from 'node:module';
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import util from 'node:util';
 
-import type { WatchGlob, WatchGlobSink } from '../../../oxc-node/packages/core/watch-report.mjs';
-import { watchSink } from '../../../oxc-node/packages/core/watch-report.mjs';
+import type {
+  CjsResolveBinding,
+  ResolveFilename,
+} from '../../../oxc-node/packages/core/cjs-resolve.mjs';
+import type { WatchGlob } from '../../../oxc-node/packages/core/watch-report.mjs';
 import type { FrozenTsconfig, oxcNode } from '../binding/index.js';
 
 // oxc-node's watch reporting for a loader of its own (`@oxc-node/core/watch-report`),
 // bundled from the vendored source, so it matches the binding. `script-preload.ts` also
-// imports `@oxc-node/core/signal-ack` this way.
-export { createRelay, flush, withFlush } from '../../../oxc-node/packages/core/watch-report.mjs';
+// imports `@oxc-node/core/signal-ack` and `@oxc-node/core/cjs-resolve` this way. The preload
+// and the `--import` entry are separate bundles, and `watchSink()` gives both the one sink of
+// their thread.
+export {
+  createRelay,
+  flush,
+  reportLoads,
+  watchSink,
+  withFlush,
+} from '../../../oxc-node/packages/core/watch-report.mjs';
 
 // The generated N-API types merge Node's synchronous and asynchronous hooks.
 // The native functions follow nextLoad/nextResolve and preserve their return mode.
@@ -51,7 +65,6 @@ export function createGlobMatcher(
   return new GlobMatcher(glob.include, glob.exclude, glob.dot, glob.nocase);
 }
 
-const WATCH_SINK = Symbol.for('vite-plus:script-watch-sink');
 const SCRIPT_CONFIG = Symbol.for('vite-plus:script-config');
 
 /**
@@ -74,19 +87,6 @@ export function threadScriptConfig(): FrozenTsconfig {
     };
   }
   return holder[SCRIPT_CONFIG];
-}
-
-/**
- * Where this thread reports the files watch mode restarts on, or `null` when nobody is
- * watching (see oxc-node's `watchSink()`). It opens a channel, so it runs once per thread:
- * the preload and the `--import` entry are separate bundles and share it here.
- */
-export function threadWatchSink(): WatchGlobSink | null {
-  const holder: typeof globalThis & { [WATCH_SINK]?: WatchGlobSink | null } = globalThis;
-  if (holder[WATCH_SINK] === undefined) {
-    holder[WATCH_SINK] = watchSink();
-  }
-  return holder[WATCH_SINK];
 }
 
 /** Must match `engines.node` in package.json; `__tests__/vpx-script.spec.ts` checks it. */
@@ -192,34 +192,31 @@ export function rejectLostFieldName(file: string, source: unknown): void {
 /** URL that runtime helper imports resolve from: this package. */
 const HELPERS_PARENT_URL = import.meta.url;
 
-interface CommonJsModule {
-  _resolveFilename: (
-    this: unknown,
-    request: string,
-    parent: unknown,
-    isMain: boolean,
-    options?: unknown,
-  ) => string;
-}
-
 /**
- * CommonJS output (a file without `import`/`export`) loads helpers with `require()`,
- * which never reaches the `module.register()` hooks, while `registerHooks()` hands it
- * to Node.js' CommonJS resolution. Both go through `Module._resolveFilename`, so this
- * wraps it to resolve the helpers from this package, as upstream's `register.mjs` does.
- * The mapped specifier is not a helper specifier, so resolving it falls through.
+ * CommonJS output (a file without `import`/`export`) loads helpers with `require()`. This
+ * resolves them from this package for oxc-node's CommonJS resolver, which
+ * `script-preload.ts` installs. It calls `resolveFilename`, the function which that
+ * resolver wraps, so no tsconfig `paths` apply to a helper.
  */
-export function routeHelperRequires(Module: CommonJsModule): void {
-  /* oxlint-disable no-underscore-dangle -- Node.js' CommonJS resolver */
-  const resolveFilename = Module._resolveFilename;
-  const requireFromHere = createRequire(HELPERS_PARENT_URL);
-  Module._resolveFilename = function (request, parent, isMain, options) {
+export function createHelperResolver(
+  resolveFilename: ResolveFilename,
+): NonNullable<CjsResolveBinding['resolveHelper']> {
+  const paths = [path.dirname(fileURLToPath(HELPERS_PARENT_URL))];
+  // Many files require the same few helpers, and Node.js reads the `exports` of the package
+  // again for each folder or file. Look each helper up once, as oxc-node does.
+  const files = new Map<string, string>();
+  return function resolveHelper(this: unknown, request, parent, isMain) {
     const helper = runtimeHelperSpecifier(request);
-    return helper
-      ? requireFromHere.resolve(helper)
-      : resolveFilename.call(this, request, parent, isMain, options);
+    if (!helper) {
+      return undefined;
+    }
+    let file = files.get(helper);
+    if (file === undefined) {
+      file = resolveFilename.call(this, helper, parent, isMain, { paths });
+      files.set(helper, file);
+    }
+    return file;
   };
-  /* oxlint-enable no-underscore-dangle */
 }
 
 /**
@@ -243,31 +240,112 @@ export function withRequireAsyncModuleCode<T>(error: T): T {
 
 /**
  * Whether this request comes from `require()`. Only `module.registerHooks()` shows
- * `require()` to the hooks; those requests stay on Node.js' CommonJS resolution and
- * the `pirates` hook. A CommonJS context never carries `importAttributes`.
+ * `require()` to the hooks; those requests stay on Node.js' CommonJS resolution, with
+ * oxc-node's resolver around it, and the `pirates` hook. A CommonJS context never carries
+ * `importAttributes`.
  */
 export function isCommonJsRequire(context: { importAttributes?: unknown } | undefined): boolean {
   return context?.importAttributes === undefined;
 }
 
 /**
- * The resolve hook for both hook paths: `require()` stays on Node.js' resolution, where
- * `routeHelperRequires` maps runtime helpers (it resolves from the requiring file and
- * ignores a `parentURL`), runtime helper imports resolve from this package, and
- * everything else goes through oxc-node.
+ * What each runtime helper resolved to in this thread. Many files import the same few helpers,
+ * and the off-thread hooks of Node.js resolve the package again for each file. The in-thread
+ * hooks have a cache in Node.js.
  */
-export function resolveWithOxcNode<Context extends { importAttributes?: unknown }, Result>(
+const resolvedHelpers = new Map<string, ResolveFnOutput>();
+
+/**
+ * The resolve hook for both hook paths: `require()` goes on to Node.js' resolution, where
+ * oxc-node's CommonJS resolver takes it (it resolves from the requiring file and ignores a
+ * `parentURL`), runtime helper imports resolve from this package, and everything else goes
+ * through oxc-node.
+ */
+export function resolveWithOxcNode<
+  Context extends { importAttributes?: unknown },
+  Result extends ResolveFnOutput | Promise<ResolveFnOutput>,
+>(
   oxcNode: OxcNodeBinding,
   specifier: string,
   context: Context,
   nextResolve: (specifier: string, context?: Context) => Result,
-): Result {
+): Result | ResolveFnOutput {
   if (isCommonJsRequire(context)) {
     return nextResolve(specifier, context);
   }
   const helper = runtimeHelperSpecifier(specifier);
   if (helper) {
-    return nextResolve(helper, { ...context, parentURL: HELPERS_PARENT_URL });
+    const known = resolvedHelpers.get(helper);
+    if (known) {
+      return { ...known };
+    }
+    // Keep a copy: a hook of the user can change the result that it gets.
+    const remember = (result: ResolveFnOutput) => {
+      resolvedHelpers.set(helper, { ...result, shortCircuit: true });
+    };
+    const result = nextResolve(helper, { ...context, parentURL: HELPERS_PARENT_URL });
+    if ('then' in result) {
+      // The caller gets the error of a failed lookup, and the next import looks again.
+      result.then(remember, () => {});
+    } else {
+      remember(result);
+    }
+    return result;
   }
   return oxcNode.createResolve(specifier, context, nextResolve);
+}
+
+// The mark of oxc-node's `register.mjs`: each copy of the loader hides its own handler.
+const CJS_HANDLER: unique symbol = Symbol.for('@oxc-node/core:cjsHandler');
+
+type CommonJsHandler = ((module: NodeJS.Module, filename: string) => void) & {
+  [CJS_HANDLER]?: boolean;
+};
+
+/** The part of Node.js' `Module` that finds the file and the handler for a `require()`. */
+export interface CommonJsLookup {
+  _extensions: Partial<Record<string, CommonJsHandler>>;
+  _resolveFilename: ResolveFilename;
+}
+
+/**
+ * Hide the `.cjs` handler that `pirates` added to `Module._extensions` from Node.js, and from
+ * nothing else, as oxc-node's `register.mjs` does.
+ *
+ * To link `import { x } from './lib.cjs'`, Node.js reads the export names of `lib.cjs`. It
+ * follows `module.exports = require('./impl.cjs')` only to a file that the `.js` handler
+ * loads, which includes each file whose extension has no handler. A `.cjs` file still gets
+ * transformed, because `pirates` hooks the `.js` handler too.
+ *
+ * Other code needs the key and a function under it. Node.js and tsconfig-paths complete
+ * `require('./impl')` with the keys, in their order. proxyquire wraps each handler and calls
+ * the one it found, and Node.js must call the handler that it sets.
+ *
+ * The TypeScript and JSX handlers are not hidden, so Node.js does not follow a re-export of
+ * such a file.
+ *
+ * `earlier` is the handler from before `pirates` added one. The handler of another tool stays
+ * visible: `pirates` wrapped it, and the one for `.js` does not call it.
+ */
+export function hideCjsHandler(
+  { _extensions: extensions }: Pick<CommonJsLookup, '_extensions'>,
+  earlier: CommonJsHandler | undefined,
+): void {
+  let handler = extensions['.cjs'];
+  if (!handler || (earlier && !earlier[CJS_HANDLER])) {
+    return;
+  }
+  handler[CJS_HANDLER] = true;
+  Object.defineProperty(extensions, '.cjs', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return handler?.[CJS_HANDLER] && util.getCallSites(2)[1]?.scriptName.startsWith('node:')
+        ? undefined
+        : handler;
+    },
+    set(value: CommonJsHandler | undefined) {
+      handler = value;
+    },
+  });
 }

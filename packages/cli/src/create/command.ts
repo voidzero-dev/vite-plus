@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { runCommand as runCommandWithFspy } from '../../binding/index.js';
 import type { ExecutionResult, RunCommandOptions } from '../utils/command.ts';
+import { readJsonFile } from '../utils/json.ts';
 import type { ProjectNode } from './template-node.ts';
 
 /** Set by `runCommandAndDetectProjectDir` and the template executors
@@ -25,6 +26,54 @@ function lstatPackageJson(dir: string) {
   } catch {
     return null;
   }
+}
+
+/** A project that exists before a template runs. */
+export interface ExistingProject {
+  scripts: Record<string, string>;
+  /** The top-level entries, which tell an edited project from a replaced one. */
+  entries: ReadonlyMap<string, fs.BigIntStats>;
+}
+
+/** Returns `undefined` when `dir` has no valid `package.json`. */
+export function readExistingProject(dir: string): ExistingProject | undefined {
+  try {
+    const pkg = readJsonFile(path.join(dir, 'package.json')) as {
+      scripts?: Record<string, string>;
+    };
+    return { scripts: pkg.scripts ?? {}, entries: lstatEntries(dir) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a template replaced `project` in `dir`. A template that edits the project keeps some
+ * of its entries. A new `package.json` alone is no proof, because pnpm renames a new file over it.
+ */
+export function isProjectReplaced(dir: string, project: ExistingProject): boolean {
+  const after = lstatEntries(dir);
+  return ![...project.entries].some(([name, before]) => isSameFile(before, after.get(name)));
+}
+
+function lstatEntries(dir: string): Map<string, fs.BigIntStats> {
+  const entries = new Map<string, fs.BigIntStats>();
+  for (const name of fs.readdirSync(dir)) {
+    // A template that replaces a project can keep its repository.
+    const stats =
+      name === '.git'
+        ? undefined
+        : fs.lstatSync(path.join(dir, name), { bigint: true, throwIfNoEntry: false });
+    if (stats) {
+      entries.set(name, stats);
+    }
+  }
+  return entries;
+}
+
+/** An inode number can be used again, but not with the same time of creation. */
+function isSameFile(before: fs.BigIntStats, after: fs.BigIntStats | undefined): boolean {
+  return after?.ino === before.ino && after.birthtimeNs === before.birthtimeNs;
 }
 
 /** `requestedDir` is the first template argument, which can be the target relative to `parentDir`. */
@@ -83,11 +132,7 @@ export async function runCommandAndDetectProjectDir(
       // A template can edit an existing sibling package, which is not the project.
       // A template that replaces an existing project creates a new package.json file.
       const after = lstatPackageJson(path.join(cwd, dir));
-      if (
-        before &&
-        after &&
-        (after.ino !== before.ino || after.birthtimeNs !== before.birthtimeNs)
-      ) {
+      if (before && after && !isSameFile(before, after)) {
         replacedDirs.push(dir);
       }
     }

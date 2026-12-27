@@ -10,15 +10,16 @@
 '`
 
 
-## `cd packages/app && vp check --no-lint input.js`
+## `cd packages/app && vp check --fix input.js`
 
 ```
-pass: All 1 file are correctly formatted (<duration>, <n> threads)
+pass: Formatting completed for checked files (<duration>)
+pass: Found no warnings or lint errors in 1 file (<duration>, <n> threads)
 ```
 
 ## `vpt print-file packages/app/evaluations.txt`
 
-The tool reuses the root config that check evaluated in the package directory.
+Both tools reuse the root config that check evaluated in the package directory.
 
 ```
 evaluated

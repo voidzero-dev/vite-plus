@@ -1,24 +1,40 @@
 //! Doctor command implementation for environment diagnostics.
 
 use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    path::{Path, PathBuf},
     process::ExitStatus,
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use console::style;
-use vp_js_runtime::NodeProvider;
-use vp_pm_cli::{package_manager_bin_path, resolve_package_manager_install_dir};
+use vp_js_runtime::{JsRuntime, JsRuntimeType::Node, NodeProvider};
+use vp_pm_cli::{
+    PackageManagerType::Npm, npm_config_env_name, package_manager_bin_path,
+    resolve_package_manager_install_dir,
+};
 use vp_shared::{env_vars, output};
-use vt_path::{AbsolutePathBuf, current_dir};
+use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 
 use super::{
-    config::{self, ShimMode, get_bin_dir, load_config, resolve_version},
+    config::{
+        self, ShimMode, get_bin_dir, get_node_modules_dir, get_packages_dir, load_config,
+        resolve_version,
+    },
+    list::list_installed_versions,
     package_manager,
+    package_metadata::PackageMetadata,
     setup::shim_filename,
     spec::EnvScope,
 };
 use crate::{
-    commands::shell::{ALL_SHELL_PROFILES, IDE_SHELL_PROFILES, ShellProfile, resolve_profile_path},
+    commands::{
+        global::LEGACY_PACKAGE_MANAGER_PACKAGES,
+        shell::{
+            ALL_SHELL_PROFILES, IDE_SHELL_PROFILES, ShellProfile, abbreviate_home_path,
+            resolve_profile_path,
+        },
+    },
     error::Error,
     shim,
 };
@@ -93,12 +109,11 @@ fn print_hint(text: &str) {
 
 /// Abbreviate home directory to `~` for display.
 fn abbreviate_home(path: &str) -> String {
-    if let Ok(home) = std::env::var("HOME") {
-        if let Some(suffix) = path.strip_prefix(&home) {
-            return format!("~{suffix}");
-        }
+    let home = std::env::var_os("HOME").and_then(|home| AbsolutePathBuf::new(home.into()));
+    match (AbsolutePath::new(path), home) {
+        (Some(path), Some(home)) => abbreviate_home_path(path, &home).to_string(),
+        _ => path.to_string(),
     }
-    path.to_string()
 }
 
 /// Execute the doctor command.
@@ -164,13 +179,9 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
     // Section: Version Resolution
     let resolution = if scope.includes_node() {
         print_section("Node.js Resolution");
-        let (ok, resolution) = check_current_resolution(
-            &cwd,
-            environment_config.node_shim_mode,
-            system_node_path,
-            config_readable,
-        )
-        .await;
+        let (ok, resolution) =
+            check_current_resolution(&cwd, &environment_config, system_node_path, config_readable)
+                .await;
         has_errors |= !ok;
         resolution
     } else {
@@ -185,7 +196,15 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
     check_dev_engines(&cwd, resolution.as_ref(), scope).await;
 
     // Section: Conflicts (conditional)
-    check_conflicts();
+    // The default `system` can select the Node.js of another version manager.
+    if !config::has_managed_system_default(&environment_config) {
+        check_conflicts();
+    }
+
+    // Section: Global Packages (conditional)
+    if scope.package_manager().is_none_or(|kind| kind == Npm) {
+        check_npm_copies().await;
+    }
 
     // Section: IDE Setup (conditional - when env not found in IDE-relevant profiles)
     match &env_status {
@@ -839,37 +858,32 @@ fn format_version_source(source: &str, source_path: Option<&vt_path::AbsolutePat
 /// and the managed resolution, if any.
 async fn check_current_resolution(
     cwd: &AbsolutePathBuf,
-    shim_mode: ShimMode,
+    config: &config::Config,
     system_node_path: Option<AbsolutePathBuf>,
     config_readable: bool,
 ) -> (bool, Option<config::VersionResolution>) {
     print_check(" ", "Directory", &cwd.as_path().display().to_string());
 
     // In system-first mode, show system Node.js info instead of managed resolution
-    if shim_mode == ShimMode::SystemFirst {
+    if config.node_shim_mode == ShimMode::SystemFirst {
         if let Some(system_node) = system_node_path {
-            print_check(" ", "Source", "system PATH");
-            let Some(version) = try_get_tool_version(&system_node).await else {
-                print_check(
-                    &style(output::CROSS).red().to_string(),
-                    "Node binary",
-                    &style(format!("{} (could not execute)", system_node.as_path().display()))
-                        .red()
-                        .to_string(),
-                );
-                return (false, None);
-            };
-            print_check(" ", "Version", &style(&version).green().bright().to_string());
-            print_check(
-                &style(output::CHECK).green().to_string(),
-                "Node binary",
-                &system_node.as_path().display().to_string(),
-            );
-        } else {
-            print_warning("System Node.js", &style("not found in PATH").yellow().to_string());
-            print_hint("Install Node.js or run 'vp env on' to use managed Node.js.");
+            return (print_system_node(&system_node).await, None);
         }
+        print_warning("System Node.js", &style("not found in PATH").yellow().to_string());
+        print_hint("Install Node.js or run 'vp env on' to use managed Node.js.");
         return (true, None);
+    }
+    match config::select_default_system_node(config, cwd).await {
+        Ok(Some(system_node)) => return (print_system_node(&system_node).await, None),
+        Ok(None) => {}
+        Err(error) => {
+            print_check(
+                &style(output::CROSS).red().to_string(),
+                "Resolution",
+                &style(format!("failed: {error}")).red().to_string(),
+            );
+            return (false, None);
+        }
     }
 
     match resolve_version(cwd).await {
@@ -911,6 +925,28 @@ async fn check_current_resolution(
             (false, None)
         }
     }
+}
+
+/// Print the system Node.js that runs in the current directory. Returns whether it runs.
+async fn print_system_node(system_node: &AbsolutePath) -> bool {
+    print_check(" ", "Source", "system PATH");
+    let Some(version) = try_get_tool_version(system_node).await else {
+        print_check(
+            &style(output::CROSS).red().to_string(),
+            "Node binary",
+            &style(format!("{} (could not execute)", system_node.as_path().display()))
+                .red()
+                .to_string(),
+        );
+        return false;
+    };
+    print_check(" ", "Version", &style(&version).green().bright().to_string());
+    print_check(
+        &style(output::CHECK).green().to_string(),
+        "Node binary",
+        &system_node.as_path().display().to_string(),
+    );
+    true
 }
 
 async fn try_get_tool_version(tool_path: &vt_path::AbsolutePath) -> Option<String> {
@@ -1344,9 +1380,154 @@ fn check_conflicts() {
     }
 }
 
+async fn check_npm_copies() {
+    let copies = newer_npm_copies().await;
+    if copies.is_empty() {
+        return;
+    }
+    print_section("Global Packages");
+    for (name, (ver, newer, dir)) in copies {
+        let folder = abbreviate_home(&dir.display().to_string());
+        let msg = format!("Vite+ has {name} {ver}, but {folder} has {newer}");
+        print_warning("", &style(msg).yellow().to_string());
+    }
+    print_hint(
+        "To update Vite+'s copy, see https://viteplus.dev/guide/package-management/global-packages#tools-that-update-themselves",
+    );
+}
+
+/// Returns the version that Vite+ has, and the version and folder of npm's newest copy.
+async fn newer_npm_copies() -> BTreeMap<String, (js_semver::Version, js_semver::Version, PathBuf)> {
+    let mut copies = BTreeMap::new();
+    let packages = get_packages_dir().ok().and_then(|dir| std::fs::read_dir(dir).ok());
+    if packages.into_iter().flatten().next().is_none() {
+        return copies;
+    }
+    for prefix in npm_prefixes() {
+        let dir = prefix.join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" });
+        // A project can link its own commands in `bin`. A normal `npm install -g` writes none of these.
+        let project_files = ["../package.json", ".package-lock.json", ".bin"].map(|f| dir.join(f));
+        if !dir.is_dir() || project_files.iter().any(|file| file.exists()) {
+            continue;
+        }
+        for name in linked_packages(&prefix) {
+            let Some((ver, newer)) = newer_npm_copy(&name, &dir).await else { continue };
+            if copies.get(&name).is_none_or(|(_, other, _)| newer > *other) {
+                copies.insert(name, (ver, newer, dir.clone()));
+            }
+        }
+    }
+    copies
+}
+
+fn is_updated_from_registry(package: &PackageMetadata) -> bool {
+    package.name != "npm"
+        && !LEGACY_PACKAGE_MANAGER_PACKAGES.contains(&package.name.as_str())
+        && package.alias_target().is_none()
+        && package.non_registry_spec().is_none()
+}
+
+fn npm_prefixes() -> Vec<PathBuf> {
+    let mut prefixes: Vec<_> = list_installed_versions(JsRuntime::managed_dir(Node).as_path())
+        .into_iter()
+        .map(|v| JsRuntime::managed(Node, &v).install_dir.into_path_buf())
+        .collect();
+    for d in std::env::var_os("PATH").iter().flat_map(std::env::split_paths) {
+        #[cfg(not(windows))]
+        // A link to a `bin` folder can have another name.
+        for bin in [Some(d.clone()), dunce::canonicalize(d).ok()].into_iter().flatten() {
+            if bin.file_name().is_none_or(|n| n != "bin") {
+                continue;
+            }
+            // By default, npm's prefix is two folders above the real file of `node`.
+            let real = dunce::canonicalize(bin.join("node")).ok();
+            let default_prefix = real.as_deref().and_then(Path::parent).and_then(Path::parent);
+            prefixes.extend(default_prefix.into_iter().chain(bin.parent()).map(Path::to_path_buf));
+        }
+        #[cfg(windows)]
+        // Scoop makes `bin` the npm prefix of its Node.js.
+        if d.file_name().is_some_and(|n| ["bin", "npm"].iter().any(|s| n.eq_ignore_ascii_case(s)))
+            || d.join("node.exe").is_file()
+        {
+            prefixes.push(d);
+        }
+    }
+    prefixes.extend(npm_config_env_name("prefix").and_then(std::env::var_os).map(PathBuf::from));
+    let folders = if cfg!(windows) { ["", "node_modules"] } else { ["bin", "lib/node_modules"] };
+    let mut seen = HashSet::new();
+    prefixes
+        .into_iter()
+        .filter_map(|prefix| std::path::absolute(prefix).ok())
+        // `/bin` is often a link to `/usr/bin`.
+        .filter(|prefix| {
+            let folders = folders.map(|folder| prefix.join(folder));
+            seen.insert(folders.map(|folder| dunce::canonicalize(&folder).unwrap_or(folder)))
+        })
+        .collect()
+}
+
+/// Returns the packages whose commands npm linked in this prefix.
+fn linked_packages(prefix: &Path) -> BTreeSet<String> {
+    #[cfg(windows)]
+    let target = |entry: std::fs::DirEntry| {
+        let command = entry.path();
+        let shim = (command.extension()? == "cmd").then(|| std::fs::read_to_string(command))?;
+        Some(shim.ok()?.split_once(r"\node_modules\")?.1.replace('\\', "/"))
+    };
+    #[cfg(not(windows))]
+    let target = |entry: std::fs::DirEntry| {
+        // `/usr/bin` can have thousands of files.
+        let is_link = entry.file_type().ok()?.is_symlink();
+        let link = is_link.then(|| std::fs::read_link(entry.path()))?.ok()?;
+        Some(link.to_str()?.strip_prefix("../lib/node_modules/")?.to_owned())
+    };
+    let bin = if cfg!(windows) { prefix.to_path_buf() } else { prefix.join("bin") };
+    std::fs::read_dir(bin)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let file = target(entry)?;
+            let (end, _) = file.match_indices('/').nth(usize::from(file.starts_with('@')))?;
+            Some(file[..end].to_owned())
+        })
+        .collect()
+}
+
+/// Returns the version that Vite+ has and that of npm's copy, if npm's is newer.
+async fn newer_npm_copy(
+    name: &str,
+    node_modules: &Path,
+) -> Option<(js_semver::Version, js_semver::Version)> {
+    // Reading a named pipe would wait for a writer.
+    if !PackageMetadata::metadata_path(name).ok()?.as_path().is_file() {
+        return None;
+    }
+    let package = PackageMetadata::load(name).await.ok()??;
+    let newer = npm_package_version(&node_modules.join(name), name)?;
+    if !newer.pre_release.is_empty() || !is_updated_from_registry(&package) {
+        return None;
+    }
+    // A tool can change its version in the folder that Vite+ installed it to.
+    let own = get_node_modules_dir(&package.installation_dir().ok()?, name);
+    let current = npm_package_version(own.as_path(), name)
+        .or_else(|| js_semver::Version::parse(&package.version).ok())?;
+    (newer > current).then_some((current, newer))
+}
+
+fn npm_package_version(folder: &Path, package: &str) -> Option<js_semver::Version> {
+    let file = folder.join("package.json");
+    // Reading a named pipe would wait for a writer.
+    if folder.is_symlink() || !file.is_file() {
+        return None;
+    }
+    let manifest: serde_json::Value = std::fs::read_to_string(file).ok()?.parse().ok()?;
+    (manifest.get("name")?.as_str()? == package)
+        .then(|| js_semver::Version::parse(manifest.get("version")?.as_str()?).ok())?
+}
+
 #[cfg(test)]
 mod tests {
-    use serial_test::serial;
     use tempfile::TempDir;
 
     use super::*;
@@ -2063,15 +2244,14 @@ mod tests {
     }
 
     #[test]
-    #[serial]
+    #[cfg(not(windows))]
     fn test_abbreviate_home() {
-        if let Ok(home) = std::env::var("HOME") {
-            let path = format!("{home}/.vite-plus");
-            assert_eq!(abbreviate_home(&path), "~/.vite-plus");
-
+        temp_env::with_var("HOME", Some("/home/user"), || {
+            assert_eq!(abbreviate_home("/home/user/.vite-plus"), "~/.vite-plus");
             // Non-home path should be unchanged
             assert_eq!(abbreviate_home("/usr/local/bin"), "/usr/local/bin");
-        }
+            assert_eq!(abbreviate_home("/home/user-old/bin"), "/home/user-old/bin");
+        });
     }
 
     #[test]
@@ -2412,5 +2592,259 @@ mod tests {
                 assert_eq!(result.unwrap(), "~/.zshenv");
             },
         );
+    }
+
+    #[test]
+    fn test_npm_prefixes_from_path_and_config() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let version = "vp_home/js_runtime/node/24.0.0";
+        std::fs::create_dir_all(root.join(version)).unwrap();
+        #[cfg(windows)]
+        let (entries, expected) = {
+            std::fs::create_dir(root.join("system")).unwrap();
+            std::fs::write(root.join("system/node.exe"), b"").unwrap();
+            let entries = ["project", "system", "scoop/bin", "roaming/npm"].into_iter();
+            (entries, vec!["system", "scoop/bin", "roaming/npm"])
+        };
+        #[cfg(not(windows))]
+        let (entries, expected) = {
+            use std::os::unix::fs::symlink;
+            for dir in ["linked/runtime", "links/bin", "project/tools", "aliased/bin", "real/bin"]
+                .into_iter()
+                .chain(["real/lib/node_modules", "own_bin/bin", "own_lib"])
+            {
+                std::fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            std::fs::write(root.join("linked/runtime/node"), b"").unwrap();
+            for link in ["links/bin/node", "project/tools/node"] {
+                symlink(root.join("linked/runtime/node"), root.join(link)).unwrap();
+            }
+            symlink(root.join("aliased/bin"), root.join("current")).unwrap();
+            symlink(root.join("real"), root.join("named")).unwrap();
+            symlink(root.join("real/lib"), root.join("own_bin/lib")).unwrap();
+            symlink(root.join("real/bin"), root.join("own_lib/bin")).unwrap();
+            let entries = ["project/tools", "links/bin", "missing/bin", "current", "named/bin"]
+                .into_iter()
+                .chain(["own_bin/bin", "own_lib/bin"]);
+            // A prefix with two names is there once, with the name from `PATH`.
+            let expected = ["linked", "links", "missing", "aliased", "named", "own_bin", "own_lib"];
+            (entries, expected.to_vec())
+        };
+        let relative = if cfg!(windows) { "tools/npm" } else { "tools/bin" };
+        let paths = entries.map(|entry| root.join(entry)).chain([relative.into()]);
+        let path = std::env::join_paths(paths).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let relative = cwd.join(if cfg!(windows) { "tools/npm" } else { "tools" });
+        let mut expected: Vec<_> =
+            std::iter::once(version).chain(expected).map(|prefix| root.join(prefix)).collect();
+        expected.extend([relative, cwd.join("configured")]);
+        vp_shared::EnvConfig::with_vars(
+            [
+                ("HOME", Some(root.as_os_str())),
+                ("USERPROFILE", Some(root.as_os_str())),
+                (env_vars::VP_HOME, Some(root.join("vp_home").as_os_str())),
+                ("PATH", Some(path.as_os_str())),
+                ("npm_config_prefix", None),
+                ("Npm_Config_Prefix", None),
+                ("NPM_CONFIG_PREFIX", Some("configured".as_ref())),
+            ],
+            |_| assert_eq!(npm_prefixes(), expected),
+        );
+    }
+
+    #[test]
+    fn test_linked_packages() {
+        let temp = TempDir::new().unwrap();
+        let bin = if cfg!(windows) { temp.path().into() } else { temp.path().join("bin") };
+        std::fs::create_dir_all(&bin).unwrap();
+        for (command, file) in [
+            ("demo", "demo/cli.js"),
+            ("demo-too", "demo/bin/too.js"),
+            ("scoped", "@demo/tool/cli.js"),
+        ] {
+            link_command(&bin.join(command), file);
+        }
+        std::fs::write(bin.join("script"), "node_modules/project/cli.js").unwrap();
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink("../node_modules/project/cli.js", bin.join("link")).unwrap();
+        let expected = ["@demo/tool", "demo"].map(String::from);
+        assert_eq!(linked_packages(temp.path()), BTreeSet::from(expected));
+        assert_eq!(linked_packages(&temp.path().join("missing")), BTreeSet::new());
+    }
+
+    /// Links a command as npm does.
+    fn link_command(command: &Path, file: &str) {
+        #[cfg(windows)]
+        {
+            let file = file.replace('/', "\\");
+            let shim = format!("@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\{file}\" %*\r\n");
+            std::fs::write(command.with_extension("cmd"), shim).unwrap();
+        }
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(format!("../lib/node_modules/{file}"), command).unwrap();
+    }
+
+    #[test]
+    fn test_npm_package_version_skips_links() {
+        let temp = TempDir::new().unwrap();
+        let version = |folder: &str, manifest: &str| {
+            let dir = temp.path().join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("package.json"), manifest).unwrap();
+            npm_package_version(&dir, folder).map(|v| v.to_string())
+        };
+        let release = r#"{"name":"demo-tool","version":"1.0.1"}"#;
+        assert_eq!(version("demo-tool", release).as_deref(), Some("1.0.1"));
+        assert_eq!(version("other-name", release), None);
+        #[cfg(not(windows))]
+        {
+            // `npm link` creates such a link.
+            let linked = TempDir::new().unwrap();
+            let link = linked.path().join("demo-tool");
+            std::os::unix::fs::symlink(temp.path().join("demo-tool"), &link).unwrap();
+            assert_eq!(npm_package_version(&link, "demo-tool"), None);
+
+            let folder = temp.path().join("piped");
+            std::fs::create_dir(&folder).unwrap();
+            mkfifo(&folder.join("package.json"));
+            assert_eq!(npm_package_version(&folder, "piped"), None);
+        }
+    }
+
+    /// Reading a named pipe would wait for a writer.
+    #[cfg(not(windows))]
+    fn mkfifo(path: &Path) {
+        let status = vp_shared::EnvConfig::with_path_tools(|| {
+            std::process::Command::new("mkfifo").arg(path).status().unwrap()
+        });
+        assert!(status.success());
+    }
+
+    #[tokio::test]
+    async fn test_newer_npm_copies() {
+        const NAME: &str = "@demo/tool";
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let vp_home = root.join("vp_home");
+        let write = |node_modules: &Path, version: &str| {
+            let folder = node_modules.join(NAME);
+            std::fs::create_dir_all(&folder).unwrap();
+            let manifest = serde_json::json!({ "name": NAME, "version": version }).to_string();
+            std::fs::write(folder.join("package.json"), manifest).unwrap();
+        };
+        let (bin, node_modules) =
+            if cfg!(windows) { ("npm", "npm/node_modules") } else { ("bin", "lib/node_modules") };
+        let npm = ["a", "b"].map(|prefix| root.join(prefix).join(node_modules));
+        #[cfg(not(windows))]
+        {
+            // A project can keep `node_modules` in another folder.
+            std::fs::create_dir_all(root.join("a/lib")).unwrap();
+            std::fs::create_dir_all(root.join("a/deps/node_modules")).unwrap();
+            std::os::unix::fs::symlink("../deps/node_modules", &npm[0]).unwrap();
+        }
+        for (node_modules, prefix) in npm.iter().zip(["a", "b"]) {
+            write(node_modules, "1.0.1");
+            std::fs::create_dir_all(root.join(prefix).join(bin)).unwrap();
+        }
+        let path = std::env::join_paths(["a", "b"].map(|dir| root.join(dir).join(bin))).unwrap();
+        #[cfg(not(windows))]
+        {
+            std::fs::create_dir_all(npm[0].join("piped")).unwrap();
+            std::fs::create_dir_all(vp_home.join("packages")).unwrap();
+            mkfifo(&vp_home.join("packages/piped.json"));
+        }
+        let vars = [
+            (env_vars::VP_HOME, Some(vp_home.as_os_str())),
+            ("PATH", Some(path.as_os_str())),
+            ("npm_config_prefix", None),
+            ("Npm_Config_Prefix", None),
+            ("NPM_CONFIG_PREFIX", None),
+        ];
+        vp_shared::EnvConfig::with_vars_async(vars, |_| async {
+            assert_eq!(newer_npm_copies().await, BTreeMap::new());
+
+            let mut package = PackageMetadata::new(
+                NAME.into(),
+                "1.0.0".into(),
+                "24.0.0".into(),
+                None,
+                vec!["demo".into()],
+                Default::default(),
+                "npm".into(),
+            );
+            package.save().await.unwrap();
+            // A project can have the same folders, but npm has not linked the command.
+            assert_eq!(newer_npm_copies().await, BTreeMap::new());
+            for prefix in ["a", "b"] {
+                let bin = root.join(prefix).join(bin);
+                link_command(&bin.join("demo"), "@demo/tool/cli.js");
+                link_command(&bin.join("piped"), "piped/cli.js");
+            }
+            // A project can link its own command.
+            let project_files = ["../package.json", ".package-lock.json", ".bin"];
+            for file in project_files.map(|file| npm[0].join(file)) {
+                assert_eq!(newer_npm_copies().await[NAME].2, npm[0]);
+                std::fs::write(&file, "{}").unwrap();
+                assert_eq!(newer_npm_copies().await[NAME].2, npm[1], "{file:?}");
+                std::fs::remove_file(file).unwrap();
+            }
+
+            // The record says 1.0.0, but the tool can change the version in Vite+'s folder.
+            let own = package.installation_dir().unwrap().join("lib/node_modules");
+            for (vite_plus, copies, expected) in [
+                (None, ["1.0.1", "1.0.0"], Some(("1.0.0", 0))),
+                (None, ["1.0.0", "1.0.0"], None),
+                (Some("1.0.0"), ["1.0.1", "1.0.2"], Some(("1.0.0", 1))),
+                (Some("1.0.0"), ["1.0.2", "1.0.1"], Some(("1.0.0", 0))),
+                (Some("1.0.0"), ["2.0.0-beta.1", "1.0.0"], None),
+                (Some("1.0.1"), ["1.0.1", "1.0.0"], None),
+                (Some("1.0.1"), ["1.0.0", "1.0.2"], Some(("1.0.1", 1))),
+                (Some("0.9.0"), ["1.0.0", "0.9.0"], Some(("0.9.0", 0))),
+                (Some("2.0.0-beta.1"), ["1.0.1", "1.0.0"], None),
+            ] {
+                if let Some(version) = vite_plus {
+                    write(own.as_path(), version);
+                }
+                std::iter::zip(&npm, copies).for_each(|(dir, version)| write(dir, version));
+                let found = newer_npm_copies().await.remove(NAME);
+                let found =
+                    found.map(|(ver, newer, dir)| (ver.to_string(), newer.to_string(), dir));
+                let expected =
+                    expected.map(|(ver, i)| (ver.into(), copies[i].into(), npm[i].clone()));
+                assert_eq!(found, expected, "{vite_plus:?} {copies:?}");
+            }
+
+            write(&npm[0], "3.0.0");
+            assert_eq!(newer_npm_copies().await.len(), 1);
+            package.source_spec = Some("file:/tmp/demo-tool.tgz".into());
+            package.save().await.unwrap();
+            assert_eq!(newer_npm_copies().await, BTreeMap::new());
+        })
+        .await;
+    }
+
+    #[test]
+    fn test_doctor_checks_only_packages_updated_from_the_registry() {
+        let package = |name: &str, version_spec: Option<&str>, source_spec: Option<&str>| {
+            let mut package = PackageMetadata::new(
+                name.into(),
+                "1.0.0".into(),
+                "24.0.0".into(),
+                None,
+                vec![],
+                Default::default(),
+                "npm".into(),
+            );
+            package.version_spec = version_spec.map(Into::into);
+            package.source_spec = source_spec.map(Into::into);
+            is_updated_from_registry(&package)
+        };
+        assert!(package("demo-tool", None, None));
+        assert!(package("demo-tool", Some("1.0.0"), None));
+        assert!(!package("demo-tool", Some("npm:other@^1"), None));
+        assert!(!package("demo-tool", None, Some("file:/tmp/demo-tool.tgz")));
+        assert!(!package("npm", None, None));
+        assert!(!package("pnpm", None, None));
     }
 }

@@ -303,6 +303,23 @@ describe('ensureDefaultGitignoreEntries', () => {
     },
   );
 
+  it.each(['  .env\n  .env.*\n', '  .env\n  .env.*\n!.env.example\n'])(
+    'adds working dotenv rules after %j',
+    (existing) => {
+      execFileSync('git', ['init', '-q'], { cwd: projectDir });
+      fs.writeFileSync(path.join(projectDir, '.gitignore'), existing);
+      ensureDefaultGitignoreEntries(projectDir);
+
+      expect(
+        execFileSync(
+          'git',
+          ['-c', 'core.excludesFile=', 'check-ignore', '.env', '.env.local', '.env.example'],
+          { cwd: projectDir, encoding: 'utf8' },
+        ),
+      ).toBe('.env\n.env.local\n');
+    },
+  );
+
   it('does not consider a root-anchored `/node_modules` as already excluded', () => {
     fs.writeFileSync(path.join(projectDir, '.gitignore'), '/node_modules\n');
     ensureDefaultGitignoreEntries(projectDir);

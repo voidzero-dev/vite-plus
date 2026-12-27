@@ -71,7 +71,7 @@ export default defineConfig({
 name = "command_pack_dts_tsrs_programmatic"
 vp = "global"
 local-registry = true
-comment = "The build API of vite-plus/pack with generator 'tsrs' and no moduleUrl loads the tsrs that core depends on. pnpm hoist:false keeps undeclared packages out of reach of core."
+comment = "The build API of vite-plus/pack with generator 'tsrs' and no moduleUrl loads the tsrs that vite-plus depends on. pnpm hoist:false keeps undeclared packages out of reach of vite-plus."
 steps = [
   { argv = ["vpt", "write-file", "build.mjs", '''
 import { build } from 'vite-plus/pack';

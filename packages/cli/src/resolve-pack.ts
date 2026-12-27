@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
 import type { JsCommandContext, JsCommandResolvedResult } from '../binding/index.js';
-import { resolveCore } from './resolve-core.ts';
+import { checkPackVite } from './resolve-core.ts';
 import { DEFAULT_ENVS } from './utils/constants.ts';
 
 const PACK_BIN = 'pack-bin.js';
@@ -16,7 +16,7 @@ const PACK_BIN = 'pack-bin.js';
  * directory. `vp run` resolves a task's `vp pack` in its own process, which can
  * belong to another installation: pnpm installs one `vite-plus` instance for
  * each set of peer versions, so a workspace package that declares its own
- * `typescript` gets its own instance. The declaration plugin in core loads
+ * `typescript` gets its own instance. The bundled declaration plugin loads
  * the `typescript` and other peers of its own instance, so the build must
  * start from the package's instance to use the package's compiler.
  */
@@ -33,7 +33,7 @@ export function resolvePackBin(cwd: string, cliDistDir: string = import.meta.dir
   return join(cliDistDir, PACK_BIN);
 }
 
-/** Validate the target project's core alias before starting the selected pack entry. */
+/** Check the Vite of the selected installation before starting its pack entry. */
 export async function pack(
   err: Error | null,
   { cwd }: JsCommandContext,
@@ -42,7 +42,7 @@ export async function pack(
     throw err;
   }
   const binPath = resolvePackBin(cwd);
-  resolveCore('/pack', cwd, binPath);
+  checkPackVite(cwd, binPath);
   return {
     binPath,
     envs: { ...DEFAULT_ENVS },

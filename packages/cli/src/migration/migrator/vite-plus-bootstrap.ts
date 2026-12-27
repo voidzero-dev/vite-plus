@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { readLiteralConfig } from '../../../binding/index.js';
 import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
@@ -11,11 +12,15 @@ import {
   VITE_PLUS_VERSION,
   isForceOverrideMode,
 } from '../../utils/constants.ts';
+import { isObjectValue, parseJsonObject } from '../../utils/json-value.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
+import { displayRelative } from '../../utils/path.ts';
 import type { NpmWorkspaces } from '../../utils/workspace.ts';
+import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import type { YamlDocument } from '../../utils/yaml.ts';
 import { editYamlFile, readYamlFile } from '../../utils/yaml.ts';
+import { detectConfigs } from '../detector.ts';
 import type { PackageSourceScanCache, PnpmPeerDependencyRuleKeys } from '../migrator.ts';
 import {
   alignVitestEcosystemPackages,
@@ -26,6 +31,7 @@ import {
   collectVitestEcosystemInstallDependencyNames,
   createCatalogDependencyResolver,
   createPackageSourceScanCache,
+  detectPrettierProject,
   ensurePackageJsonOverrides,
   ensurePnpmWorkspacePackages,
   findYarnWorkspaceHoisting,
@@ -41,13 +47,14 @@ import {
   keepVitePress1Vite,
   migratePnpmSettingsToWorkspaceYaml,
   normalizeVitestPeerCatalogSpec,
+  oxlintConfigLayers,
   pnpmPackageJsonSettingsPending,
   pnpmSupportsWorkspaceSettings,
   supportsCatalog,
   bunSupportsCatalog,
-  pnpmWorkspaceMinimumReleaseAgeExemptionsPending,
   projectUsesVitestDirectly,
   pruneLegacyWrapperAliases,
+  quoteArgument,
   readPnpmWorkspaceCatalogDependencyResolver,
   readPnpmWorkspaceOverrides,
   readPnpmWorkspacePeerDependencyRules,
@@ -67,8 +74,11 @@ import {
   yarnrcSatisfiesVitePlus,
   yarnSupportsPreapprovedPackages,
   scriptsNeedTsdown,
+  formatsWithPrettierCommand,
+  usesPrettier,
 } from '../migrator.ts';
 import type { DependencyVersionChange, MigrationReport } from '../report.ts';
+import { addManualStep } from '../report.ts';
 import type {
   RetainedImportDependencies,
   ManagedOverrideKeyStyle,
@@ -775,7 +785,10 @@ function bootstrapPendingForVersion(
   const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath, packages, sourceScans);
 
   if (
-    rewriteReleaseAgeExclusions(projectPath, packageManager, { dryRun: true }) ||
+    rewriteReleaseAgeExclusions(projectPath, packageManager, {
+      dryRun: true,
+      pnpmVersion: detectedPackageManagerVersion,
+    }) ||
     keepVitePress1Vite(projectPath, packageManager, resolvedPackageManagerVersion, packages, {
       dryRun: true,
     })
@@ -876,8 +889,7 @@ function bootstrapPendingForVersion(
       !pnpmPeerDependencyRulesSatisfyVitePlus(
         readPnpmWorkspacePeerDependencyRules(projectPath),
         pnpmPeerDependencyRuleKeys(detectedPackageManagerVersion),
-      ) ||
-      pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath)
+      )
     );
   }
 
@@ -1274,7 +1286,6 @@ export function ensureVitePlusBootstrap(
         result.packageJson ||
         ecosystemCatalogReferencesPending ||
         !pnpmWorkspaceExoticSubdepsSettingSatisfied(projectPath) ||
-        pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath) ||
         workspaceCatalogVitePlusDependencyPending(
           projectPath,
           workspaceInfo.packages,
@@ -1350,6 +1361,7 @@ export function ensureVitePlusBootstrap(
     rewriteReleaseAgeExclusions(projectPath, workspaceInfo.packageManager, {
       report,
       npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
+      pnpmVersion: workspaceInfo.downloadPackageManager.version,
     })
   ) {
     result.packageManagerConfig = true;
@@ -1533,4 +1545,77 @@ export async function collectToolchainVersionChanges(
   }
 
   return changes;
+}
+
+/**
+ * The arguments of the `vp` command that applies the new Oxfmt and Oxlint versions to the project,
+ * or `undefined` if that command would run no check.
+ */
+function getCheckFixArgs(
+  { rootDir, workspacePatterns }: Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'>,
+  keptPrettier: boolean,
+): string | undefined {
+  const { viteConfig } = detectConfigs(rootDir);
+  // Without running the config, unreadable settings count as not set.
+  const readSettings = (field: 'check' | 'lint'): JsonObject => {
+    const json = viteConfig && readLiteralConfig(path.join(rootDir, viteConfig), [field]);
+    const settings = json ? parseJsonObject(json)[field] : undefined;
+    return isObjectValue(settings) ? settings : {};
+  };
+  const check = readSettings('check');
+  const lintLayers = oxlintConfigLayers(readSettings('lint'));
+  const isLintOptionOn = (name: 'typeAware' | 'typeCheck') =>
+    lintLayers.findLast((layer) => layer.options?.[name] !== undefined)?.options?.[name] === true;
+  // Type checks still run if `check` turns off lint.
+  const lints =
+    check.lint !== false || (isLintOptionOn('typeAware') && isLintOptionOn('typeCheck'));
+
+  // `packages` lacks the packages without a name, but `vp check` formats them too.
+  const packageJsonPaths = findPackageJsonFilesFromPatterns(workspacePatterns, rootDir);
+  const dirs = [rootDir, ...packageJsonPaths.map((file) => path.dirname(file))];
+  const needsPrettier =
+    keptPrettier ||
+    // This counts even if `fmt` settings or the default commit hook make `usesPrettier` false.
+    dirs.some(formatsWithPrettierCommand) ||
+    (dirs.some((dir) => detectPrettierProject(dir).hasDependency) && dirs.some(usesPrettier));
+  if (needsPrettier) {
+    return lints ? 'check --fix --no-fmt' : undefined;
+  }
+  return lints || check.fmt !== false ? 'check --fix' : undefined;
+}
+
+/**
+ * Suggest `vp check --fix` when the migration updates `vite-plus`, because the new
+ * Oxfmt and Oxlint versions can format or lint unchanged files differently.
+ *
+ * `shellDir` is the directory in which the user would run the command. `keptPrettier` means that
+ * this migration did not convert the Prettier config, so Oxfmt does not have its options.
+ */
+export function suggestCheckAfterVitePlusUpdate(
+  workspace: Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'>,
+  report: MigrationReport,
+  { shellDir, keptPrettier = false }: { shellDir?: string; keptPrettier?: boolean } = {},
+): void {
+  if (!report.dependencyUpgrades.some((change) => change.name === VITE_PLUS_NAME)) {
+    return;
+  }
+  const releaseNotes = 'Release notes: https://github.com/voidzero-dev/vite-plus/releases';
+  const args = getCheckFixArgs(workspace, keptPrettier);
+  if (!args) {
+    addManualStep(report, `Review the formatting and lint changes.\n${releaseNotes}`);
+    return;
+  }
+  // `vp migrate my-app` and `vp -C my-app migrate` leave the shell in the parent directory, where
+  // the command would change files outside the project. `./` keeps shells and `vp` from giving a
+  // leading `-` or `@` a meaning.
+  const dir = displayRelative(workspace.rootDir, shellDir).replace(/^(?=[-@])/, './');
+  const quotedDir = quoteArgument(dir);
+  let run = `Run \`vp ${args}\``;
+  if (quotedDir) {
+    run = `Run \`vp -C ${quotedDir} ${args}\``;
+  } else if (dir) {
+    run = `In ${dir}, run \`vp ${args}\``;
+  }
+  const issues = args.includes('--no-fmt') ? 'lint issues' : 'formatting or lint issues';
+  addManualStep(report, `${run} for new ${issues}.\n${releaseNotes}`);
 }

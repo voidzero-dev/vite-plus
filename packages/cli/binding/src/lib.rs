@@ -40,6 +40,8 @@ use std::{collections::HashMap, error::Error as StdError, ffi::OsStr, fmt::Write
 
 use napi::{anyhow, bindgen_prelude::*, threadsafe_function::ThreadsafeFunction};
 use napi_derive::napi;
+use vp_shared::env_vars;
+use vt_casefold::EnvName;
 use vt_path::current_dir;
 
 use crate::cli::{
@@ -100,9 +102,10 @@ pub struct CliOptions {
     pub explicit_chdir: Option<bool>,
     /// Original shell directory for dev suggestions.
     pub invocation_dir: Option<String>,
-    /// Return the `vp dev` command in `RunResult.devCommand` instead of
-    /// starting it, so that the launcher runs Vite in its own process.
-    pub dev_in_process: Option<bool>,
+    /// Return a `vp dev`, `vp preview`, `vp build`, `vp test`, or `vp pack`
+    /// command in `RunResult.inProcessCommand` instead of starting it, so that
+    /// the launcher runs the tool in its own process.
+    pub in_process: Option<bool>,
     /// CLI arguments (should be process.argv.slice(2) from JavaScript)
     pub args: Option<Vec<String>>,
     /// Host Node.js version (`process.version`), used for the package-manager
@@ -121,15 +124,15 @@ pub struct CliOptions {
 /// The result of [`run`].
 #[napi(object, object_from_js = false)]
 pub struct RunResult {
-    /// The exit code. It is 0 when `devCommand` is set.
+    /// The exit code. It is 0 when `inProcessCommand` is set.
     pub exit_code: i32,
-    /// The `vp dev` command for the launcher to run in its own process.
-    pub dev_command: Option<DevCommand>,
+    /// The command for the launcher to run in its own process.
+    pub in_process_command: Option<InProcessCommand>,
 }
 
 /// A `node <entry> ...` command that the launcher runs in its own process.
 #[napi(object, object_from_js = false)]
-pub struct DevCommand {
+pub struct InProcessCommand {
     /// The JavaScript entry point to import.
     pub entry: String,
     /// The arguments after the entry point.
@@ -138,16 +141,20 @@ pub struct DevCommand {
     pub cwd: String,
     /// Environment variables that differ from the launcher's environment.
     pub env: HashMap<String, String>,
-    /// Diagnostic to print before starting Vite.
+    /// Whether pipe writes queue instead of block. Only servers use this: a
+    /// command that exits after it reports an error would lose queued output.
+    pub queue_output: bool,
+    /// Diagnostic to print before starting the tool.
     pub note: Option<String>,
 }
 
-impl From<cli::InProcessCommand> for DevCommand {
+impl From<cli::InProcessCommand> for InProcessCommand {
     fn from(command: cli::InProcessCommand) -> Self {
         Self {
             entry: command.entry.to_string(),
             args: command.args.iter().map(ToString::to_string).collect(),
             cwd: command.cwd.as_path().to_string_lossy().into_owned(),
+            queue_output: command.queue_output,
             note: command.note.map(|note| note.to_string()),
             env: command
                 .env
@@ -163,6 +170,9 @@ impl From<cli::InProcessCommand> for DevCommand {
 pub struct JsCommandContext {
     pub cwd: String,
     pub args: Vec<String>,
+    /// Whether the command's environment sets `VP_USE_PROJECT_VITE=1`. A task
+    /// can set it with a prefix, which is not in the environment of `vp run`.
+    pub use_project_vite: bool,
 }
 
 #[napi(object, object_from_js = false)]
@@ -195,11 +205,18 @@ fn create_resolver(
     tsf: Arc<ThreadsafeFunction<JsCommandContext, Promise<JsCommandResolvedResult>>>,
     error_message: &'static str,
 ) -> BoxedResolverFn {
-    Box::new(move |cwd, args| {
+    Box::new(move |cwd, args, envs| {
+        let use_project_vite = envs
+            .get(EnvName::from_ref(OsStr::new(env_vars::VP_USE_PROJECT_VITE)))
+            .is_some_and(|value| value.as_ref() == OsStr::new("1"));
         let context = cwd
             .as_path()
             .to_str()
-            .map(|cwd| JsCommandContext { cwd: cwd.to_string(), args: args.to_vec() })
+            .map(|cwd| JsCommandContext {
+                cwd: cwd.to_string(),
+                args: args.to_vec(),
+                use_project_vite,
+            })
             .ok_or_else(|| anyhow::anyhow!("command cwd is not valid UTF-8"));
         let tsf = tsf.clone();
         Box::pin(async move {
@@ -279,7 +296,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
     let args = options.args;
     let node_version = options.node_version;
     let explicit_chdir = options.explicit_chdir.unwrap_or(false);
-    let in_process_dev = options.dev_in_process.unwrap_or(false);
+    let in_process = options.in_process.unwrap_or(false);
     let invocation_dir = options.invocation_dir.map(Into::into);
     let toolchain_manifest_path = options.toolchain_manifest_path;
     let vite_plus_package_path = options.vite_plus_package_path;
@@ -308,7 +325,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
                 resolve_universal_vite_config_tsf,
             ),
             node_version,
-            in_process_dev,
+            in_process,
             invocation_dir,
         };
 
@@ -335,10 +352,10 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
 
     match result {
         Ok(cli::Outcome::Exit(status)) => {
-            Ok(RunResult { exit_code: status.0.into(), dev_command: None })
+            Ok(RunResult { exit_code: status.0.into(), in_process_command: None })
         }
         Ok(cli::Outcome::InProcess(command)) => {
-            Ok(RunResult { exit_code: 0, dev_command: Some(command.into()) })
+            Ok(RunResult { exit_code: 0, in_process_command: Some(command.into()) })
         }
         Err(e) => {
             tracing::error!("Rust error: {:?}", e);

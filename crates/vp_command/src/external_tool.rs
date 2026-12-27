@@ -46,7 +46,8 @@ pub fn find_external_tool(
         .map(|p| if p.is_absolute() || p.starts_with("~") { p } else { cwd.as_path().join(p) })
         .collect();
 
-    loop {
+    // An empty PATH would make `which` search cwd on Unix.
+    while !filtered_paths.is_empty() {
         // Use resolve_bin with filtered PATH - stops at first match
         let search_path = std::env::join_paths(&filtered_paths).ok()?;
         let resolved = resolve_bin(tool, Some(&search_path), cwd).ok()?;
@@ -76,6 +77,7 @@ pub fn find_external_tool(
             return None;
         }
     }
+    None
 }
 
 /// The first PATH match of a tool, classified by who owns it.
@@ -260,6 +262,31 @@ mod tests {
                     first(&[dir, &system], None, &cwd),
                     FirstPathMatch::ViteShim(absolute(&shim))
                 );
+            }
+        });
+    }
+
+    #[test]
+    fn external_tool_search_never_falls_back_to_cwd() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let shims = temp.path().join("shims");
+        let project = temp.path().join("project");
+        fake_executable(&project, "node");
+        let cwd = absolute(&project);
+
+        EnvConfig::with_vars([(env_vars::VP_HOME, home.as_path())], |config| {
+            make_shim(&config, &home, &shims);
+            // The search drops the only PATH entry: the bin directory, a bypass
+            // directory, or a directory with a shim.
+            for (path, bypass) in [
+                (home.join("bin"), Vec::new()),
+                (temp.path().join("bypass"), vec![temp.path().join("bypass")]),
+                (shims.clone(), Vec::new()),
+            ] {
+                let query =
+                    ExternalToolQuery { path: path.as_os_str(), bypass: &bypass, self_exe: None };
+                assert_eq!(find_external_tool("node", &query, &cwd), None);
             }
         });
     }

@@ -10,7 +10,7 @@
 
 import NodeModule from 'node:module';
 
-import { canRegisterSyncHooks, createRelay, loadOxcNode, threadWatchSink } from './script-hooks.ts';
+import { canRegisterSyncHooks, createRelay, loadOxcNode, watchSink } from './script-hooks.ts';
 
 // Look `register` up on the namespace: a named import would fail to link on every
 // version once Node.js removes the deprecated API (DEP0205), even where it is unused.
@@ -20,7 +20,7 @@ if (!canRegisterSyncHooks(process.versions.node)) {
   const oxcNode = loadOxcNode();
   // The hooks thread has no IPC channel, so under watch mode its reports come back
   // through this port, and this thread passes them on.
-  const watch = threadWatchSink();
+  const watch = watchSink();
   const watchPort = watch
     ? createRelay(watch, oxcNode.takeWatchDependencies, oxcNode.takeWatchGlobs)
     : undefined;

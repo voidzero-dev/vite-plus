@@ -9,42 +9,58 @@ import { readJsonObject } from '../../scripts/json.ts';
 
 type DependencyField = 'dependencies' | 'optionalDependencies';
 
-// Core's direct rolldown-plugin-dts can differ from the copy bundled with tsdown.
+// The CLI's direct rolldown-plugin-dts can differ from the copy bundled with tsdown.
 function resolveBundledDtsPlugin(root: string): string {
-  const coreRequire = createRequire(join(root, 'packages/core/package.json'));
-  const tsdownRequire = createRequire(coreRequire.resolve('tsdown/package.json'));
+  const cliRequire = createRequire(join(root, 'packages/cli/package.json'));
+  const tsdownRequire = createRequire(cliRequire.resolve('tsdown/package.json'));
   return tsdownRequire.resolve('rolldown-plugin-dts/package.json');
 }
 
-export function getBundledDependencyRanges(
-  root: string,
-): Array<{ name: string; field: DependencyField; range: string }> {
+type BundlingPackage = 'cli' | 'core';
+
+export function getBundledDependencyRanges(root: string): Array<{
+  name: string;
+  field: DependencyField;
+  range: string;
+  packages: Array<BundlingPackage>;
+}> {
   const pluginPath = resolveBundledDtsPlugin(root);
   const vitePath = join(root, 'vite/packages/vite/package.json');
-  // These packages stay external in packages/core/build.ts. Follow their
+  // These packages stay external in the builds of `packages`. Follow their
   // bundled consumers rather than independently selecting the latest releases.
-  const sources: Array<{ path: string; field: DependencyField; name: string }> = [
-    { path: pluginPath, field: 'dependencies', name: 'yuku' },
-    { path: vitePath, field: 'dependencies', name: 'postcss' },
-    { path: vitePath, field: 'optionalDependencies', name: 'fsevents' },
-    { path: vitePath, field: 'optionalDependencies', name: 'napi-windows-process-start-time' },
+  // The bundled `@tsdown/css` shares the postcss of Vite.
+  const sources: Array<{
+    path: string;
+    field: DependencyField;
+    name: string;
+    packages: Array<BundlingPackage>;
+  }> = [
+    { path: pluginPath, field: 'dependencies', name: 'yuku', packages: ['cli'] },
+    { path: vitePath, field: 'dependencies', name: 'postcss', packages: ['core', 'cli'] },
+    { path: vitePath, field: 'optionalDependencies', name: 'fsevents', packages: ['core'] },
+    {
+      path: vitePath,
+      field: 'optionalDependencies',
+      name: 'napi-windows-process-start-time',
+      packages: ['core'],
+    },
   ];
-  return sources.map(({ path, field, name }) => {
+  return sources.map(({ path, field, name, packages }) => {
     const dependencies = readJsonObject(path)[field];
     let range = isObjectValue(dependencies) ? dependencies[name] : undefined;
     if (typeof range !== 'string' || range.trim() === '') {
-      throw new Error(`Missing ${field}.${name} in ${path}; review core's externals`);
+      throw new Error(`Missing ${field}.${name} in ${path}; review the bundle externals`);
     }
     if (name === 'yuku') {
       // Pin the native compiler to the exact version resolved by the bundled plugin.
       const yukuPath = createRequire(path).resolve('yuku/package.json');
       const { version } = readJsonObject(yukuPath);
       if (typeof version !== 'string' || version.trim() === '') {
-        throw new Error(`Missing version in ${yukuPath}; review core's externals`);
+        throw new Error(`Missing version in ${yukuPath}; review the bundle externals`);
       }
       range = version;
     }
-    return { name, field, range };
+    return { name, field, range, packages };
   });
 }
 

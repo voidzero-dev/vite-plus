@@ -121,7 +121,7 @@ Change import specifiers that refer to the CLI's core dependency from
 | Source                                    | Required change                                                         |
 | ----------------------------------------- | ----------------------------------------------------------------------- |
 | `packages/cli/src/index.ts`, `index.cts`  | Re-export Vite APIs through `vite` in both module formats               |
-| `packages/cli/src/pack.ts`, `pack-bin.ts` | Import the bundled tsdown API through `vite/pack`                       |
+| `packages/cli/src/pack.ts`, `pack-bin.ts` | Import the tsdown API that `vite-plus` bundles through `#tsdown`        |
 | `packages/cli/build.ts`                   | Generate module-runner, internal, client, and type shims through `vite` |
 | `packages/cli/src/define-config.ts`       | Update type imports and review the module augmentation                  |
 | Migration and build metadata readers      | Resolve the declared alias when reading the CLI's core dependency       |
