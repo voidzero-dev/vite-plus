@@ -120,6 +120,7 @@ import {
   refreshVitestV5Migration,
   retryPreservedOxlintConfigs,
   shouldSkipStagedMigrationForHooks,
+  suggestCheckAfterVitePlusUpdate,
   upgradeTypeScriptPrereleasePins,
   warnPackageLevelPrettier,
   warnRemovedToolUses,
@@ -2071,6 +2072,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     warnRemovedToolUses(initialDependencies, report);
     if (didMigrate || hasMigrationWarnings(report)) {
       clearMigrationProgress();
+      suggestCheckAfterVitePlusUpdate(workspaceInfoOptional.rootDir, report);
       showMigrationSummary({
         projectRoot: workspaceInfoOptional.rootDir,
         packageManager: packageManager ?? resolvedPackageManager,

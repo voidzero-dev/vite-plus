@@ -67,8 +67,10 @@ import {
   yarnrcSatisfiesVitePlus,
   yarnSupportsPreapprovedPackages,
   scriptsNeedTsdown,
+  formatsWithPrettier,
 } from '../migrator.ts';
 import type { DependencyVersionChange, MigrationReport } from '../report.ts';
+import { addManualStep } from '../report.ts';
 import type {
   RetainedImportDependencies,
   ManagedOverrideKeyStyle,
@@ -1533,4 +1535,25 @@ export async function collectToolchainVersionChanges(
   }
 
   return changes;
+}
+
+/**
+ * Suggest `vp check --fix` when the migration updates `vite-plus`, because the new
+ * Oxfmt and Oxlint versions can format or lint unchanged files differently.
+ */
+export function suggestCheckAfterVitePlusUpdate(
+  projectPath: string,
+  report: MigrationReport,
+): void {
+  if (!report.dependencyUpgrades.some((change) => change.name === VITE_PLUS_NAME)) {
+    return;
+  }
+  const pkg = readJsonFile(path.join(projectPath, 'package.json')) as BootstrapPackageJson;
+  const command = formatsWithPrettier(projectPath, pkg)
+    ? 'vp check --fix --no-fmt'
+    : 'vp check --fix';
+  addManualStep(
+    report,
+    `Run \`${command}\`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases`,
+  );
 }

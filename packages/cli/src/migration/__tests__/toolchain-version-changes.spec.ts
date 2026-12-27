@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { VITE_PLUS_VERSION, VITEST_VERSION } from '../../utils/constants.ts';
+import { createMigrationReport } from '../report.ts';
 
 // `collectToolchainVersionChanges` reads the bundled raw Vite version via
 // `await import('../versions.js')`. In the built CLI that resolves to
@@ -22,7 +23,8 @@ if (createdVersionsStub) {
   );
 }
 
-const { collectToolchainVersionChanges } = await import('../migrator.ts');
+const { collectToolchainVersionChanges, suggestCheckAfterVitePlusUpdate } =
+  await import('../migrator.ts');
 
 afterAll(() => {
   if (createdVersionsStub && fs.existsSync(versionsSourcePath)) {
@@ -167,5 +169,49 @@ describe('collectToolchainVersionChanges', () => {
     const changes = await collectToolchainVersionChanges(projectPath);
 
     expect(changes).toContainEqual({ name: 'vite', to: STUB_BUNDLED_VITE });
+  });
+});
+
+describe('suggestCheckAfterVitePlusUpdate', () => {
+  let projectPath: string;
+
+  beforeEach(() => {
+    projectPath = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-suggest-check-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(projectPath, { recursive: true, force: true });
+  });
+
+  function suggest(name: string, scripts: Record<string, string> = {}, viteConfig = '{}') {
+    fs.writeFileSync(
+      path.join(projectPath, 'package.json'),
+      JSON.stringify({ scripts, devDependencies: { prettier: '^3.0.0' } }),
+    );
+    fs.writeFileSync(path.join(projectPath, 'vite.config.ts'), `export default ${viteConfig};\n`);
+    const report = createMigrationReport();
+    report.dependencyUpgrades = [{ name, from: '0.1.21', to: '1.0.0' }];
+    suggestCheckAfterVitePlusUpdate(projectPath, report);
+    return report.manualSteps;
+  }
+
+  it('skips formatting if Prettier still formats the project', () => {
+    expect(suggest('vite-plus', { format: 'prettier --write .' })).toEqual([
+      expect.stringMatching(/^Run `vp check --fix --no-fmt`, since/),
+    ]);
+  });
+
+  it.each([
+    ['Prettier is only a dependency', {}, '{ fmt: { svelte: true } }'],
+    ['a script runs Oxfmt', { format: 'vp fmt', docs: 'prettier --write docs' }, '{}'],
+    ['lint is off', { format: 'prettier --write .' }, '{ check: { lint: false } }'],
+  ])('keeps formatting if %s', (_, scripts, viteConfig) => {
+    expect(suggest('vite-plus', scripts, viteConfig)).toEqual([
+      expect.stringMatching(/^Run `vp check --fix`, since/),
+    ]);
+  });
+
+  it('suggests nothing if vite-plus stays', () => {
+    expect(suggest('vitest')).toEqual([]);
   });
 });

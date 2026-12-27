@@ -919,7 +919,7 @@ const NO_FMT_STAGED_CONFIG = { '*': 'vp check --fix --no-fmt' };
 const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
 
 /** Whether Prettier still formats the root project, and nothing in it sets up Oxfmt or `vp check`. */
-function formatsWithPrettier(
+export function formatsWithPrettier(
   projectPath: string,
   pkg: DependencyBag & { scripts?: Record<string, string> },
 ): boolean {
