@@ -24,11 +24,13 @@ import {
 } from '../../utils/tsconfig.ts';
 import {
   collectHookTools,
+  collectKeptScriptTools,
+  findKeptOxcTools,
   planVitestDeclarations,
   projectUsesVitestDirectly,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
+import type { DependencyBag, OxcMerges, RetainedImportDependencies } from './shared.ts';
 import {
   CODE_EXTENSIONS,
   collectOxlintOwnerDirs,
@@ -59,13 +61,13 @@ export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProject
  * Find the managed packages that supply imports the migration leaves alone: Vitest imports
  * preserved by the lint rule, and `oxlint` or `oxfmt` imports without a Vite+ equivalent.
  * The current Git hooks and their lint-staged commands also need these tools until Vite+ hooks
- * replace them.
+ * replace them. The tools of {@link findKeptOxcTools} also stay.
  */
 export function collectRetainedImportDependencies(
   workspace: WorkspaceProjects,
   importRuleConfig: string | null | undefined,
   report?: MigrationReport,
-  { keepsHooks = true }: { keepsHooks?: boolean } = {},
+  { keepsHooks = true, merges }: { keepsHooks?: boolean; merges?: OxcMerges } = {},
 ): RetainedImportDependencies {
   const retained = { vitest: new Set<string>(), bundled: new Map<string, Set<string>>() };
   const ruleConfig = importRuleConfig === null ? DISABLED_IMPORT_RULE_CONFIG : importRuleConfig;
@@ -128,9 +130,26 @@ export function collectRetainedImportDependencies(
       }
     }
   }
+  const keptTools = findKeptOxcTools(workspace, { merges });
+  const keepsTools = keptTools.byProject.size > 0;
+  for (const dir of keepsTools ? projectPaths : []) {
+    const tools = new Set([
+      ...(keptTools.byProject.get(dir) ?? []),
+      ...collectKeptScriptTools(dir, keptTools),
+    ]);
+    for (const name of [...tools, ...(tools.has('oxlint') ? ['oxlint-tsgolint'] : [])]) {
+      if (!retainSuppliers(dir, name, false)) {
+        declaring(name).forEach((supplier) => retainSuppliers(supplier, name, false));
+      } else if (!declarations.get(dir)?.installed.has(name)) {
+        // `pnpm run` finds the tools of the package and of the root, not those of a package between.
+        retainSuppliers(workspace.rootDir, name, false);
+      }
+    }
+  }
+  const result = keepsTools ? { ...retained, keptTools } : retained;
   // Without a declaration there is nothing to keep, so skip the scan of the source tree.
   if (declaring('oxlint').length + declaring('oxfmt').length === 0) {
-    return retained;
+    return result;
   }
   const { packages, unreadablePaths } = findRetainedOxcPackages(
     workspace.rootDir,
@@ -154,7 +173,7 @@ export function collectRetainedImportDependencies(
       }
     }
   }
-  return retained;
+  return result;
 }
 
 function readDeclarations(dir: string) {

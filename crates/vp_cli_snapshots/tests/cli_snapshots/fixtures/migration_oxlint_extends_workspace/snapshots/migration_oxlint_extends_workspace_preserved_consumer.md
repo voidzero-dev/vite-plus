@@ -37,6 +37,7 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Dependencies installed in <duration>
 • 2 config updates applied
 ! Warnings:
+  - Kept oxlint because `vp lint` does not read packages/b/.oxlintrc.json. Scripts that use it still run oxlint. Move the settings to the `lint` block of the Vite config in the same directory, then run `vp migrate` again.
   - Could not migrate packages/b/.oxlintrc.json: Error: Cannot create shared Oxlint config because <workspace>/packages/b/extra.ts or <workspace>/packages/b/extra.js already exists. The original config was preserved; use vp lint -c packages/b/.oxlintrc.json until it is migrated manually.
 ```
 

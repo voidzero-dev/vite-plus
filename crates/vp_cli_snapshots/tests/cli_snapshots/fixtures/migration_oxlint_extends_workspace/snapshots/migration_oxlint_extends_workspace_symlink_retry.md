@@ -75,6 +75,7 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Dependencies installed in <duration>
 • 2 config updates applied
 ! Warnings:
+  - Kept oxlint because `vp lint` does not read packages/b/.oxlintrc.json. Scripts that use it still run oxlint. Move the settings to the `lint` block of the Vite config in the same directory, then run `vp migrate` again.
   - Could not migrate packages/b/.oxlintrc.json: Error: Shared Oxlint configs require a Vite config with an ESM default export. The original config was preserved; use vp lint -c packages/b/.oxlintrc.json until it is migrated manually.
 ```
 
@@ -148,10 +149,12 @@ VITE+ - The Unified Toolchain for the Web
 ● Formatting code...
 ● Code formatted
 ◇ Updated . to Vite+ <version>
-• Node <version>  pnpm
+• Node <version>  pnpm <version>
 • Dependencies:
     vite   → <version>
+✓ Dependencies installed in <duration>
 • 1 config update applied
+• Package manager settings configured
 ```
 
 ## `vpt stat-file packages/b/.oxlintrc.json --assert missing`

@@ -304,7 +304,7 @@ function safeRealpath(targetPath: string): string {
 
 export interface ExistingOxcConfigReferenceContext {
   workspaceRoot?: string;
-  packages?: ReadonlyArray<WorkspacePackage>;
+  packages?: ReadonlyArray<{ path: string; name?: string }>;
   workspacePatterns?: ReadonlyArray<string>;
 }
 
@@ -4426,7 +4426,7 @@ function buildWorkspaceScriptContext(
   };
 
   for (const pkg of context?.packages ?? []) {
-    if (pkg.name.length > 0) {
+    if (pkg.name) {
       registerPackageDir(pkg.name, safeRealpath(path.join(workspaceRootDir, pkg.path)));
     }
   }
@@ -6084,6 +6084,58 @@ function pendingOxlintMigrationMarker(filename: string): string {
   return `// vp migrate: pending ${encodeURIComponent(path.basename(filename))}.`;
 }
 
+/** Whether each later run of the migration tries to merge this Oxlint config. */
+export function hasPendingOxlintMarker(viteConfigPath: string, oxlintConfig: string): boolean {
+  return fs
+    .readFileSync(viteConfigPath, 'utf8')
+    .split(/\r?\n/)
+    .includes(pendingOxlintMigrationMarker(oxlintConfig));
+}
+
+/**
+ * Whether migration can move the JSON config into the Vite config. This changes no file.
+ * `oxlintConfigs` tells which Oxlint configs other packages extend, because those become modules.
+ */
+export function canMergeOxcConfig(
+  projectPath: string,
+  configKey: 'lint' | 'fmt',
+  jsonConfig: string,
+  workspaceRoot: string,
+  oxlintConfigs: PreparedOxlintConfigs,
+): boolean {
+  const { viteConfig } = detectConfigs(projectPath);
+  const viteConfigPath = path.join(projectPath, viteConfig ?? 'vite.config.ts');
+  const jsonConfigPath = path.join(projectPath, jsonConfig);
+  try {
+    if (!parseConfigObject(`(${fs.readFileSync(jsonConfigPath, 'utf8')}\n)`)) {
+      return false;
+    }
+    if (configKey === 'lint') {
+      const migration = oxlintConfigs.configs.get(jsonConfigPath);
+      if (!migration || migration instanceof Error) {
+        return false;
+      }
+      const { file } = migration;
+      if (file.shared || file.extends.length > 0) {
+        if (viteConfig && hasConfigKey(viteConfigPath, 'lint')) {
+          return false;
+        }
+        prepareOxlintConfigModules(file, file.config, viteConfigPath, workspaceRoot, () => {});
+      }
+    }
+    if (!viteConfig) {
+      return true;
+    }
+    const hasBlock = hasConfigKey(viteConfigPath, configKey);
+    return (
+      (!hasBlock || !!readInjectedDefaults(viteConfigPath, configKey)) &&
+      canAddConfigBlock(viteConfigPath, configKey, hasBlock)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Resume partial migrations without applying lint setup to other existing Vite+ projects. */
 export function retryPreservedOxlintConfigs(
   workspaceRoot: string,
@@ -6959,6 +7011,30 @@ export function mergeConfigExpression(
     return (replace ? upsertJsonConfig : mergeJsonConfig)(viteConfigPath, tempConfig, configKey);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/** Whether a block can be added to a Vite config, or replaced in it. This does not change it. */
+export function canAddConfigBlock(
+  viteConfigPath: string,
+  configKey: string,
+  replace = false,
+): boolean {
+  try {
+    const { updated, content } = mergeConfigExpression(
+      path.dirname(viteConfigPath),
+      viteConfigPath,
+      '{}',
+      configKey,
+      { replace },
+    );
+    if (updated) {
+      // The merge matches text, and its result can have a syntax error.
+      parseSource(viteConfigPath, content);
+    }
+    return updated;
+  } catch {
+    return false;
   }
 }
 

@@ -18,6 +18,7 @@ import {
   disableLifecycleHooksSetup,
   installGitHooks,
   keepRepositoryHooks,
+  keepsOxfmt,
   preflightGitHooksSetup,
   promptEslintMigration,
   promptPrettierMigration,
@@ -950,9 +951,14 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const formatProject = async (
     cwd: string,
     install: CommandRunSummary | undefined,
+    packages: ReadonlyArray<{ path: string }>,
     paths?: Array<string>,
   ): Promise<CommandRunSummary | undefined> => {
-    if (install?.status === 'failed' || paths?.length === 0) {
+    if (
+      install?.status === 'failed' ||
+      paths?.length === 0 ||
+      keepsOxfmt({ rootDir: cwd, packages })
+    ) {
       return undefined;
     }
     updateCreateProgress('Formatting code');
@@ -1097,7 +1103,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
     // A scaffold around existing files formats only the files that it added.
     const formatPaths = merged?.written;
-    const fmtSummary = await formatProject(fullPath, installSummary, formatPaths);
+    const fmtSummary = await formatProject(fullPath, installSummary, packages ?? [], formatPaths);
     return { node, installSummary, fmtSummary, formatPaths };
   };
 
@@ -1579,7 +1585,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     if (updatedRootConfig) {
       formatPaths.push(path.relative(rootDir, updatedRootConfig));
     }
-    fmtSummary = await formatProject(rootDir, installSummary, formatPaths);
+    fmtSummary = await formatProject(rootDir, installSummary, [{ path: projectDir }], formatPaths);
     // The install and the format step ran from the workspace root, so a retry must too.
     installDir = displayRelative(rootDir, cwd);
     // No git setup here: `resolveGitInit` always returns false inside an

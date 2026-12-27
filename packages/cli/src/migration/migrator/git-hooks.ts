@@ -28,8 +28,10 @@ import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { readYamlFile } from '../../utils/yaml.ts';
 import {
+  checkIgnoresSettings,
   collectFormatterUsage,
   findFormatterInCommands,
+  findKeptOxcTools,
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
   removeLintStagedFromPackageJson,
@@ -38,7 +40,7 @@ import {
   usesPrettier,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import type { DependencyBag } from './shared.ts';
+import type { DependencyBag, KeptOxcTools } from './shared.ts';
 import { rewriteScriptMap } from './shared.ts';
 import {
   getCommandStartIndex,
@@ -563,11 +565,17 @@ export function shouldSkipStagedMigrationForHooks(
   shouldSetupHooks: boolean,
   packageManager?: PackageManager,
   packages: ReadonlyArray<WorkspacePackage> = [],
+  keptTools?: KeptOxcTools,
 ): boolean {
+  const workspace = { rootDir: projectPath, packages };
   return (
     !shouldSetupHooks ||
     hasExistingViteHooksPolicy(projectPath) ||
-    preflightGitHooksSetup(projectPath, packageManager, packages) !== null
+    preflightGitHooksSetup(projectPath, packageManager, packages) !== null ||
+    checkIgnoresSettings(
+      workspace,
+      keptTools ?? findKeptOxcTools(workspace, { merges: 'all', connected: false }),
+    )
   );
 }
 
@@ -602,6 +610,14 @@ export function installGitHooks(
 
   // Resolve the staged rules before installing a lifecycle script or dispatcher.
   let migratedScripts: Record<string, string> | undefined;
+  const workspace = { rootDir: projectPath, packages };
+  if (!hasExistingHookPolicy && checkIgnoresSettings(workspace)) {
+    warnMigration(
+      'Skipped git hooks setup because `vp check` would not read all Oxlint and Oxfmt settings. After you move them, run `vp migrate --hooks`.',
+      report,
+    );
+    return false;
+  }
   const hasStagedConfig = hasStagedConfigInViteConfig(projectPath);
   if (
     !hasExistingHookPolicy &&

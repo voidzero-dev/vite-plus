@@ -600,7 +600,7 @@ class ToolUses {
     for (const cwd of packages) {
       const pkg = this.manifests.get(cwd);
       // The migration writes `oxfmt` in a script as `vp fmt`, but it does not change `npx oxfmt`.
-      const scripts = pkg && (rewriteCoreScriptsObject(pkg) ?? pkg.scripts);
+      const scripts = pkg && (rewriteCoreScriptsObject(pkg, cwd) ?? pkg.scripts);
       const caller = this.file;
       this.file = path.join(cwd, 'package.json');
       // `run-s lint:*`

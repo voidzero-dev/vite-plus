@@ -96,6 +96,8 @@ import {
   injectLintTypeCheckDefaults,
   ignoreTanStackRouteTrees,
   installGitHooks,
+  keepsEslint,
+  keepsOxfmt,
   keepVitePress1Vite,
   migrateEsbuildMinifiers,
   migrateEslintToOxlint,
@@ -1020,7 +1022,7 @@ async function executeMigrationPlan(
   await fixBaseUrlForWorkspace(workspaceInfo, plan.fixBaseUrl, updateMigrationProgress, report);
 
   // 6. ESLint → Oxlint migration (before main rewrite so .oxlintrc.json gets picked up)
-  if (plan.migrateEslint) {
+  if (plan.migrateEslint && !keepsEslint(workspaceInfo, report)) {
     updateMigrationProgress('Migrating ESLint');
     const eslintOk = await migrateEslintToOxlint(
       workspaceInfo.rootDir,
@@ -1210,7 +1212,8 @@ async function executeMigrationPlan(
   );
   if (
     finalInstallSummary.status === 'installed' &&
-    canFormatWithOxfmt(plan.hasPrettierDependency, report.prettierMigrated)
+    canFormatWithOxfmt(plan.hasPrettierDependency, report.prettierMigrated) &&
+    !keepsOxfmt(workspaceInfo)
   ) {
     await formatMigratedProject(workspaceInfo.rootDir, interactive, report, {
       excludedPaths: preExistingChangedPaths,
@@ -1372,8 +1375,10 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       workspaceInfoOptional,
       importRuleConfig,
       report,
+      { merges: fullSetup ? 'root' : 'pending' },
     );
-    const pendingCoreMigration = detectPendingCoreMigration(workspaceInfoOptional);
+    const { keptTools } = retainedImportDependencies;
+    const pendingCoreMigration = detectPendingCoreMigration(workspaceInfoOptional, keptTools);
     // The system package manager can be older than the latest release, and then
     // need other settings.
     workspaceInfoOptional = await withSystemPackageManagerVersion(workspaceInfoOptional);
@@ -1480,6 +1485,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       report,
       pendingCoreMigration,
       importRuleConfig,
+      keptTools,
     );
     if (packageManagerVersion !== UNKNOWN_PACKAGE_MANAGER_VERSION) {
       keepVitePress1Vite(
@@ -1651,7 +1657,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     clearMigrationProgress();
 
     let eslintMigrated = false;
-    if (plan.migrateEslint) {
+    if (plan.migrateEslint && !keepsEslint(workspaceInfoOptional, report, keptTools)) {
       await ensureExistingPackageManager();
       updateMigrationProgress('Migrating ESLint');
       const eslintOk = await migrateEslintToOxlint(
@@ -1743,6 +1749,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       plan.shouldSetupHooks,
       packageManager,
       workspaceInfoOptional.packages,
+      keptTools,
     );
     if (
       fullSetup &&
@@ -1873,6 +1880,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         report,
         importRuleConfig,
         oxlintOwnerDirs,
+        keptTools,
       });
       if (fullConfigResult.changed) {
         didMigrate = true;
@@ -2071,7 +2079,8 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       didMigrate &&
       finalInstallOk &&
       canFormatMigratedProject &&
-      canFormatWithOxfmt(prettierProject.hasDependency, prettierMigrated)
+      canFormatWithOxfmt(prettierProject.hasDependency, prettierMigrated) &&
+      !keepsOxfmt(workspaceInfoOptional)
     ) {
       clearMigrationProgress();
       await formatMigratedProject(workspaceInfoOptional.rootDir, options.interactive, report, {
