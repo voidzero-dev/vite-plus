@@ -100,7 +100,7 @@ To update the copy in Vite+, install the version from the warning with Vite+:
 vp install -g some-pkg@1.2.3
 ```
 
-If Vite+ warns that its Node.js version does not satisfy `engines.node`, repeat the command with a version that does, such as `vp install -g --node 24 some-pkg@1.2.3`.
+If the tool needs another Node.js version than Vite+'s, for example because Vite+ warns about `engines.node`, repeat the command with that version, such as `vp install -g --node 24 some-pkg@1.2.3`.
 
 If you installed the tool from another source than the registry, with npm or with Vite+, write the source after the `@` instead of the version, for example `some-pkg@./some-pkg-1.2.3.tgz` or `some-pkg@github:user/some-pkg`.
 

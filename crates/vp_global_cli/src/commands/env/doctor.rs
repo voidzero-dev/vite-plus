@@ -1427,14 +1427,16 @@ fn is_updated_from_registry(package: &PackageMetadata) -> bool {
         && package.non_registry_spec().is_none()
 }
 
-/// Returns whether this folder or one above it has a `package.json`. The home folder can have one too.
+/// Returns whether this folder on `PATH` or its real path is below a `package.json`. One in the home folder or above it does not count.
 fn is_in_project(folder: &Path) -> bool {
-    let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let home = real(vp_shared::EnvConfig::get().user_home.as_path());
-    real(folder)
-        .ancestors()
-        .take_while(|dir| *dir != home)
-        .any(|dir| dir.join("package.json").is_file())
+    let home = vp_shared::EnvConfig::get().user_home.clone().into_path_buf();
+    let home = dunce::canonicalize(&home).unwrap_or(home);
+    [std::path::absolute(folder), dunce::canonicalize(folder)].iter().flatten().any(|path| {
+        path.ancestors().any(|dir| {
+            dir.join("package.json").is_file()
+                && dunce::canonicalize(dir).is_ok_and(|dir| !home.starts_with(dir))
+        })
+    })
 }
 
 fn npm_prefixes() -> Vec<PathBuf> {
@@ -1445,14 +1447,16 @@ fn npm_prefixes() -> Vec<PathBuf> {
     for d in std::env::var_os("PATH").iter().flat_map(std::env::split_paths) {
         #[cfg(not(windows))]
         // A link to a `bin` folder can have another name.
-        for bin in [Some(d.clone()), dunce::canonicalize(d).ok()].into_iter().flatten() {
+        for bin in [Some(d.clone()), dunce::canonicalize(&d).ok()].into_iter().flatten() {
             if bin.file_name().is_none_or(|n| n != "bin") {
                 continue;
             }
             // By default, npm's prefix is two folders above the real file of `node`.
             let real = dunce::canonicalize(bin.join("node")).ok();
             let default_prefix = real.as_deref().and_then(Path::parent).and_then(Path::parent);
-            let parent = bin.parent().filter(|parent| !is_in_project(parent));
+            let parent = bin
+                .parent()
+                .filter(|dir| !dir.join("lib/node_modules").is_dir() || !is_in_project(&d));
             prefixes.extend(default_prefix.into_iter().chain(parent).map(Path::to_path_buf));
         }
         #[cfg(windows)]
@@ -1460,7 +1464,7 @@ fn npm_prefixes() -> Vec<PathBuf> {
         if d.join("node.exe").is_file()
             || d.file_name()
                 .is_some_and(|n| ["bin", "npm"].iter().any(|s| n.eq_ignore_ascii_case(s)))
-                && !is_in_project(&d)
+                && !(d.join("node_modules").is_dir() && is_in_project(&d))
         {
             prefixes.push(d);
         }
@@ -2748,20 +2752,26 @@ mod tests {
         };
         let (bin, node_modules) =
             if cfg!(windows) { ("npm", "npm/node_modules") } else { ("bin", "lib/node_modules") };
-        let npm = ["a", "b"].map(|prefix| root.join(prefix).join(node_modules));
+        let prefixes = ["project/a", "home/b"].map(|prefix| root.join(prefix));
+        let npm = prefixes.each_ref().map(|prefix| prefix.join(node_modules));
         #[cfg(not(windows))]
         {
-            // A project can keep `node_modules` in another folder.
-            std::fs::create_dir_all(root.join("a/lib")).unwrap();
-            std::fs::create_dir_all(root.join("a/deps/node_modules")).unwrap();
+            // A project can keep its output and `node_modules` in other folders.
+            std::fs::create_dir_all(root.join("project")).unwrap();
+            std::fs::create_dir_all(root.join("disk/a/lib")).unwrap();
+            std::fs::create_dir_all(root.join("disk/a/deps/node_modules")).unwrap();
+            std::os::unix::fs::symlink("../disk/a", &prefixes[0]).unwrap();
             std::os::unix::fs::symlink("../deps/node_modules", &npm[0]).unwrap();
         }
-        for (node_modules, prefix) in npm.iter().zip(["a", "b"]) {
+        for (node_modules, prefix) in npm.iter().zip(&prefixes) {
             write(node_modules, "1.0.1");
-            std::fs::create_dir_all(root.join(prefix).join(bin)).unwrap();
+            std::fs::create_dir_all(prefix.join(bin)).unwrap();
         }
-        let path = std::env::join_paths(["a", "b"].map(|dir| root.join(dir).join(bin))).unwrap();
-        std::fs::write(root.join("package.json"), "{}").unwrap();
+        let path = std::env::join_paths(prefixes.each_ref().map(|dir| dir.join(bin))).unwrap();
+        let home = root.join("home");
+        for folder in [&root, &home] {
+            std::fs::write(folder.join("package.json"), "{}").unwrap();
+        }
         #[cfg(not(windows))]
         {
             std::fs::create_dir_all(npm[0].join("piped")).unwrap();
@@ -2770,8 +2780,8 @@ mod tests {
         }
         let vars = [
             (env_vars::VP_HOME, Some(vp_home.as_os_str())),
-            ("HOME", Some(root.as_os_str())),
-            ("USERPROFILE", Some(root.as_os_str())),
+            ("HOME", Some(home.as_os_str())),
+            ("USERPROFILE", Some(home.as_os_str())),
             ("PATH", Some(path.as_os_str())),
             ("npm_config_prefix", None),
             ("Npm_Config_Prefix", None),
@@ -2792,15 +2802,18 @@ mod tests {
             package.save().await.unwrap();
             // A project can have the same folders, but npm has not linked the command.
             assert_eq!(newer_npm_copies().await, BTreeMap::new());
-            for prefix in ["a", "b"] {
-                let bin = root.join(prefix).join(bin);
+            for prefix in &prefixes {
+                let bin = prefix.join(bin);
                 link_command(&bin.join("demo"), "@demo/tool/cli.js");
                 link_command(&bin.join("piped"), "piped/cli.js");
             }
             // A project can link its own command.
-            let project_files =
-                ["../../package.json", "../package.json", ".package-lock.json", ".bin"];
-            for file in project_files.map(|file| npm[0].join(file)) {
+            let real = dunce::canonicalize(&npm[0]).unwrap();
+            let project_files = ["../package.json", ".package-lock.json", ".bin"]
+                .map(|file| npm[0].join(file))
+                .into_iter()
+                .chain([root.join("project/package.json"), real.join("../../../package.json")]);
+            for file in project_files {
                 assert_eq!(newer_npm_copies().await[NAME].2, npm[0]);
                 std::fs::write(&file, "{}").unwrap();
                 assert_eq!(newer_npm_copies().await[NAME].2, npm[1], "{file:?}");
