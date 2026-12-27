@@ -19,3 +19,21 @@ steps = [
   ["vpt", "print-file", "package.json"],
   ["vpt", "print-file", "packages/app/.lintstagedrc.json"],
 ]
+
+[[case]]
+name = "migration_prettier_lint_staged_config_options"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "The rule of the package has `--no-semi`, but the root config has `semi: true`"
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules"], snapshot = false },
+  { argv = ["vpt", "write-file", ".prettierrc.json", '{ "semi": true }'], snapshot = false },
+  ["vp", "migrate", "--full", "--no-interactive", "--no-agent"],
+  ["vpt", "print-file", "packages/app/.lintstagedrc.json"],
+  { argv = ["vpt", "write-file", "packages/app/index.ts", "export const changed =   1\n"], snapshot = false },
+  { argv = ["git", "add", "packages/app/index.ts"], snapshot = false },
+  { argv = ["vp", "exec", "lint-staged", "--quiet"], comment = "the command of the Husky hook" },
+  { argv = ["git", "show", ":packages/app/index.ts"], comment = "the staged code has no semicolon" },
+]

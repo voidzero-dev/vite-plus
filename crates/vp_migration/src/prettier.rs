@@ -17,8 +17,10 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "--with-node-modules",
         "--require-pragma",
         "--insert-pragma",
+        "--bracket-spacing",
         "--no-bracket-spacing",
         "--single-quote",
+        "--semi",
         "--no-semi",
         "--jsx-single-quote",
         "--bracket-same-line",
@@ -135,6 +137,10 @@ mod tests {
         // Styling flags stripped
         assert_eq!(
             rewrite_prettier_script("prettier --write --single-quote --tab-width 4 ."),
+            "vp fmt ."
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --semi --bracket-spacing ."),
             "vp fmt ."
         );
         assert_eq!(rewrite_prettier_script("prettier --cache --write ."), "vp fmt .");

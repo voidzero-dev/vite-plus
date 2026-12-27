@@ -792,6 +792,104 @@ describe('Prettier migration', () => {
     expect(report.warnings).toEqual(warnings);
   });
 
+  async function migrateCommand(command: string, fmt: object) {
+    const rootPackage = { name: 'fixture', devDependencies: { prettier: '^3.0.0' } };
+    writeProjectFile('package.json', rootPackage);
+    writeProjectFile('.prettierrc.json', fmt);
+    writeProjectFile('packages/app/package.json', {
+      name: 'app',
+      scripts: { format: command },
+      'lint-staged': { '*.ts': ['eslint', command] },
+    });
+    writeProjectFile('packages/app/.lintstagedrc.json', { '*.ts': command });
+    mockRunCommandSilently.mockImplementation(async () => {
+      writeProjectFile('vite.config.ts', `export default ${JSON.stringify({ fmt })};`);
+      return { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    });
+    const report = createMigrationReport();
+    await migratePrettierToOxfmt(
+      projectPath,
+      false,
+      '.prettierrc.json',
+      [{ name: 'app', path: 'packages/app' }],
+      { silent: true, report },
+    );
+    const { scripts, 'lint-staged': staged } = readJsonFile(
+      path.join(projectPath, 'packages/app/package.json'),
+    );
+    const rules = readJsonFile(path.join(projectPath, 'packages/app/.lintstagedrc.json'));
+    return { commands: [scripts, staged, rules], report };
+  }
+
+  describe('with format options in a command', () => {
+    it.each([
+      ['--no-semi', { semi: false }],
+      ['--single-quote=false --tab-width 4', { tabWidth: 4 }],
+      ['--no-semi', { semi: false, overrides: [{ files: ['*.md'], options: { tabWidth: 4 } }] }],
+      ['--config ../../.prettierrc.json', { semi: false }],
+    ])('rewrites a command with %s for the settings %o', async (options, fmt) => {
+      const { commands, report } = await migrateCommand(`prettier --write ${options}`, fmt);
+
+      expect(commands).toEqual([
+        { format: 'vp fmt' },
+        { '*.ts': ['eslint', 'vp fmt'] },
+        { '*.ts': 'vp fmt' },
+      ]);
+      expect(readDevDependencies()).toEqual([]);
+      expect(report.warnings).toEqual([]);
+    });
+
+    it.each([
+      ['--no-semi', { semi: true }, 'has no --no-semi, and the fmt settings differ from it'],
+      ['--no-semi', {}, 'has no --no-semi, and the fmt settings differ from it'],
+      [
+        '--parser typescript --tab-width=2',
+        { tabWidth: 4 },
+        'has no --tab-width, and the fmt settings differ from it',
+      ],
+      [
+        '--no-semi',
+        { semi: false, overrides: [{ files: ['*.ts'], options: { semi: true } }] },
+        'has no --no-semi, and the fmt settings differ from it',
+      ],
+      ['--config other.json', {}, 'does not read other.json'],
+      ['--no-config', {}, 'has no --no-config'],
+    ])('keeps a command with %s for the settings %o', async (options, fmt, reason) => {
+      const command = `prettier --write ${options}`;
+      const { commands, report } = await migrateCommand(command, fmt);
+
+      expect(commands).toEqual([
+        { format: command },
+        { '*.ts': ['eslint', command] },
+        { '*.ts': command },
+      ]);
+      expect(readDevDependencies()).toEqual(['prettier']);
+      expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+      expect(report.warnings).toEqual(
+        [
+          'packages/app/package.json scripts "format"',
+          'packages/app/package.json lint-staged "*.ts"',
+          'packages/app/.lintstagedrc.json "*.ts"',
+        ].map((name) => `Kept prettier and its config for ${name}, because vp fmt ${reason}.`),
+      );
+    });
+
+    it('keeps a lint-staged file of a package with its own Prettier config', async () => {
+      writeProjectFile('packages/app/.prettierrc', { semi: false });
+      const { commands, report } = await migrateCommand('prettier --write', { semi: true });
+
+      expect(commands).toEqual([
+        { format: 'vp fmt' },
+        { '*.ts': ['eslint', 'vp fmt'] },
+        { '*.ts': 'prettier --write' },
+      ]);
+      expect(readDevDependencies()).toEqual(['prettier']);
+      expect(report.warnings).toEqual([
+        'Kept prettier and its config for packages/app/.lintstagedrc.json "*.ts", because vp fmt does not read packages/app/.prettierrc.',
+      ]);
+    });
+  });
+
   it.each([
     ['.lintstagedrc.json', '{ "*.ts": "prettier --write" } // invalid'],
     ['.lintstagedrc.json', '["prettier --write"]'],
