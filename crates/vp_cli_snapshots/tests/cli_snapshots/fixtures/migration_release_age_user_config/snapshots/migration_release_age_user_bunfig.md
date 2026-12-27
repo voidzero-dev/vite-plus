@@ -28,6 +28,9 @@ VITE+ - The Unified Toolchain for the Web
 • Package manager settings configured
 ! Warnings:
   - bunfig.toml is unchanged, because Bun reads only one `minimumReleaseAgeExcludes` list, and one here would hide your own. If the install rejects packages as too new, add them to your own list.
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file bunfig.toml`

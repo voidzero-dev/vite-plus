@@ -26,6 +26,7 @@ import { pack } from './resolve-pack.ts';
 import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
 import { errorMessage } from './utils/error.ts';
+import { globalCliFixedDir, invocationDir } from './utils/invocation-dir.ts';
 import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
 import { accent, errorMsg, log, noteMsg } from './utils/terminal.ts';
 import { CREATE_DLX, setUserAgent } from './utils/user-agent.ts';
@@ -105,11 +106,7 @@ async function runInProcess(command: InProcessCommand): Promise<void> {
 
 // Parse command line arguments
 let args = process.argv.slice(2);
-// Consume the global CLI's directory markers before running any user code.
-let explicitChdir = process.env.VP_EXPLICIT_CHDIR === '1';
-const invocationDir = explicitChdir ? process.env.VP_DEV_INVOCATION_DIR : process.cwd();
-delete process.env.VP_EXPLICIT_CHDIR;
-delete process.env.VP_DEV_INVOCATION_DIR;
+let explicitChdir = globalCliFixedDir;
 
 // Global `-C <dir>` flag: run as if vp was started in <dir>. The global Rust
 // CLI parses this itself and spawns bin.js with the target cwd already set;

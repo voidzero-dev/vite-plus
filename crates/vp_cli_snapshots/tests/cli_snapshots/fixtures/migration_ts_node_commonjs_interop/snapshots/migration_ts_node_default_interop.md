@@ -45,6 +45,9 @@ VITE+ - The Unified Toolchain for the Web
   - Kept ts-node in package.json scripts "cli": `default.ts` has runtime bindings from `./default.cjs` whose CommonJS interop or import/require resolution may change with `vpx`; migrate the bindings manually.
   - Kept ts-node in package.json scripts "register": `default.ts` has runtime bindings from `./default.cjs` whose CommonJS interop or import/require resolution may change with `vpx`; migrate the bindings manually.
   - Kept the ts-node devDependency in package.json: `scripts` in package.json still uses ts-node.
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json tsconfig.json default.cjs`

@@ -17,6 +17,7 @@ import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { cancelAndExit, confirm as promptConfirm } from '../utils/cli-prompts.ts';
 import { isForceOverrideMode, SETUP_VP_VERSION, VITE_PLUS_VERSION } from '../utils/constants.ts';
 import { writeEditorConfigs } from '../utils/editor.ts';
+import { invocationDir } from '../utils/invocation-dir.ts';
 import {
   hasPackageManagerDeclaration,
   hasVitePlusDependency,
@@ -120,6 +121,7 @@ import {
   refreshVitestV5Migration,
   retryPreservedOxlintConfigs,
   shouldSkipStagedMigrationForHooks,
+  suggestCheckAfterVitePlusUpdate,
   upgradeTypeScriptPrereleasePins,
   warnPackageLevelPrettier,
   warnRemovedToolUses,
@@ -812,7 +814,7 @@ function showMigrationSummary(options: {
   if (report.manualSteps.length > 0) {
     log(`${styleText('blue', '→')} Manual follow-up:`);
     for (const step of report.manualSteps) {
-      log(`  - ${step}`);
+      log(`  - ${step.replaceAll('\n', '\n    ')}`);
     }
   }
 }
@@ -2071,6 +2073,14 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     warnRemovedToolUses(initialDependencies, report);
     if (didMigrate || hasMigrationWarnings(report)) {
       clearMigrationProgress();
+      suggestCheckAfterVitePlusUpdate(workspaceInfoOptional, report, {
+        shellDir: invocationDir,
+        keptPrettier:
+          fullSetup &&
+          prettierProject.hasDependency &&
+          !!prettierProject.configFile &&
+          !prettierMigrated,
+      });
       showMigrationSummary({
         projectRoot: workspaceInfoOptional.rootDir,
         packageManager: packageManager ?? resolvedPackageManager,

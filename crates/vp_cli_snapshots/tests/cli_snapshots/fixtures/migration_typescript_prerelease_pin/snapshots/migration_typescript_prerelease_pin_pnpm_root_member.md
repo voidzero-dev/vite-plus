@@ -20,4 +20,7 @@ VITE+ - The Unified Toolchain for the Web
     typescript (packages/lib)  7.1.0-beta → 7.1.2
 ✓ Dependencies installed in <duration>
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
