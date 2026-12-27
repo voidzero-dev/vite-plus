@@ -3,9 +3,10 @@ import type { ResolveFnOutput } from 'node:module';
 import Module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { satisfies } from 'verkit';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ResolveFilename } from '../../../../oxc-node/packages/core/cjs-resolve.mjs';
 import { oxcNode } from '../../binding/index.js';
@@ -16,12 +17,14 @@ import {
   createHelperResolver,
   HELPER_MODULE_NAME,
   hideCjsHandler,
+  isCompiledToCommonJs,
   isSupportedNodeVersion,
   loadOxcNode,
   rejectLostFieldName,
   resolveWithOxcNode,
   withRequireAsyncModuleCode,
   runtimeHelperSpecifier,
+  runWithCommonJsLoader,
   SUPPORTED_NODE_RANGE,
   unsupportedNodeHint,
 } from '../script-hooks.ts';
@@ -547,6 +550,47 @@ describe('script hooks', () => {
     hideCjsHandler({ _extensions: others }, vi.fn<() => void>());
     expect(Object.getOwnPropertyDescriptor(others, '.cjs')).toHaveProperty('value', wrapped);
   });
+
+  // 22.18 to 22.22.2 keep ES modules, and 24.11.0 has `withLoader()` in the off-thread hooks.
+  it.runIf(canRegisterSyncHooks(process.versions.node))(
+    'has the CommonJS loader run what oxc-node compiled to CommonJS, and nothing else',
+    () => {
+      const source = 'export const a: number = 1;\n';
+      const dir = project({
+        'package.json': '{ "type": "commonjs" }',
+        'tsconfig.json': '{ "compilerOptions": { "module": "commonjs" } }',
+        'a.ts': source,
+        'esm/package.json': '{ "type": "module" }',
+        'esm/a.ts': source,
+      });
+      const load = (file: string, format: string) =>
+        loadOxcNode().load(
+          pathToFileURL(path.join(dir, file)).href,
+          { format, conditions: ['node', 'import'], importAttributes: {} },
+          () => ({ format, source, shortCircuit: true }),
+          HELPER_MODULE_NAME,
+        );
+      const marked = { shouldBeReloadedByCJSLoader: true };
+
+      const compiled = load('a.ts', 'commonjs');
+      expect(compiled.format).toBe('commonjs');
+      assert(typeof compiled.source === 'string');
+      expect(isCompiledToCommonJs(compiled.source)).toBe(true);
+      expect(runWithCommonJsLoader({ ...compiled })).toEqual({ ...compiled, ...marked });
+      // A hook of the user added code.
+      const changed = { ...compiled, source: `${compiled.source}\nglobalThis.a = 1;\n` };
+      expect(runWithCommonJsLoader({ ...changed })).toEqual({ ...changed, ...marked });
+
+      const esm = load('esm/a.ts', 'module');
+      expect(esm.format).toBe('module');
+      expect(runWithCommonJsLoader({ ...esm })).toEqual(esm);
+      // The text of the mark in a file of the user.
+      for (const code of ['// Compiled by @oxc-node/core', 'a;\n// Compiled by @oxc-node/core']) {
+        expect(isCompiledToCommonJs(code)).toBe(false);
+      }
+      expect(isCompiledToCommonJs(null)).toBe(false);
+    },
+  );
 
   it("gives require() of a module with top-level await Node.js' error code", () => {
     const tla = new Error(

@@ -8,6 +8,7 @@ import type { InitializeHook, LoadHook, ResolveHook } from 'node:module';
 import type { MessagePort } from 'node:worker_threads';
 import { isMainThread, MessageChannel } from 'node:worker_threads';
 
+import { withLoader } from '../../../oxc-node/packages/core/compiled-file.mjs';
 import type { FrozenTsconfig } from '../binding/index.js';
 import {
   HELPER_MODULE_NAME,
@@ -28,11 +29,13 @@ if (!isMainThread) {
 const resolveHook: ResolveHook = (specifier, context, nextResolve) =>
   resolveWithOxcNode(oxcNode, specifier, context, nextResolve);
 
-const loadHook: LoadHook = async (url, context, nextLoad) => {
+// `withLoader` matters on Node.js 24.11.0 only: the other releases that use these hooks keep ES
+// modules. It does what `runWithCommonJsLoader` does for the in-thread hooks.
+const loadHook: LoadHook = withLoader(async (url, context, nextLoad) => {
   const result = await oxcNode.load(url, context, nextLoad, HELPER_MODULE_NAME);
   rejectLostFieldName(url, result.source);
   return result;
-};
+});
 
 /** Under watch mode, the hooks wrapped to report what each call read or looked for. */
 let watchHooks: { resolve: ResolveHook; load: LoadHook } | undefined;
