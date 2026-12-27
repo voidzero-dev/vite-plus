@@ -28,10 +28,11 @@ function readPackageJson(directory: string): JsonObject {
 }
 
 // A Vite command that serves or builds a client app, as in `vp build`,
-// `vite build`, or `vite` with options or a root. Not `vp run build`, which
-// names a task, or `vite-node` and `vitepress`.
+// `vite build`, or `vite` with options or a root. `vp -C . build` names the app
+// of a workspace root. Not `vp run build`, which names a task, or `vite-node`
+// and `vitepress`.
 const CLIENT_APP_COMMAND =
-  /(?:^|[\s;&|("'])(?:vp|vite-plus)\s+(?:dev|build|preview)\b|(?:^|[\s;&|("'])vite(?=["']|\s*$|\s*[;&|)]|\s+(?:dev|serve|build|preview)\b|\s+[-./])/;
+  /(?:^|[\s;&|("'])(?:vp|vite-plus)\s+(?:-C\s*\.\s+)?(?:dev|build|preview)\b|(?:^|[\s;&|("'])vite(?=["']|\s*$|\s*[;&|)]|\s+(?:dev|serve|build|preview)\b|\s+[-./])/;
 
 /** Packages that render in a browser, or that build an app for one with Vite. */
 const CLIENT_PACKAGE =

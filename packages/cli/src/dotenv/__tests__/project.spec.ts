@@ -48,6 +48,9 @@ describe('clientPrefixes', () => {
     for (const command of [
       'vp dev',
       'vp build && vp preview',
+      // The migration writes these in a workspace root.
+      'vp -C . dev',
+      'tsc && vp -C . build',
       'vite build',
       'vite',
       'vite --port 3000',
@@ -73,6 +76,9 @@ describe('clientPrefixes', () => {
       'vp test',
       'vitest run',
       'vp run build',
+      'vp -C apps/web build',
+      'vp -C .. build',
+      'vp -C . run build',
       'vitepress dev',
       'vite-node a.ts',
     ]) {
