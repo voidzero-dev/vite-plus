@@ -374,6 +374,26 @@ describe('script hooks', () => {
     expect(runsCommonJsSource('26.2.0')).toBe(true);
   });
 
+  it('asks Node.js for a file that oxc-node found only when another hook can see it', () => {
+    const root = project({ 'package.json': '{ "type": "module" }', 'value.ts': 'export {};\n' });
+    const url = pathToFileURL(path.join(root, 'value.ts')).href;
+    const context = {
+      conditions: ['node', 'import'],
+      importAttributes: {},
+      parentURL: pathToFileURL(path.join(root, 'main.ts')).href,
+    };
+    for (const [name, calls] of [
+      ['createResolve', 1],
+      ['createLastResolve', 0],
+    ] as const) {
+      const nextResolve = vi.fn<(specifier: string) => { url: string }>((specifier) => ({
+        url: specifier,
+      }));
+      expect(loadOxcNode()[name]('./value', context, nextResolve)).toMatchObject({ url });
+      expect(nextResolve).toHaveBeenCalledTimes(calls);
+    }
+  });
+
   it('maps oxc-node runtime helpers to @oxc-project/runtime', () => {
     expect(runtimeHelperSpecifier(`${HELPER_MODULE_NAME}/helpers/defineProperty`)).toBe(
       '@oxc-project/runtime/helpers/defineProperty',

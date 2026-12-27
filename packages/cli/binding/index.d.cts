@@ -5123,6 +5123,18 @@ export declare namespace oxcNode {
     constructor(cwd?: string | undefined | null, helperModuleName?: string | undefined | null);
     transform(path: string, source: string | Uint8Array): oxcNode.TransformOutput;
   }
+  /**
+   * `createResolve` for the hook that runs last: a file that oxc-node finds is then the answer,
+   * and Node.js does not resolve it a second time. See `isFirstPreload`.
+   */
+  export function createLastResolve(
+    specifier: string,
+    context: ResolveContext,
+    nextResolve: (
+      arg0: string,
+      arg1?: ResolveContext | undefined | null,
+    ) => ResolveFnOutput | Promise<ResolveFnOutput>,
+  ): ResolveFnOutput | Promise<ResolveFnOutput>;
   export function createResolve(
     specifier: string,
     context: ResolveContext,
@@ -5140,6 +5152,12 @@ export declare namespace oxcNode {
     path?: string | undefined | null,
     source?: string | undefined | null,
   ): void;
+  /**
+   * Whether one of `names`, each a way to name a module after `--require` or `--import`, is the
+   * first module that Node.js preloads, so that no other code registered hooks before it. Only
+   * for the main thread.
+   */
+  export function isFirstPreload(names: Array<string>): boolean;
   export function load(
     url: string,
     context: LoadContext,

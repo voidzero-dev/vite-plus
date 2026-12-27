@@ -123,6 +123,8 @@ steps = [
   { argv = ["vpx", "--no-warnings", "--experimental-loader", "./hooks.mjs", "./errors.ts"], envs = [["VP_NODE_VERSION", "24.11.0"]] },
   { argv = ["vpx", "--no-warnings", "--experimental-loader", "./hooks.mjs", "./errors.ts"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
   { argv = ["vpx", "--no-warnings", "--experimental-loader", "./hooks.mjs", "./errors.ts"], envs = [["VP_NODE_VERSION", "26.12.1"]] },
+  { argv = ["vpx", "./import-message.ts"], envs = [["NODE_OPTIONS", "--require ./older-hook.cjs"]], comment = "A hook that is older than the hooks of the loader gets the file that the loader found" },
+  { argv = ["vpx", "./import-message.ts"], envs = [["NODE_OPTIONS", "--require ./older-hook.cjs"], ["VP_NODE_VERSION", "26.12.1"]] },
 ]
 
 [[case]]
