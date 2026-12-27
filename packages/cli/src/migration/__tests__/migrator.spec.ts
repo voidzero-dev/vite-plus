@@ -13966,6 +13966,8 @@ describe('source-tree scan read amplification (#2420)', () => {
     ['a dependency', true, { dependencies: { vitest: '^4.0.0' } }, {}],
     ['a peer dependency', true, { peerDependencies: { vitest: '^4.0.0' } }, {}],
     ['types from a config of the root', false, {}, { extends: '../../tsconfig.base.json' }],
+    ['types from a config that the root does not scan', true, {}, { extends: '../../unit.json' }],
+    ['types from a skipped directory', true, {}, { extends: '../../build/tsconfig.json' }],
     ['types from a config of another package', true, {}, { extends: '../tsconfig/unit.json' }],
     ['types from a referenced config', true, {}, { references: [{ path: './unit.json' }] }],
     ['no import in the file', true, {}, {}, ''],
@@ -13980,10 +13982,13 @@ describe('source-tree scan read amplification (#2420)', () => {
       `${imports}declare module 'vitest' {\nexport interface A {}\n}\n`,
     );
     fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify(tsconfig));
-    writePkgAt(tmpDir, { name: 'root' });
+    writePkgAt(tmpDir, { name: 'root', workspaces: ['packages/*'] });
     writePkgAt(path.join(tmpDir, 'packages/tsconfig'), { name: 'tsconfig' });
+    fs.mkdirSync(path.join(tmpDir, 'build'));
     for (const file of [
       'tsconfig.base.json',
+      'unit.json',
+      'build/tsconfig.json',
       'packages/tsconfig/unit.json',
       'packages/a/unit.json',
     ]) {
@@ -13996,6 +14001,21 @@ describe('source-tree scan read amplification (#2420)', () => {
     expect(sourceTreeReferencesRetainedVitestModule(dir, createPackageSourceScanCache())).toBe(
       expected,
     );
+  });
+
+  it('keeps Vitest for types from a config above a project that is not in the workspace', () => {
+    const dir = path.join(tmpDir, 'examples/a');
+    writePkgAt(tmpDir, { name: 'root', workspaces: ['packages/*'] });
+    writePkgAt(dir, { name: 'a' });
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.base.json'),
+      JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } }),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'tsconfig.json'),
+      JSON.stringify({ extends: '../../tsconfig.base.json' }),
+    );
+    expect(sourceTreeReferencesRetainedVitestModule(dir)).toBe(true);
   });
 
   it.each([

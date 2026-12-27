@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  findMonorepoRoot,
   findRetainedOxcPackages,
   findRetainedVitestPackages,
   GitignoreMatcher,
@@ -554,12 +555,28 @@ function tsconfigListsVitestTypes(
     return Array.from(withReferencedConfigs(files)).some((file) => {
       const source =
         findPackageDir(path.dirname(file)) === projectPath && findVitestTypesConfig(file);
-      const owner = source && findPackageDir(path.dirname(source));
-      // TypeScript also finds the `vitest` of a package above, which keeps it for its config.
-      return owner && (owner === projectPath || !projectPath.startsWith(owner + path.sep));
+      return source && !isKeptByWorkspaceRoot(projectPath, source);
     });
   };
   return scan ? (scan.tsconfigListsVitestTypes ??= listsVitestTypes()) : listsVitestTypes();
+}
+
+/**
+ * Whether the workspace root keeps `vitest` for this config, because the scan of the root reads it.
+ * TypeScript then also finds that `vitest` from the packages below.
+ */
+function isKeptByWorkspaceRoot(projectPath: string, tsconfigPath: string): boolean {
+  const { dir, base } = path.parse(tsconfigPath);
+  const root = findPackageDir(dir);
+  return (
+    projectPath.startsWith(root + path.sep) &&
+    ANY_TSCONFIG_FILE_RE.test(base) &&
+    !path
+      .relative(root, dir)
+      .split(path.sep)
+      .some((name) => VITEST_SCAN_SKIP_DIRS.has(name)) &&
+    findMonorepoRoot(projectPath) === root
+  );
 }
 
 function* tsconfigFilesOf(projectPath: string, scan?: PackageSourceScan): Generator<string> {
