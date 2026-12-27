@@ -1,0 +1,1 @@
+test('global', ({ user }) => user);

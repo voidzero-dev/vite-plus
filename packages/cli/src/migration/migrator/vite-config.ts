@@ -74,6 +74,7 @@ import {
   hasDirectVitePlusInstallEntry,
   hasMergedConfigMarker,
   oxlintMigrationMarker,
+  planVitestDeclarations,
   prepareOxlintConfigs,
   rewriteViteConfigArgs,
   resolveOxlintConfigExtends,
@@ -7388,19 +7389,26 @@ export function rewriteAllImports(
     manualWarnings?: Array<string>;
   } = {},
 ): boolean {
+  const declarationPlan = planVitestDeclarations(projectPath, options);
   const result = rewriteImportsInDirectory(
     projectPath,
     options.preserveNuxtVitestImports ?? true,
     options.oxlintOwnerDirs ?? [],
     options.importRuleConfig,
     options.projectPaths,
+    declarationPlan.kept,
   );
   const modified = result.modifiedFiles.length;
   const preserved = result.preservedVitestFiles.length;
   const errors = result.errors.length;
 
-  for (const { path: filePath, message } of result.warnings) {
-    const warning = `${displayRelative(filePath)}: ${message}`;
+  const warnings = [
+    ...declarationPlan.warnings,
+    ...result.warnings.map(
+      ({ path: filePath, message }) => `${displayRelative(filePath)}: ${message}`,
+    ),
+  ];
+  for (const warning of warnings) {
     if (options.manualWarnings) {
       options.manualWarnings.push(warning);
     } else {
