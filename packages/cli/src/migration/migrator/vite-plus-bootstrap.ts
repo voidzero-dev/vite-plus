@@ -27,11 +27,11 @@ import {
   ensurePnpmVitestVitePeer,
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
+  collectFormatterUsage,
   collectProviderSourceModes,
   collectVitestEcosystemInstallDependencyNames,
   createCatalogDependencyResolver,
   createPackageSourceScanCache,
-  detectPrettierProject,
   ensurePackageJsonOverrides,
   ensurePnpmWorkspacePackages,
   findYarnWorkspaceHoisting,
@@ -1571,17 +1571,21 @@ function getCheckFixArgs(
 
   // `packages` lacks the packages without a name, but `vp check` formats them too.
   const packageJsonPaths = findPackageJsonFilesFromPatterns(workspacePatterns, rootDir);
-  const dirs = [rootDir, ...packageJsonPaths.map((file) => path.dirname(file))];
-  const hasPrettier = dirs.some((dir) => detectPrettierProject(dir).hasDependency);
+  const usages = [rootDir, ...packageJsonPaths.map((file) => path.dirname(file))].map(
+    collectFormatterUsage,
+  );
+  const hasPrettier = usages.some((usage) => usage.hasPrettier);
   const migrated = report.prettierMigrated;
   // This counts even if `fmt` settings or the default commit hook make `usesPrettier` false. After
   // the conversion, only a command that still writes with Prettier formats the project.
-  const runsPrettier = dirs.some((dir) => findFormatterInCommands(dir, migrated) === 'prettier');
+  const runsPrettier = usages.some(
+    (usage) => findFormatterInCommands(usage, migrated) === 'prettier',
+  );
   const needsPrettier =
     report.prettierConfigKept ||
     (migrated
       ? hasPrettier && runsPrettier
-      : runsPrettier || (hasPrettier && dirs.some(usesPrettier)));
+      : runsPrettier || (hasPrettier && usages.some(usesPrettier)));
   if (needsPrettier) {
     return lints ? 'check --fix --no-fmt' : undefined;
   }

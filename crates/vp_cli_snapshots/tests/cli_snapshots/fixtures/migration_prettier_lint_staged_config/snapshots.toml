@@ -1,0 +1,21 @@
+[[case]]
+name = "migration_prettier_lint_staged_config_upgrade"
+vp = "global"
+comment = "Prettier runs only in the lint-staged config file of a workspace package"
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--strict"],
+  { argv = ["vp", "check", "--fix", "--no-fmt"], comment = "the suggested command keeps the Prettier formatting of the package" },
+  ["vpt", "print-file", "packages/app/index.ts"],
+]
+
+[[case]]
+name = "migration_prettier_lint_staged_config_full"
+vp = "global"
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", ".prettierrc.json", '{ "semi": false }'], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-agent"], comment = "the rule must not run Prettier after its removal" },
+  ["vpt", "print-file", "package.json"],
+  ["vpt", "print-file", "packages/app/.lintstagedrc.json"],
+]

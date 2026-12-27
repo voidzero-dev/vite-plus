@@ -756,6 +756,72 @@ describe('Prettier migration', () => {
     expect(report.prettierMigrated).toBe(true);
   });
 
+  it.each([
+    ['rewrites the rules', 'prettier --write', 'vp fmt', []],
+    [
+      'keeps Prettier for the rules',
+      'prettier --write --check-ignore-pragma',
+      'prettier --write --check-ignore-pragma',
+      [
+        'Kept prettier and its config for packages/app/.lintstagedrc.json "*.ts", because vp fmt has no --check-ignore-pragma and would format files marked @noformat or @noprettier.',
+      ],
+    ],
+  ])('%s in a lint-staged file of a workspace package', async (_, command, expected, warnings) => {
+    writeProjectFile('.prettierrc.json', { semi: false });
+    writeProjectFile('packages/app/package.json', { name: 'app' });
+    writeProjectFile('packages/app/.lintstagedrc.json', { '*.ts': command });
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    });
+    const report = createMigrationReport();
+
+    await migratePrettierToOxfmt(
+      projectPath,
+      false,
+      '.prettierrc.json',
+      [{ name: 'app', path: 'packages/app' }],
+      { silent: true, report },
+    );
+
+    expect(readJsonFile(path.join(projectPath, 'packages/app/.lintstagedrc.json'))).toEqual({
+      '*.ts': expected,
+    });
+    expect(readDevDependencies().includes('prettier')).toBe(expected === command);
+    expect(report.warnings).toEqual(warnings);
+  });
+
+  it.each([
+    ['.lintstagedrc.json', '{ "*.ts": "prettier --write" } // invalid'],
+    ['.lintstagedrc.json', '["prettier --write"]'],
+    ['.lintstagedrc', "'*.md': markdownlint --fix\n"],
+    ['lint-staged.config.js', "export default { '*.md': 'markdownlint --fix' };"],
+  ])('leaves %s of a workspace package alone: %s', async (file, content) => {
+    writeProjectFile('.prettierrc.json', { semi: false });
+    writeProjectFile('packages/app/package.json', { name: 'app' });
+    writeProjectFile(`packages/app/${file}`, content);
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(
+        projectPath,
+        false,
+        '.prettierrc.json',
+        [{ name: 'app', path: 'packages/app' }],
+        { silent: true, report },
+      ),
+    ).resolves.toBe('migrated');
+
+    expect(fs.readFileSync(path.join(projectPath, 'packages/app', file), 'utf8')).toBe(content);
+    expect(report.warnings).toEqual([]);
+  });
+
   it('keeps Prettier and its config for commands that check ignore pragmas', async () => {
     fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
     writeProjectFile('package.json', {

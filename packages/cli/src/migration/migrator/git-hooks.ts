@@ -27,8 +27,8 @@ import { findGitRoot } from '../../utils/git.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { readYamlFile } from '../../utils/yaml.ts';
-import { detectConfigs } from '../detector.ts';
 import {
+  collectFormatterUsage,
   findFormatterInCommands,
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
@@ -641,7 +641,7 @@ export function installGitHooks(
     } else {
       const stagedConfig =
         pkg['lint-staged'] ??
-        (formatsWithPrettier(projectPath, pkg, prettierMigrated, report?.prettierConfigKept)
+        (formatsWithPrettier(projectPath, prettierMigrated, report?.prettierConfigKept)
           ? NO_FMT_STAGED_CONFIG
           : DEFAULT_STAGED_CONFIG);
       // Keep the commands of tools the package still declares at runtime, as in its scripts.
@@ -934,29 +934,23 @@ const DEFAULT_STAGED_CONFIG = { '*': 'vp check --fix' };
 const NO_FMT_STAGED_CONFIG = { '*': 'vp check --fix --no-fmt' };
 
 /** Whether Prettier still formats the root project, so that Oxfmt would undo its formatting. */
-function formatsWithPrettier(
-  projectPath: string,
-  pkg: DependencyBag,
-  migrated: boolean,
-  configKept = false,
-): boolean {
-  const formatter = findFormatterInCommands(projectPath, migrated);
+function formatsWithPrettier(projectPath: string, migrated: boolean, configKept = false): boolean {
+  const usage = collectFormatterUsage(projectPath);
+  const formatter = findFormatterInCommands(usage, migrated);
   if (formatter === 'oxfmt') {
     return false;
   }
-  const hasPrettier = !!(pkg.devDependencies?.prettier || pkg.dependencies?.prettier);
   const isUsed = migrated
     ? // The conversion keeps the package for the commands that need it.
-      hasPrettier && formatter
-    : formatter || (hasPrettier && (configKept || usesPrettier(projectPath)));
+      usage.hasPrettier && formatter
+    : formatter || (usage.hasPrettier && (configKept || usesPrettier(usage)));
   if (!isUsed) {
     return false;
   }
-  const { viteConfig } = detectConfigs(projectPath);
-  if (!viteConfig) {
+  if (!usage.viteConfigPath) {
     return true;
   }
-  const settings = readLiteralConfig(path.join(projectPath, viteConfig), ['check']);
+  const settings = readLiteralConfig(usage.viteConfigPath, ['check']);
   // `null`: only running the config tells what it sets. `--no-fmt` fails if `check` turns off lint.
   return settings === '{}';
 }
