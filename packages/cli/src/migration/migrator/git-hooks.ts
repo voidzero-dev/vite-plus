@@ -45,6 +45,7 @@ import type { DependencyBag, KeptOxcTools } from './shared.ts';
 import { rewriteScriptMap } from './shared.ts';
 import {
   getCommandStartIndex,
+  infoMigration,
   LINT_STAGED_ALL_CONFIG_FILES,
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
@@ -138,9 +139,10 @@ export function listExistingViteHookNames(projectPath: string): Array<string> {
 }
 
 /** Full setup requires project hooks, a refresh lifecycle, and a current,
- * executable dispatcher selected by core.hooksPath at the repository root. */
+ * executable dispatcher selected by core.hooksPath at the repository root.
+ * Migration adds no hook for an uncertain `staged` value, so none is required then. */
 export function isViteHooksSetupComplete(projectPath: string): boolean {
-  if (!hasExistingViteHooksPolicy(projectPath)) {
+  if (!hasExistingViteHooksPolicy(projectPath) && !findUncertainStagedConfig(projectPath)) {
     return false;
   }
   const packageJsonPath = path.join(projectPath, 'package.json');
@@ -191,6 +193,7 @@ interface VpConfigHookCommand {
   args: Array<LiteralCommandToken>;
   /** Where the command ends in the script. */
   end: number;
+  hooksDir?: string;
   hooksEnabled: boolean;
 }
 
@@ -245,6 +248,7 @@ function vpConfigHookCommands(
       result.push({
         args,
         end: tokens.at(-1)?.end ?? 0,
+        hooksDir: parsed.value.hooksDir,
         hooksEnabled: parsed.value.hooks !== false,
       });
     }
@@ -271,6 +275,20 @@ function enableVpConfigHooks(script: string): string | null {
 }
 
 const HOOK_LIFECYCLE_SCRIPTS = ['prepare', 'postinstall'];
+
+/**
+ * Find the `vp config` with which the project installs the hook dispatcher itself. The
+ * installs of a migration skip it, but a later command in the script can need
+ * `core.hooksPath`, so migration must do the same setup.
+ */
+function findProjectHooksCommand(projectPath: string): VpConfigHookCommand | undefined {
+  const { scripts }: { scripts?: Record<string, string> } = readJsonFile(
+    path.join(projectPath, 'package.json'),
+  );
+  return HOOK_LIFECYCLE_SCRIPTS.flatMap((name) =>
+    vpConfigHookCommands(scripts?.[name], { anyHooksDir: true }),
+  ).find(({ hooksEnabled }) => hooksEnabled);
+}
 
 /**
  * Add `--no-hooks` to each `vp config` that an install runs, so that later
@@ -556,7 +574,8 @@ export function preflightGitHooksSetup(
   const uncertainConfig = hasExistingViteHooksPolicy(projectPath)
     ? undefined
     : findUncertainStagedConfig(projectPath);
-  if (uncertainConfig) {
+  // The project can still need the dispatcher, but only a Git repository can have one.
+  if (uncertainConfig && !(gitRoot && findProjectHooksCommand(projectPath))) {
     return `Skipped git hooks setup because \`staged\` in ${uncertainConfig} does not have its rules written in place. Without rules, each commit fails. Write the rules there, or add a hook that runs \`vp staged\` only when there are rules, see ${documentationUrl('/guide/commit-hooks#vp-staged')}`;
   }
   return null;
@@ -579,6 +598,7 @@ export function shouldSkipStagedMigrationForHooks(
     !shouldSetupHooks ||
     hasExistingViteHooksPolicy(projectPath) ||
     preflightGitHooksSetup(projectPath, packageManager, packages) !== null ||
+    findUncertainStagedConfig(projectPath) !== undefined ||
     checkIgnoresSettings(
       workspace,
       keptTools ?? findKeptOxcTools(workspace, { merges: 'all', connected: false }),
@@ -614,6 +634,21 @@ export function installGitHooks(
 
   const hooksDir = '.vite-hooks';
   const hasExistingHookPolicy = hasExistingViteHooksPolicy(projectPath);
+
+  // The preflight accepts such a value only if the project itself installs the dispatcher.
+  const uncertainConfig = hasExistingHookPolicy
+    ? undefined
+    : findUncertainStagedConfig(projectPath);
+  if (uncertainConfig) {
+    if (!installDispatcher(projectPath, silent, report, findProjectHooksCommand(projectPath))) {
+      return false;
+    }
+    infoMigration(
+      `Migration added no pre-commit hook, because \`staged\` in ${uncertainConfig} does not have its rules written in place. If the project needs one, add a hook that runs \`vp staged\` only when there are rules, see ${documentationUrl('/guide/commit-hooks#vp-staged')}`,
+      report,
+    );
+    return true;
+  }
 
   // Resolve the staged rules before installing a lifecycle script or dispatcher.
   let migratedScripts: Record<string, string> | undefined;
@@ -722,35 +757,52 @@ export function installGitHooks(
     return true;
   }
 
-  // Install git hooks via vp config (--no-agent to skip agent setup, handled by migration)
-  const { command, args } = getVpCommand(['config', '--no-agent']);
+  if (!installDispatcher(projectPath, silent, report)) {
+    return false;
+  }
+  if (!hasExistingHookPolicy) {
+    removeReplacedStagedPackage(packageJsonPath);
+  }
+  return true;
+}
+
+/** Install the hook dispatcher through `vp config`, in the directory of the project's own command. */
+function installDispatcher(
+  projectPath: string,
+  silent: boolean,
+  report: MigrationReport | undefined,
+  { hooksDir }: Pick<VpConfigHookCommand, 'hooksDir'> = {},
+): boolean {
+  // --no-agent skips the agent setup, which migration handles.
+  const { command, args } = getVpCommand([
+    'config',
+    '--no-agent',
+    ...(hooksDir === undefined ? [] : ['--hooks-dir', hooksDir]),
+  ]);
   const configResult = spawn.sync(command, args, {
     cwd: projectPath,
     stdio: 'pipe',
   });
-  if (configResult.status === 0) {
-    // vp config outputs skip/info messages to stdout via log().
-    // An empty message means hooks were installed successfully;
-    // any non-empty output indicates a skip (HUSKY=0, hooksPath
-    // already set, .git not found, etc.).
-    const stdout = configResult.stdout?.toString().trim() ?? '';
-    if (stdout) {
-      warnMigration(`Git hooks not configured — ${stdout}`, report);
-      return false;
-    }
-    if (!hasExistingHookPolicy) {
-      removeReplacedStagedPackage(packageJsonPath);
-    }
-    if (report) {
-      report.gitHooksConfigured = true;
-    }
-    if (!silent) {
-      promptLog.success('✔ Git hooks configured');
-    }
-    return true;
+  if (configResult.status !== 0) {
+    warnMigration('Failed to install git hooks', report);
+    return false;
   }
-  warnMigration('Failed to install git hooks', report);
-  return false;
+  // vp config outputs skip/info messages to stdout via log().
+  // An empty message means hooks were installed successfully;
+  // any non-empty output indicates a skip (HUSKY=0, hooksPath
+  // already set, .git not found, etc.).
+  const stdout = configResult.stdout?.toString().trim() ?? '';
+  if (stdout) {
+    warnMigration(`Git hooks not configured — ${stdout}`, report);
+    return false;
+  }
+  if (report) {
+    report.gitHooksConfigured = true;
+  }
+  if (!silent) {
+    promptLog.success('✔ Git hooks configured');
+  }
+  return true;
 }
 
 // A caller can pass options such as --config to an otherwise bare lint-staged script.

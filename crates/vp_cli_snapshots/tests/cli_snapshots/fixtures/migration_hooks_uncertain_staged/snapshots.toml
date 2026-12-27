@@ -14,3 +14,35 @@ steps = [
   { argv = ["git", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "test"], comment = "the commit should succeed with the hook" },
   { argv = ["git", "config", "core.hooksPath"] },
 ]
+
+[[case]]
+name = "migration_hooks_uncertain_staged_lifecycle"
+vp = "global"
+comment = "The project already runs `vp config`, and the next command of its `prepare` script fails without `core.hooksPath`."
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '''
+{
+  "name": "migration-hooks-uncertain-staged-lifecycle",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare": "vp config --hooks-dir .vite-hooks && git config core.hooksPath"
+  },
+  "devDependencies": {
+    "vite-plus": "latest"
+  },
+  "packageManager": "pnpm@12.11.2"
+}
+'''], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks", "--no-agent", "--no-editor"], comment = "the install should pass, and no pre-commit hook is added" },
+  { argv = ["git", "config", "--local", "core.hooksPath"] },
+  { argv = ["vpt", "list-dir", ".vite-hooks"] },
+  { argv = ["git", "add", "vite.config.ts"], snapshot = false },
+  { argv = ["git", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test"], comment = "the commit should succeed" },
+  { argv = ["vp", "migrate", "--no-interactive", "--full", "--no-agent", "--no-editor"], comment = "the next migration has nothing to set up" },
+]

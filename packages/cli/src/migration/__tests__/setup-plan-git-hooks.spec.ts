@@ -257,6 +257,20 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
       expectNoHooksPrompt();
     });
 
+    it('needs no hook file if migration cannot add one for the staged value', async () => {
+      const hooksDir = path.join(tmpDir, '.vite-hooks');
+      fs.rmSync(path.join(hooksDir, 'commit-msg'));
+      fs.rmSync(path.join(hooksDir, 'pre-commit'));
+      const configPath = path.join(tmpDir, 'vite.config.ts');
+      fs.writeFileSync(configPath, 'export default { staged: createRules() };\n');
+
+      expect((await collect({ interactive: false })).shouldSetupHooks).toBe(false);
+      expect(mockLog).toHaveBeenCalledWith(skipMessage);
+
+      fs.writeFileSync(configPath, "export default { staged: { '*': 'vp check --fix' } };\n");
+      expect((await collect({ interactive: false })).shouldSetupHooks).toBe(true);
+    });
+
     it.each([true, false])('honors --hooks=%s when setup is complete', async (hooks) => {
       const plan = await collect({ interactive: true, hooks });
 
