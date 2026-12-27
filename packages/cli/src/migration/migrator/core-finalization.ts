@@ -5,6 +5,7 @@ import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
   hasConfigKey,
+  listShellCommands,
   parseLiteralCommands,
   rewriteScripts,
 } from '../../../binding/index.js';
@@ -182,62 +183,98 @@ export function rewriteCoreScriptsObject(
   if (!pkg.scripts) {
     return undefined;
   }
-  const rewrite = (scripts: Record<string, string>, keptTools?: ReadonlySet<string>) => {
-    const yaml = scriptRulesYamlForPackage(pkg, keepsLintStaged, keptTools);
-    const rules = onlyOxc ? splitRuleDocuments(yaml).filter(isOxcRule).join('\n') : yaml;
-    return rewriteScriptMap(scripts, (serialized) => rewriteScripts(serialized, rules));
-  };
-  const updated = rewrite(pkg.scripts, kept?.byProject.get(projectPath));
+  const yaml = scriptRulesYamlForPackage(pkg, keepsLintStaged);
+  const rules = onlyOxc ? splitRuleDocuments(yaml).filter(isOxcRule).join('\n') : yaml;
+  const rewrite = (scripts: Record<string, string>) =>
+    rewriteScriptMap(scripts, (serialized) => rewriteScripts(serialized, rules));
   if (!kept?.byProject.size) {
-    return updated;
+    return rewrite(pkg.scripts);
   }
-  // A command after `cd` reads the config of the package in that directory.
-  const moved: Record<string, string> = {};
-  for (const [name, script] of Object.entries(pkg.scripts)) {
-    const commands = parseCommandDirectories(script, projectPath);
-    if (commands) {
-      const edits = commands.flatMap(({ start, end, dir }) => {
-        const text = rewrite({ _: script.slice(start, end) }, kept.inDirectory(dir))?._;
-        return text === undefined ? [] : [{ start, end, text }];
-      });
-      moved[name] = applyTextEdits(script, edits);
-    }
-  }
-  const scripts = { ...(updated ?? pkg.scripts), ...moved };
-  return Object.entries(scripts).some(([name, script]) => script !== pkg.scripts?.[name])
-    ? scripts
-    : undefined;
+  // The rules do not know the name of a hidden tool, so they leave its command alone.
+  const hidden = Object.fromEntries(
+    Object.entries(pkg.scripts).map(([name, script]) => [
+      name,
+      hideKeptTools(script, projectPath, kept),
+    ]),
+  );
+  const updated = rewrite(hidden);
+  return (
+    updated &&
+    Object.fromEntries(
+      Object.entries(updated).map(([name, script]) => [name, showKeptTools(script)]),
+    )
+  );
 }
 
-/** The commands of a script that uses `cd`, or `undefined` if migration cannot follow it. */
-function parseCommandDirectories(
+const OXC_TOOL_WORD = /(?<![\w./@-])(?:oxlint|oxfmt)(?![\w./@-])/g;
+const HIDDEN_PREFIX = '__vp_kept_';
+
+/**
+ * The names `oxlint` and `oxfmt` in a script, in source order, with the directory in which the
+ * command runs. The directory is `undefined` after a `cd` that migration cannot follow.
+ */
+function listOxcToolWords(
   script: string,
   projectPath: string,
-): Array<{ start: number; end: number; dir: string; words: Array<string> }> | undefined {
-  const segments = typeof script === 'string' ? parseLiteralCommands(script, true) : undefined;
-  if (!segments) {
-    return undefined;
+): Array<{ name: string; dir: string | undefined }> {
+  const words: Array<{ name: string; dir: string | undefined }> = [];
+  // Number the names, because `listShellCommands` returns no positions.
+  const numbered = script.replaceAll(OXC_TOOL_WORD, (name) => {
+    words.push({ name, dir: projectPath });
+    return `${name}__${words.length - 1}`;
+  });
+  if (words.length === 0 || !/\b(?:cd|pushd|popd)\b/.test(script)) {
+    return words;
   }
-  const { cwds, hasDirectoryChange } = computeSegmentCwds(script, segments, projectPath);
-  return hasDirectoryChange
-    ? segments.map((tokens, index) => ({
-        start: tokens[0].start,
-        end: tokens.at(-1)?.end ?? tokens[0].end,
-        dir: cwds[index] ?? projectPath,
-        words: tokens.map(({ value }) => value),
-      }))
-    : undefined;
+  let dir: string | undefined = projectPath;
+  const outer: Array<string | undefined> = [];
+  for (const command of listShellCommands(numbered)) {
+    if (command[0] === '(') {
+      outer.push(dir);
+    } else if (command[0] === ')') {
+      dir = outer.pop();
+    } else {
+      const values = command.map((word) =>
+        word.replaceAll(/(oxlint|oxfmt)__(\d+)/g, (_match, name: string, index: string) => {
+          words[Number(index)].dir = dir;
+          return name;
+        }),
+      );
+      if (!NON_CWD_SHELL_STATE_COMMANDS.has(values[0])) {
+        dir = advanceScriptCwd(values, dir).nextCwd;
+      }
+    }
+  }
+  return words;
 }
 
-/** The kept tools that the scripts of a package run in another package after `cd`. */
-export function collectToolsAfterCd(projectPath: string, kept: KeptOxcTools): Set<string> {
+/** Hide the tools that must stay. A command after `cd` reads the config in that directory. */
+function hideKeptTools(script: string, projectPath: string, kept: KeptOxcTools): string {
+  if (typeof script !== 'string') {
+    return script;
+  }
+  const words = listOxcToolWords(script, projectPath);
+  let index = 0;
+  return script.replaceAll(OXC_TOOL_WORD, (name) => {
+    const { dir = projectPath } = words[index++];
+    return kept.inDirectory(dir)?.has(name) ? `${HIDDEN_PREFIX}${name}` : name;
+  });
+}
+
+const showKeptTools = (script: string): string =>
+  typeof script === 'string' ? script.replaceAll(HIDDEN_PREFIX, '') : script;
+
+/** The kept tools that the scripts of a package run, also in another package after `cd`. */
+export function collectKeptScriptTools(projectPath: string, kept: KeptOxcTools): Set<string> {
   const pkg: PackageManifestWithScripts | undefined = readPackageJsonIfExists(
     path.join(projectPath, 'package.json'),
   );
   return new Set(
     Object.values(pkg?.scripts ?? {})
-      .flatMap((script) => parseCommandDirectories(script, projectPath) ?? [])
-      .flatMap(({ dir, words }) => words.filter((word) => kept.inDirectory(dir)?.has(word))),
+      .filter((script) => typeof script === 'string')
+      .flatMap((script) => listOxcToolWords(script, projectPath))
+      .filter(({ name, dir = projectPath }) => kept.inDirectory(dir)?.has(name))
+      .map(({ name }) => name),
   );
 }
 

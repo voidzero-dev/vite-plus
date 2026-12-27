@@ -343,13 +343,19 @@ export default defineConfig(({ mode }) => {
       src: 'cd packages/web/src && oxlint && cd ../../lib && NO_COLOR=1 oxlint',
       lib: 'oxlint && cd "packages/lib" && oxlint src',
       unknown: 'cd $DIR && oxlint',
+      report: 'cd packages/web && oxlint --format=json src > report.json',
+      variable: 'export CI=1 && cd packages/web && oxlint && echo "$CI"',
+      pipe: 'cd packages/web; oxlint "src/a b" 2>&1 | tee oxlint.log; cd ../.. && oxlint | cat',
+      subshell: '(cd packages/web && oxlint) && oxlint',
+      name: 'cd packages/oxlint && oxlint',
     };
-    const packages = ['packages/web', 'packages/lib'];
+    const packages = ['packages/web', 'packages/lib', 'packages/oxlint'];
     writeManifest('.', { scripts: moved });
     packages.forEach((dir) => writeManifest(dir));
     write('vite.config.ts', OPAQUE);
     write('.oxlintrc.json', { rules: { 'no-console': 'off' } });
     write('packages/web/.oxlintrc.json', LINT);
+    write('packages/oxlint/.oxlintrc.json', LINT);
 
     migrate(packages);
 
@@ -358,6 +364,11 @@ export default defineConfig(({ mode }) => {
       src: 'cd packages/web/src && vp lint && cd ../../lib && NO_COLOR=1 oxlint',
       lib: moved.lib,
       unknown: moved.unknown,
+      report: 'cd packages/web && vp lint --format=json src > report.json',
+      variable: 'export CI=1 && cd packages/web && vp lint && echo "$CI"',
+      pipe: 'cd packages/web; vp lint "src/a b" 2>&1 | tee oxlint.log; cd ../.. && oxlint | cat',
+      subshell: '(cd packages/web && vp lint) && oxlint',
+      name: 'cd packages/oxlint && vp lint',
     };
     expect(manifest().scripts).toEqual(expected);
     expect(migrateExisting({ packages }).manualWarnings).toHaveLength(1);
@@ -406,6 +417,28 @@ export default defineConfig(({ mode }) => {
     expect(manifest('packages/lib').scripts).toHaveProperty('ci', 'oxlint && vp fmt --check');
     expect(manifest('packages/web').scripts).toHaveProperty('ci', 'vp lint && vp fmt --check');
     expect(manifest('packages/web').devDependencies).toHaveProperty('oxlint');
+  });
+
+  // `pnpm run` puts the binaries of the package and of the root on the PATH.
+  it('keeps the dependency in the root for a package in another package', () => {
+    const packages = ['packages/web', 'packages/web/examples/demo'];
+    writeManifest();
+    writeManifest('packages/web');
+    writeManifest('packages/web/examples/demo', { devDependencies: {} });
+    write('packages/web/vite.config.ts', OPAQUE);
+    write('packages/web/.oxlintrc.json', LINT);
+
+    migrate(packages);
+
+    expect(manifest('packages/web/examples/demo').scripts).toHaveProperty(
+      'ci',
+      'oxlint && vp fmt --check',
+    );
+    for (const dir of ['.', 'packages/web']) {
+      expect(manifest(dir).devDependencies).toHaveProperty('oxlint');
+      expect(manifest(dir).devDependencies).not.toHaveProperty('oxfmt');
+    }
+    expect(manifest().scripts).toHaveProperty('ci', 'vp lint && vp fmt --check');
   });
 
   // The rules move to a module that both Vite configs import.

@@ -18,7 +18,7 @@ import { displayRelative } from '../../utils/path.ts';
 import { hasVitestTypesInTsconfig, TSCONFIG_FILE_RE } from '../../utils/tsconfig.ts';
 import {
   collectHookTools,
-  collectToolsAfterCd,
+  collectKeptScriptTools,
   findKeptOxcTools,
   projectUsesVitestDirectly,
 } from '../migrator.ts';
@@ -120,11 +120,14 @@ export function collectRetainedImportDependencies(
   for (const dir of keepsTools ? projectPaths : []) {
     const tools = new Set([
       ...(keptTools.byProject.get(dir) ?? []),
-      ...collectToolsAfterCd(dir, keptTools),
+      ...collectKeptScriptTools(dir, keptTools),
     ]);
     for (const name of [...tools, ...(tools.has('oxlint') ? ['oxlint-tsgolint'] : [])]) {
       if (!retainSuppliers(dir, name, false)) {
         declaring(name).forEach((supplier) => retainSuppliers(supplier, name, false));
+      } else if (!declarations.get(dir)?.installed.has(name)) {
+        // `pnpm run` finds the tools of the package and of the root, not those of a package between.
+        retainSuppliers(workspace.rootDir, name, false);
       }
     }
   }

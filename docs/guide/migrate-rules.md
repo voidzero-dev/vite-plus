@@ -144,7 +144,7 @@ Commands without `-c` read the Vite config, and a command that still selects a k
 
 ## Oxlint and Oxfmt Configs That Cannot Merge
 
-`vp lint` and `vp fmt` read only the Vite config. If the settings of a package cannot move there, its `package.json` scripts still run `oxlint` or `oxfmt`, and migration keeps the config and the dependency. A package without its own config uses the one of the nearest package above it, or the one in the root. A command after `cd packages/web &&` uses the config of that package. Migration decides this for each package and each tool, in these cases:
+`vp lint` and `vp fmt` read only the Vite config. If the settings of a package cannot move there, its `package.json` scripts still run `oxlint` or `oxfmt`, and migration keeps the config and the dependency. A package without its own config uses the one of the nearest package above it, or the one in the root. A command after `cd packages/web` uses the config of that package. Migration decides this for each package and each tool, in these cases:
 
 - The Vite config does not export an object that migration can edit, for example `export default createConfig()`.
 - The JSON config is invalid, or it `extends` a file that is missing or in `node_modules`.
