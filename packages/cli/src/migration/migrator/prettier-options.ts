@@ -108,6 +108,9 @@ export interface CommandSource {
   pattern?: string;
 }
 
+/** Whether the command always gets file names as extra arguments. */
+export const appendsFiles = ({ pattern }: CommandSource) => pattern !== undefined;
+
 /** The Prettier config that became the `fmt` settings of the root. */
 export interface ConvertedConfig {
   rootDir: string;
@@ -123,12 +126,13 @@ export interface ConvertedConfig {
  */
 export function findFormatDifference(
   command: string,
-  { file, pattern }: CommandSource,
+  source: CommandSource,
   converted: ConvertedConfig,
 ): string | undefined {
-  if (!rewritePrettier(JSON.stringify({ command }))) {
+  if (!rewritePrettier(JSON.stringify({ command }), appendsFiles(source))) {
     return undefined;
   }
+  const { file, pattern } = source;
   const dir = path.dirname(file);
   // Migration already moves the scripts and rules in package.json to the settings of the root.
   const ownConfig = path.basename(file) !== 'package.json' && findOwnConfig(dir, converted);

@@ -1,4 +1,8 @@
-use brush_parser::ast::{CommandPrefixOrSuffixItem, IoFileRedirectKind, IoRedirect, SimpleCommand};
+use brush_parser::{
+    ParserOptions,
+    ast::{CommandPrefixOrSuffixItem, IoFileRedirectKind, IoRedirect, SimpleCommand},
+    word::{self, WordPiece},
+};
 
 use crate::script_rewrite::{
     FlagConversion, ScriptRewriteConfig, parse_program, rewrite_script, split_combined_flags,
@@ -87,24 +91,34 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
             overridden_by: &[],
         },
     ],
-    keeps_command: needs_prettier,
+    keeps_command: |cmd, is_piped| needs_prettier(cmd, is_piped, false),
+};
+
+/// The same for a lint-staged rule, which gets the staged files as extra arguments.
+const LINT_STAGED_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
+    keeps_command: |cmd, is_piped| needs_prettier(cmd, is_piped, true),
+    ..PRETTIER_CONFIG
 };
 
 /// Rewrite a single script: rename `prettier` → `vp fmt`, strip Prettier-only flags,
 /// and keep whether the command writes, checks, or lists files. Commands that `needs_prettier`
 /// matches stay.
-pub fn rewrite_prettier_script(script: &str) -> String {
-    rewrite_script(script, &PRETTIER_CONFIG)
+pub fn rewrite_prettier_script(script: &str, appends_files: bool) -> String {
+    rewrite_script(script, if appends_files { &LINT_STAGED_CONFIG } else { &PRETTIER_CONFIG })
 }
 
 /// Whether a script has a command that stays on Prettier.
-pub fn keeps_prettier(script: &str) -> bool {
-    parse_program(script)
-        .is_some_and(|mut program| visit_simple_commands(&mut program, &mut needs_prettier))
+pub fn keeps_prettier(script: &str, appends_files: bool) -> bool {
+    parse_program(script).is_some_and(|mut program| {
+        visit_simple_commands(&mut program, &mut |cmd, is_piped| {
+            needs_prettier(cmd, is_piped, appends_files)
+        })
+    })
 }
 
 /// Whether a command uses Prettier in a way that `vp fmt` does not support.
-fn needs_prettier(cmd: &mut SimpleCommand, is_piped: bool) -> bool {
+/// `appends_files`: the caller always adds file names to the command, as lint-staged does.
+fn needs_prettier(cmd: &SimpleCommand, is_piped: bool, appends_files: bool) -> bool {
     let Some(words) = words_of_command(cmd, "prettier") else {
         return false;
     };
@@ -122,10 +136,44 @@ fn needs_prettier(cmd: &mut SimpleCommand, is_piped: bool) -> bool {
             // Oxfmt rejects `--stdin-filepath` with `--check`.
             checks
         } else {
-            // Prettier prints the code or, with `--write -l`, the files that it changed.
-            // Oxfmt only writes to the source files.
-            (is_piped || redirects_stdin_or_stdout(cmd)) && if writes { lists } else { !checks }
+            // Without a file, `prettier --write` changes nothing. Oxfmt formats the whole project.
+            (writes && !appends_files && !always_has_path(&words))
+                // Prettier prints the code or, with `--write -l`, the files that it changed.
+                // Oxfmt only writes to the source files.
+                || (is_piped || redirects_stdin_or_stdout(cmd))
+                    && if writes { lists } else { !checks }
         }
+}
+
+/// Whether a command names a file, directory, or glob, whatever its variables and `$(...)` give.
+fn always_has_path(words: &[String]) -> bool {
+    let mut args = words.iter().skip_while(|word| *word != "prettier").skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--ignore-path" || PRETTIER_CONFIG.value_flags.contains(&arg.as_str()) {
+            args.next();
+        } else if !arg.starts_with('-') && is_path(arg) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether an argument is a path that is always there. An unquoted expansion can give no
+/// argument, and with only `!` patterns, Oxfmt formats all other files of the project.
+fn is_path(arg: &str) -> bool {
+    let is_negated = arg.trim_start_matches(['"', '\'', '\\']).starts_with('!');
+    !is_negated
+        && arg != "\"$@\""
+        && word::parse(arg, &ParserOptions::default()).is_ok_and(|pieces| {
+            pieces.iter().any(|piece| {
+                !matches!(
+                    piece.piece,
+                    WordPiece::ParameterExpansion(_)
+                        | WordPiece::CommandSubstitution(_)
+                        | WordPiece::BackquotedCommandSubstitution(_)
+                )
+            })
+        })
 }
 
 fn redirects_stdin_or_stdout(cmd: &SimpleCommand) -> bool {
@@ -149,7 +197,13 @@ fn redirects_stdin_or_stdout(cmd: &SimpleCommand) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    fn rewrite_prettier_script(script: &str) -> String {
+        super::rewrite_prettier_script(script, false)
+    }
+
+    fn keeps_prettier(script: &str) -> bool {
+        super::keeps_prettier(script, false)
+    }
 
     #[test]
     fn test_rewrite_prettier_script() {
@@ -277,6 +331,58 @@ mod tests {
             ),
         ] {
             assert_eq!(rewrite_prettier_script(script), expected);
+        }
+    }
+
+    #[test]
+    fn test_keep_prettier_that_can_get_no_files() {
+        for script in [
+            "prettier --write",
+            "prettier --write --list-different",
+            "prettier -uwl --log-level warn --ignore-path .gitignore",
+            // Empty if nothing is staged
+            "prettier $(git diff --cached --name-only) --write --list-different",
+            "prettier --write --check `git diff --name-only`",
+            "prettier --write $(git diff --cached --name-only -- '*.ts' '*.md')",
+            "prettier --write $FILES ${MORE_FILES}",
+            "prettier --write \"$@\"",
+            // Only leaves files out
+            "prettier --write '!dist/**' $(git diff --name-only)",
+            "cross-env CI=1 prettier -wl $(git diff --name-only)",
+            "dotenv -e .env -- bunx prettier -cw $(git diff --name-only)",
+            "echo prettier | prettier --write",
+        ] {
+            assert_eq!(rewrite_prettier_script(script), script);
+            assert!(keeps_prettier(script), "{script}");
+        }
+        for (script, expected) in [
+            ("prettier --write src/a.ts --list-different", "vp fmt src/a.ts"),
+            (
+                "prettier --write README.md $(git diff --name-only)",
+                "vp fmt README.md $(git diff --name-only)",
+            ),
+            ("prettier --write $DIR/src", "vp fmt $DIR/src"),
+            ("prettier --write \"src/**/*.ts\" '!dist/**'", "vp fmt \"src/**/*.ts\" '!dist/**'"),
+            // For an empty argument, Prettier formats the whole project too
+            ("prettier --write \"$DIR\"", "vp fmt \"$DIR\""),
+            // These never write files
+            ("prettier --check $(git diff --name-only)", "vp fmt --check $(git diff --name-only)"),
+            ("prettier -l", "vp fmt --list-different"),
+            (
+                "prettier --write . && prettier --write $(git diff --name-only)",
+                "vp fmt . && prettier --write $(git diff --name-only)",
+            ),
+        ] {
+            assert_eq!(rewrite_prettier_script(script), expected);
+        }
+        // lint-staged adds the files
+        for (rule, expected) in [
+            ("prettier --write", "vp fmt"),
+            ("prettier --write --list-different", "vp fmt"),
+            ("prettier -cw '!dist/**'", "vp fmt '!dist/**'"),
+        ] {
+            assert_eq!(super::rewrite_prettier_script(rule, true), expected);
+            assert!(!super::keeps_prettier(rule, true), "{rule}");
         }
     }
 

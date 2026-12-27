@@ -104,8 +104,10 @@ pub fn rewrite_eslint(scripts_json: &str) -> Result<Option<String>, Error> {
 ///
 /// Uses brush-parser to parse shell commands, so it correctly handles env var prefixes,
 /// compound commands (`&&`, `||`, `|`), and quoted arguments.
-pub fn rewrite_prettier(scripts_json: &str) -> Result<Option<String>, Error> {
-    transform_scripts_json(scripts_json, rewrite_prettier_script)
+///
+/// `appends_files`: the scripts are lint-staged rules, which always get file names.
+pub fn rewrite_prettier(scripts_json: &str, appends_files: bool) -> Result<Option<String>, Error> {
+    transform_scripts_json(scripts_json, |script| rewrite_prettier_script(script, appends_files))
 }
 
 /// rewrite scripts json content using rules from `rules_yaml`
@@ -194,7 +196,11 @@ mod tests {
 
     #[test]
     fn prettier_preserves_conditional_redirects() {
-        assert_conditional_redirects(crate::rewrite_prettier, "prettier --write .", "vp fmt .");
+        assert_conditional_redirects(
+            |scripts| crate::rewrite_prettier(scripts, false),
+            "prettier --write .",
+            "vp fmt .",
+        );
     }
 
     #[test]
@@ -759,7 +765,7 @@ fix: vp pack
   "build": "vite build"
 }
         "#;
-        let updated = rewrite_prettier(scripts_json).expect("failed to rewrite prettier");
+        let updated = rewrite_prettier(scripts_json, false).expect("failed to rewrite prettier");
         assert!(updated.is_some());
         assert_eq!(
             updated.unwrap(),
@@ -782,7 +788,7 @@ fix: vp pack
   "build": "vite build"
 }
         "#;
-        let updated = rewrite_prettier(scripts_json).expect("failed to rewrite prettier");
+        let updated = rewrite_prettier(scripts_json, false).expect("failed to rewrite prettier");
         assert!(updated.is_none());
     }
 
@@ -794,7 +800,7 @@ fix: vp pack
   "*.ts": "prettier --write --single-quote"
 }
         "#;
-        let updated = rewrite_prettier(scripts_json).expect("failed to rewrite prettier");
+        let updated = rewrite_prettier(scripts_json, true).expect("failed to rewrite prettier");
         assert!(updated.is_some());
         assert_eq!(
             updated.unwrap(),

@@ -681,6 +681,7 @@ When a Prettier configuration file (`.prettierrc*`, `prettier.config.*`, or `"pr
 | `prettier --write . && eslint --fix .`            | `vp fmt . && eslint --fix .`         |
 | `bunx --bun prettier --write .`                   | `bunx --bun vp fmt .`                |
 | `npx prettier --write .`                          | `npx prettier --write .` (unchanged) |
+| `prettier --write $(git diff --name-only)`        | unchanged, the list can be empty     |
 
 **Stripped Prettier-only flags**:
 
