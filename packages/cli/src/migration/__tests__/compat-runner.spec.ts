@@ -65,6 +65,37 @@ describe('checkProjects', () => {
       projects.map((project) => `${project} checked`),
     );
   });
+
+  it('runs two workers at once for projects with a separate SSR build', async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-compat-ssr-'));
+    try {
+      const projects = ['first', 'second'].map((name) => path.join(rootDir, name));
+      for (const project of projects) {
+        fs.mkdirSync(project);
+        fs.writeFileSync(
+          path.join(project, 'package.json'),
+          JSON.stringify({ scripts: { build: 'vite build --ssr ./server.js' } }),
+        );
+        fs.writeFileSync(path.join(project, 'vite.config.js'), 'export default {};\n');
+      }
+      let running = 0;
+      let mostRunning = 0;
+      mockRunCommandSilently.mockImplementation(async () => {
+        running += 1;
+        mostRunning = Math.max(mostRunning, running);
+        await setImmediate();
+        running -= 1;
+        return workerOutput(`${ROLLDOWN_COMPAT_RESULT_PREFIX}{"warnings":[]}\n`);
+      });
+
+      await checkProjects(projects, checkRolldownCompatibility);
+
+      expect(mockRunCommandSilently).toHaveBeenCalledTimes(4);
+      expect(mostRunning).toBe(2);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('checkRolldownCompatibility', () => {

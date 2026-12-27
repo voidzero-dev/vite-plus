@@ -151,12 +151,30 @@ export interface CompatResult {
   esbuild: ResolvedEsbuildMinify;
 }
 
+// Each worker loads Vite and the project's plugins, so more workers at once use
+// much more memory. A project with a separate SSR build starts two of them.
+const MAX_CONCURRENT_WORKERS = 2;
+const activeWorkers = new Set<Promise<Buffer>>();
+
+async function runLimitedConfigWorker(rootDir: string, ...args: Array<string>): Promise<Buffer> {
+  while (activeWorkers.size >= MAX_CONCURRENT_WORKERS) {
+    await Promise.race(activeWorkers).catch(() => {});
+  }
+  const worker = runConfigWorker(rootDir, ...args);
+  activeWorkers.add(worker);
+  try {
+    return await worker;
+  } finally {
+    activeWorkers.delete(worker);
+  }
+}
+
 async function runCompatWorker(
   rootDir: string,
   args: ReadonlyArray<string>,
 ): Promise<CompatResult | undefined> {
   const result = parseWorkerResult(
-    await runConfigWorker(rootDir, ...args),
+    await runLimitedConfigWorker(rootDir, ...args),
     ROLLDOWN_COMPAT_RESULT_PREFIX,
   );
   const warnings = result?.warnings;
@@ -211,10 +229,6 @@ export async function checkRolldownCompatibility(
   }
 }
 
-// Each check loads Vite and the project's plugins in a new process, so more
-// checks at once use much more memory.
-const MAX_CONCURRENT_CHECKS = 2;
-
 export async function checkProjects<T>(
   projectPaths: ReadonlyArray<string>,
   check: (projectPath: string) => Promise<T>,
@@ -226,7 +240,7 @@ export async function checkProjects<T>(
       results.set(projectPath, await check(projectPath));
     }
   };
-  await Promise.all(Array.from({ length: MAX_CONCURRENT_CHECKS }, checkNext));
+  await Promise.all(Array.from({ length: MAX_CONCURRENT_WORKERS }, checkNext));
   return results;
 }
 
