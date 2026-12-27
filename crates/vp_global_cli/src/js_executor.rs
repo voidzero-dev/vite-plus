@@ -346,6 +346,7 @@ impl JsExecutor {
 
         let mut cmd = Self::create_js_command(&node_binary, path_env);
         cmd.arg(entry_point.as_path()).args(args).current_dir(project_path.as_path());
+        self.forward_invocation_dir(&mut cmd, args);
         vp_command::sync_child_pwd(&mut cmd, project_path);
 
         Ok(vp_command::execute_with_terminal_guard(cmd).await?)
@@ -404,15 +405,7 @@ impl JsExecutor {
         if let Some(raw_subcommand) = &self.raw_subcommand {
             cmd.env(vp_shared::env_vars::VP_RAW_SUBCOMMAND, raw_subcommand);
         }
-        if let Some(origin) = &self.invocation_dir {
-            cmd.env(vp_shared::env_vars::VP_EXPLICIT_CHDIR, "1");
-            if let [command, rest @ ..] = args
-                && command == "dev"
-                && vp_app_target::is_bare_app_command(rest)
-            {
-                cmd.env(vp_shared::env_vars::VP_DEV_INVOCATION_DIR, origin.as_path());
-            }
-        }
+        self.forward_invocation_dir(&mut cmd, args);
         // `vp create` names the global default when that default selected Node.js.
         if args.first().is_some_and(|command| command == "create") {
             match &self.fallback_source {
@@ -423,6 +416,21 @@ impl JsExecutor {
         }
         vp_command::sync_child_pwd(&mut cmd, project_path);
         Ok(cmd)
+    }
+
+    /// Tell the JS CLI that the target directory is fixed. Commands that print a
+    /// copyable suggestion also get the shell directory.
+    fn forward_invocation_dir(&self, cmd: &mut Command, args: &[String]) {
+        let Some(origin) = &self.invocation_dir else {
+            return;
+        };
+        cmd.env(env_vars::VP_EXPLICIT_CHDIR, "1");
+        let prints_suggestion = args.split_first().is_some_and(|(command, rest)| {
+            command == "migrate" || (command == "dev" && vp_app_target::is_bare_app_command(rest))
+        });
+        if prints_suggestion {
+            cmd.env(env_vars::VP_DEV_INVOCATION_DIR, origin.as_path());
+        }
     }
 
     /// Run a JS entry point with the given runtime, resolving local vite-plus first.

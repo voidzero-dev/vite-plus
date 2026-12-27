@@ -1582,10 +1582,13 @@ function getCheckFixArgs({
 /**
  * Suggest `vp check --fix` when the migration updates `vite-plus`, because the new
  * Oxfmt and Oxlint versions can format or lint unchanged files differently.
+ *
+ * `shellDir` is the directory in which the user would run the command.
  */
 export function suggestCheckAfterVitePlusUpdate(
   workspace: Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'>,
   report: MigrationReport,
+  { shellDir }: { shellDir?: string } = {},
 ): void {
   if (!report.dependencyUpgrades.some((change) => change.name === VITE_PLUS_NAME)) {
     return;
@@ -1596,9 +1599,10 @@ export function suggestCheckAfterVitePlusUpdate(
     addManualStep(report, `Review the formatting and lint changes.\n${releaseNotes}`);
     return;
   }
-  // `vp migrate my-app` leaves the shell in the parent directory, where the command would change
-  // files outside the project. `./` keeps shells and `vp` from giving a leading `-` or `@` a meaning.
-  const dir = displayRelative(workspace.rootDir).replace(/^(?=[-@])/, './');
+  // `vp migrate my-app` and `vp -C my-app migrate` leave the shell in the parent directory, where
+  // the command would change files outside the project. `./` keeps shells and `vp` from giving a
+  // leading `-` or `@` a meaning.
+  const dir = displayRelative(workspace.rootDir, shellDir).replace(/^(?=[-@])/, './');
   const quotedDir = quoteArgument(dir);
   let run = `Run \`vp ${args}\``;
   if (quotedDir) {

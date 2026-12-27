@@ -191,7 +191,10 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
   const releaseNotes = 'Release notes: https://github.com/voidzero-dev/vite-plus/releases';
 
   /** The steps for a project in `dir` that has Prettier and the workspace package `app`. */
-  function suggest(files: Record<string, string>, { dir = '', name = 'vite-plus' } = {}) {
+  function suggest(
+    files: Record<string, string>,
+    { dir = '', name = 'vite-plus', shellDir = process.cwd() } = {},
+  ) {
     // On macOS and Windows, the temporary directory can have another name in `process.cwd()`.
     const rootDir = path.join(process.cwd(), dir);
     const project = { 'package.json': prettier, 'app/package.json': '{}', ...files };
@@ -201,7 +204,9 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
     }
     const report = createMigrationReport();
     report.dependencyUpgrades = [{ name, from: '0.1.21', to: '1.0.0' }];
-    suggestCheckAfterVitePlusUpdate({ rootDir, workspacePatterns: ['app'] }, report);
+    suggestCheckAfterVitePlusUpdate({ rootDir, workspacePatterns: ['app'] }, report, {
+      shellDir,
+    });
     return report.manualSteps;
   }
 
@@ -302,6 +307,19 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
   ])('points the command at %s', (dir, files, command) => {
     expect(suggest(files, { dir })).toEqual([expect.stringContaining(`${command} for new `)]);
   });
+
+  it.each([
+    ['..', 'my-app', 'Run `vp -C my-app check --fix`'],
+    ['src', '.', 'Run `vp -C .. check --fix`'],
+  ])(
+    'names the project from the shell in %s if `-C` changed the directory',
+    (shell, dir, command) => {
+      const shellDir = path.resolve(dir, shell);
+      fs.mkdirSync(dir, { recursive: true });
+      process.chdir(dir);
+      expect(suggest({}, { shellDir })).toEqual([expect.stringContaining(`${command} for new `)]);
+    },
+  );
 
   it('suggests nothing if vite-plus stays', () => {
     expect(suggest({}, { name: 'vitest' })).toEqual([]);

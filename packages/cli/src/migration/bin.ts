@@ -17,6 +17,7 @@ import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { cancelAndExit, confirm as promptConfirm } from '../utils/cli-prompts.ts';
 import { isForceOverrideMode, SETUP_VP_VERSION, VITE_PLUS_VERSION } from '../utils/constants.ts';
 import { writeEditorConfigs } from '../utils/editor.ts';
+import { invocationDir } from '../utils/invocation-dir.ts';
 import {
   hasPackageManagerDeclaration,
   hasVitePlusDependency,
@@ -2072,7 +2073,9 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     warnRemovedToolUses(initialDependencies, report);
     if (didMigrate || hasMigrationWarnings(report)) {
       clearMigrationProgress();
-      suggestCheckAfterVitePlusUpdate(workspaceInfoOptional, report);
+      suggestCheckAfterVitePlusUpdate(workspaceInfoOptional, report, {
+        shellDir: invocationDir,
+      });
       showMigrationSummary({
         projectRoot: workspaceInfoOptional.rootDir,
         packageManager: packageManager ?? resolvedPackageManager,
