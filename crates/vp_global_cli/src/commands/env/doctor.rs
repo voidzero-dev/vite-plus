@@ -1405,8 +1405,8 @@ async fn newer_npm_copies() -> BTreeMap<String, (js_semver::Version, js_semver::
     }
     for prefix in npm_prefixes() {
         let dir = prefix.join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" });
-        // A project can link its own commands in `bin`. npm writes these files only without `-g`.
-        let project_files = [dir.join("../package.json"), dir.join(".package-lock.json")];
+        // A project can link its own commands in `bin`. A normal `npm install -g` writes none of these.
+        let project_files = ["../package.json", ".package-lock.json", ".bin"].map(|f| dir.join(f));
         if !dir.is_dir() || project_files.iter().any(|file| file.exists()) {
             continue;
         }
@@ -2736,6 +2736,13 @@ mod tests {
         let (bin, node_modules) =
             if cfg!(windows) { ("npm", "npm/node_modules") } else { ("bin", "lib/node_modules") };
         let npm = ["a", "b"].map(|prefix| root.join(prefix).join(node_modules));
+        #[cfg(not(windows))]
+        {
+            // A project can keep `node_modules` in another folder.
+            std::fs::create_dir_all(root.join("a/lib")).unwrap();
+            std::fs::create_dir_all(root.join("a/deps/node_modules")).unwrap();
+            std::os::unix::fs::symlink("../deps/node_modules", &npm[0]).unwrap();
+        }
         for (node_modules, prefix) in npm.iter().zip(["a", "b"]) {
             write(node_modules, "1.0.1");
             std::fs::create_dir_all(root.join(prefix).join(bin)).unwrap();
@@ -2775,7 +2782,8 @@ mod tests {
                 link_command(&bin.join("piped"), "piped/cli.js");
             }
             // A project can link its own command.
-            for file in ["../package.json", ".package-lock.json"].map(|file| npm[0].join(file)) {
+            let project_files = ["../package.json", ".package-lock.json", ".bin"];
+            for file in project_files.map(|file| npm[0].join(file)) {
                 assert_eq!(newer_npm_copies().await[NAME].2, npm[0]);
                 std::fs::write(&file, "{}").unwrap();
                 assert_eq!(newer_npm_copies().await[NAME].2, npm[1], "{file:?}");
