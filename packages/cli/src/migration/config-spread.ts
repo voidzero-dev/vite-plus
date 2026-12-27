@@ -109,7 +109,8 @@ function writesKey(editor: SourceEditor, variable: Node, key: string): boolean {
 
 /**
  * Whether the config function returns a variable that already has the `configKey` block. A merge
- * changes `return config` to `return { fmt, ...config }`, so this also accepts that form.
+ * changes `return config` to `return { fmt, ...config }` or `return { ...config, fmt }`, so this also
+ * accepts these forms.
  */
 export function returnsBlock(file: string, configKey: string): boolean {
   let found = false;
@@ -119,14 +120,15 @@ export function returnsBlock(file: string, configKey: string): boolean {
       ReturnStatement({ argument }) {
         let variable: Node | null = argument;
         if (argument?.type === 'ObjectExpression') {
-          const spread = argument.properties.at(-1);
-          const blocks = argument.properties.slice(0, -1);
+          const { properties } = argument;
+          const spreads = properties.filter((property) => property.type === 'SpreadElement');
           const isMerged =
-            blocks.length > 0 &&
-            blocks.every(
-              (block) => block.type === 'Property' && BLOCKS.has(propertyName(block.key) ?? ''),
+            properties.length > 1 &&
+            properties.every(
+              (property) =>
+                property.type === 'SpreadElement' || BLOCKS.has(propertyName(property.key) ?? ''),
             );
-          variable = isMerged && spread?.type === 'SpreadElement' ? spread.argument : null;
+          variable = isMerged && spreads.length === 1 ? spreads[0].argument : null;
         }
         found ||=
           !!argument &&
@@ -190,11 +192,13 @@ export function moveAfterSpreads(file: string, source: string, configKey: string
 
 /**
  * The result of a merge of project settings. The merge adds the `configKey` block before the other
- * properties, so a spread such as `...shared` can replace it. In that case, move the block.
+ * properties, so a spread such as `...shared` can replace it. In that case, move the block, unless
+ * the present file returns a variable with its own block.
  */
 export function placeMergedBlock(file: string, source: string, configKey: string): string {
   try {
-    return hasSpread(new SourceEditor(file, source), configKey, 'after')
+    return hasSpread(new SourceEditor(file, source), configKey, 'after') &&
+      !returnsBlock(file, configKey)
       ? moveAfterSpreads(file, source, configKey)
       : source;
   } catch {

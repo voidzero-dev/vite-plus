@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { createDefaultVitePlusLintConfig } from '../../oxlint-plugin-config.ts';
 import type { WorkspaceInfo } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
@@ -224,6 +225,9 @@ export default defineConfig(({ mode }) => {
     expect(warnings).toEqual([]);
   });
 
+  const DEFAULT_LINT = JSON.stringify(
+    createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true }),
+  );
   const OWN = `{
     fmt: { tabWidth: 8 },
     lint: { rules: { 'no-alert': 'error' } },
@@ -287,7 +291,7 @@ export default defineConfig(({ mode }) => {
     ],
     [
       'a variable after default blocks',
-      `const config = ${OWN};\n  return { staged: {}, pack: {}, fmt: {}, lint: { options: { typeAware: true, typeCheck: true } }, ...config };`,
+      `const config = ${OWN};\n  return { staged: {}, pack: {}, fmt: {}, lint: ${DEFAULT_LINT}, ...config };`,
     ],
   ])('keeps the blocks of %s as in a returned object', async (_, statements) => {
     const expected = await migrateWithOwnBlocks(`return ${OWN};`);
@@ -299,6 +303,80 @@ export default defineConfig(({ mode }) => {
       expect.stringMatching(/^Preserved .*\.oxlintrc\.json because .* already has a lint config/),
     );
     expect(await migrateWithOwnBlocks(statements)).toEqual(expected);
+  });
+
+  it('keeps the staged block of a returned variable with lint-staged in package.json', async () => {
+    write(
+      'vite.config.mjs',
+      `const defineConfig = (config) => config;
+
+export default defineConfig(() => {
+  const config = ${OWN};
+  return config;
+});
+`,
+    );
+    write('package.json', {
+      name: 'app',
+      type: 'module',
+      devDependencies: { 'lint-staged': '^16.0.0', vite: '^8.0.0' },
+      'lint-staged': { '*.js': 'eslint' },
+    });
+    const { warnings } = migrate(false);
+    expect((await load()).staged).toEqual({ '*.md': 'own' });
+    expect(warnings).toEqual([]);
+  });
+
+  it('keeps the lint block of a returned variable after other merges', async () => {
+    write(
+      'vite.config.mjs',
+      `const defineConfig = (config) => config;
+
+export default defineConfig(({ mode }) => {
+  const config = {
+    ...(mode === 'test' ? { base: '/test' } : {}),
+    lint: { rules: { 'no-alert': 'error' } },
+  };
+  return config;
+});
+`,
+    );
+    write('.oxfmtrc.json', { semi: false });
+    write('.lintstagedrc.json', { '*.js': 'eslint' });
+    for (const run of [() => migrate(false), migrateFullAgain, migrateFullAgain]) {
+      write('.oxlintrc.json', { rules: { 'no-console': 'error' } });
+      run();
+      expect(await load()).toMatchObject({ fmt: { semi: false }, staged: { '*.js': 'eslint' } });
+      expect((await load()).lint).toEqual({ rules: { 'no-alert': 'error' } });
+    }
+  });
+
+  it('keeps the lint block of a returned variable after default blocks', async () => {
+    write(
+      'vite.config.mjs',
+      `const defineConfig = (config) => config;
+
+export default defineConfig(({ mode }) => {
+  const config = {
+    ...(mode === 'test' ? { base: '/test' } : {}),
+    lint: { rules: { 'no-alert': 'error' } },
+  };
+  return {
+    fmt: {},
+    lint: ${DEFAULT_LINT},
+    ...config,
+  };
+});
+`,
+    );
+    write('.oxfmtrc.json', { semi: false });
+    write('.oxlintrc.json', { rules: { 'no-console': 'error' } });
+    for (const run of [migrateFullAgain, migrateFullAgain]) {
+      run();
+      expect(await load()).toMatchObject({ fmt: { semi: false } });
+      expect((await load()).lint).toEqual({ rules: { 'no-alert': 'error' } });
+      expect(kept('.oxlintrc.json')).toEqual(['.oxlintrc.json']);
+    }
   });
 
   it('does not change another object for oxlint.config.ts', () => {
