@@ -27,9 +27,10 @@ import { findGitRoot } from '../../utils/git.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { readYamlFile } from '../../utils/yaml.ts';
-import { detectConfigs } from '../detector.ts';
 import {
   checkIgnoresSettings,
+  collectFormatterUsage,
+  findFormatterInCommands,
   findKeptOxcTools,
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
@@ -589,6 +590,7 @@ export function installGitHooks(
   report?: MigrationReport,
   manager?: Pick<WorkspaceInfo, 'packageManager' | 'packageManagerVersion'>,
   packages: ReadonlyArray<WorkspacePackage> = [],
+  prettierMigrated = report?.prettierMigrated ?? false,
 ): boolean {
   const reason = preflightGitHooksSetup(projectPath, manager?.packageManager, packages);
   if (reason) {
@@ -655,7 +657,9 @@ export function installGitHooks(
     } else {
       const stagedConfig =
         pkg['lint-staged'] ??
-        (formatsWithPrettier(projectPath, pkg) ? NO_FMT_STAGED_CONFIG : DEFAULT_STAGED_CONFIG);
+        (formatsWithPrettier(projectPath, prettierMigrated, report?.prettierConfigKept)
+          ? NO_FMT_STAGED_CONFIG
+          : DEFAULT_STAGED_CONFIG);
       // Keep the commands of tools the package still declares at runtime, as in its scripts.
       const updated = rewriteScriptMap(stagedConfig, (serialized) =>
         rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
@@ -945,21 +949,26 @@ function hasUnsupportedLintStagedConfig(projectPath: string): boolean {
 const DEFAULT_STAGED_CONFIG = { '*': 'vp check --fix' };
 const NO_FMT_STAGED_CONFIG = { '*': 'vp check --fix --no-fmt' };
 
-/** Whether Prettier still formats the root project, and nothing in it sets up Oxfmt or `vp check`. */
-function formatsWithPrettier(projectPath: string, pkg: DependencyBag): boolean {
-  if (
-    !(pkg.devDependencies?.prettier || pkg.dependencies?.prettier) ||
-    !usesPrettier(projectPath)
-  ) {
+/** Whether Prettier still formats the root project, so that Oxfmt would undo its formatting. */
+function formatsWithPrettier(projectPath: string, migrated: boolean, configKept = false): boolean {
+  const usage = collectFormatterUsage(projectPath);
+  const formatter = findFormatterInCommands(usage, migrated);
+  if (formatter === 'oxfmt') {
     return false;
   }
-  const { viteConfig } = detectConfigs(projectPath);
-  if (!viteConfig) {
+  const isUsed = migrated
+    ? // The conversion keeps the package for the commands that need it.
+      usage.hasPrettier && formatter
+    : formatter || (usage.hasPrettier && (configKept || usesPrettier(usage)));
+  if (!isUsed) {
+    return false;
+  }
+  if (!usage.viteConfigPath) {
     return true;
   }
-  const settings = readLiteralConfig(path.join(projectPath, viteConfig), ['check', 'fmt']);
+  const settings = readLiteralConfig(usage.viteConfigPath, ['check']);
   // `null`: only running the config tells what it sets. `--no-fmt` fails if `check` turns off lint.
-  return settings !== null && !('check' in JSON.parse(settings));
+  return settings === '{}';
 }
 
 export function createPreCommitHook(projectPath: string, dir = '.vite-hooks'): void {

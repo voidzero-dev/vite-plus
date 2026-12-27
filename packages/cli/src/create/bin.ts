@@ -831,6 +831,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // only emits YN0004 on the first install, so the later main install won't
   // re-report them; carry them forward so detection still sees them.
   let migratePendingBuilds: Array<string> = [];
+  // Whether the Prettier config of the template became `fmt` settings.
+  let prettierMigrated = false;
 
   const handleIgnoredBuilds = (
     projectPath: string,
@@ -1063,7 +1065,14 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     const hooksSetUp =
       shouldSetupHooks &&
       canSetUpHooks(fullPath, merged) &&
-      installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, hookPackages);
+      installGitHooks(
+        fullPath,
+        compactOutput,
+        undefined,
+        workspaceInfo,
+        hookPackages,
+        prettierMigrated,
+      );
     if (!hooksSetUp && !merged) {
       keepRepositoryHooks(fullPath, { packages, userScripts });
     }
@@ -1401,7 +1410,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     updateCreateProgress('Migrating lint, format & pack tools');
     pauseCreateProgress();
     const eslintMigrated = await promptEslintMigration(fullPath, /* interactive */ false);
-    await promptPrettierMigration(fullPath, /* interactive */ false, undefined, eslintMigrated);
+    prettierMigrated = await promptPrettierMigration(
+      fullPath,
+      /* interactive */ false,
+      undefined,
+      eslintMigrated,
+    );
     await promptTsupMigration(fullPath, /* interactive */ false, workspaceInfo.packageManager);
     resumeCreateProgress();
   };

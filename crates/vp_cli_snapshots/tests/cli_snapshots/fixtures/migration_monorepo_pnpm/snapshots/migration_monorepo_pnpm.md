@@ -147,6 +147,7 @@ minimumReleaseAgeExclude:
   - '@oxc-project/*'
   - vitest
   - '@vitest/*'
+  - vite
 ```
 
 ## `vpt print-file packages/app/package.json`

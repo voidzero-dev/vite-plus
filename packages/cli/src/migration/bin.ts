@@ -116,6 +116,7 @@ import {
   resolveBeforeEsbuildSwitch,
   rewriteMonorepo,
   rewriteOxcConfigArgs,
+  rewriteReleaseAgeExclusions,
   rewriteStandaloneProject,
   resolveImportRuleConfig,
   tryResolveImportRuleConfig,
@@ -1051,6 +1052,8 @@ async function executeMigrationPlan(
       cancelAndExit('Prettier migration failed. Fix the issue and re-run `vp migrate`.', 1);
     }
   }
+  report.prettierConfigKept =
+    plan.hasPrettierDependency && !!plan.prettierConfigFile && !report.prettierMigrated;
 
   // 6b. tsup → tsdown migration (before main rewrite so tsdown.config.* gets picked up)
   if (plan.migrateTsup) {
@@ -1582,6 +1585,15 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     for (const warning of coreMigrationResult.manualWarnings) {
       addMigrationWarning(report, warning);
     }
+    if (alreadyUpToDate && packageManager === PackageManager.pnpm) {
+      const previous = report.warnings.length;
+      rewriteReleaseAgeExclusions(workspaceInfoOptional.rootDir, packageManager, {
+        dryRun: true,
+        report,
+        pnpmVersion: packageManagerVersion,
+      });
+      report.warnings.slice(previous).forEach((warning) => promptLog.warn(warning));
+    }
     if (alreadyUpToDate) {
       showMigrationWarnings(migrationWarnings);
       if (vitestV5Preflight) {
@@ -1695,6 +1707,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           }
           prettierMigrated = prettierResult === 'migrated';
         }
+        report.prettierConfigKept = !prettierMigrated;
       } else if (prettierProject.hasDependency) {
         warnPackageLevelPrettier(workspaceInfoOptional.rootDir, workspaceInfoOptional.packages);
       }
@@ -2082,14 +2095,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     warnRemovedToolUses(initialDependencies, report);
     if (didMigrate || hasMigrationWarnings(report)) {
       clearMigrationProgress();
-      suggestCheckAfterVitePlusUpdate(workspaceInfoOptional, report, {
-        shellDir: invocationDir,
-        keptPrettier:
-          fullSetup &&
-          prettierProject.hasDependency &&
-          !!prettierProject.configFile &&
-          !prettierMigrated,
-      });
+      suggestCheckAfterVitePlusUpdate(workspaceInfoOptional, report, invocationDir);
       showMigrationSummary({
         projectRoot: workspaceInfoOptional.rootDir,
         packageManager: packageManager ?? resolvedPackageManager,
