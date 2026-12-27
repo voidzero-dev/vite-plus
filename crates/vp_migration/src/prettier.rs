@@ -1,8 +1,8 @@
 use brush_parser::ast::{CommandPrefixOrSuffixItem, IoFileRedirectKind, IoRedirect, SimpleCommand};
 
 use crate::script_rewrite::{
-    FlagConversion, ScriptRewriteConfig, parse_program, rewrite_script, visit_simple_commands,
-    words_of_command,
+    FlagConversion, ScriptRewriteConfig, parse_program, rewrite_script, split_combined_flags,
+    visit_simple_commands, words_of_command,
 };
 
 const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
@@ -62,18 +62,29 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "--object-wrap",
         "--experimental-operator-position",
     ],
-    flag_conversions: &[FlagConversion {
-        source_flags: &["--list-different", "-l", "-c", "-cu", "-uc", "-lu", "-ul"],
-        target_flag: "--check",
-        dedup_flag: "--check",
-        // `prettier --write --list-different` formats the files and lists them.
-        unless_flags: &["--write", "-w", "-uw", "-wu"],
-    }],
+    combinable_flags: "cluw",
+    // With `--write`, Prettier formats the files, also next to `--check` or `--list-different`.
+    // Oxfmt rejects these combinations, and formats without a flag.
+    flag_conversions: &[
+        FlagConversion {
+            source_flags: &["-c"],
+            target_flag: "--check",
+            dedup_flag: "--check",
+            overridden_by: &["--write", "-w"],
+        },
+        FlagConversion {
+            source_flags: &["-l"],
+            target_flag: "--list-different",
+            dedup_flag: "--list-different",
+            overridden_by: &["--write", "-w", "--check", "-c"],
+        },
+    ],
     keeps_command: needs_prettier,
 };
 
 /// Rewrite a single script: rename `prettier` → `vp fmt`, strip Prettier-only flags,
-/// and convert `--list-different`/`-l` → `--check`. Commands that `needs_prettier` matches stay.
+/// and keep whether the command writes, checks, or lists files. Commands that `needs_prettier`
+/// matches stay.
 pub fn rewrite_prettier_script(script: &str) -> String {
     rewrite_script(script, &PRETTIER_CONFIG)
 }
@@ -89,16 +100,23 @@ fn needs_prettier(cmd: &mut SimpleCommand, is_piped: bool) -> bool {
     let Some(words) = words_of_command(cmd, "prettier") else {
         return false;
     };
+    let words: Vec<_> = words
+        .iter()
+        .flat_map(|word| split_combined_flags(word, PRETTIER_CONFIG.combinable_flags))
+        .collect();
     let has_flag = |flags: &[&str]| words.iter().any(|word| flags.contains(&word.as_str()));
-    let checks = has_flag(&["--check", "-c", "--list-different", "-l"]);
+    let writes = has_flag(&["--write", "-w"]);
+    let lists = has_flag(&["--list-different", "-l"]);
+    let checks = lists || has_flag(&["--check", "-c"]);
     // Oxfmt would format files marked `@noformat` or `@noprettier`.
     has_flag(&["--check-ignore-pragma", "--check-ignore-pragma=true"])
         || if words.iter().any(|word| word.starts_with("--stdin-filepath")) {
             // Oxfmt rejects `--stdin-filepath` with `--check`.
             checks
         } else {
-            // Prettier prints the code here, but Oxfmt writes to the source files.
-            (is_piped || redirects_stdin_or_stdout(cmd)) && !checks && !has_flag(&["--write", "-w"])
+            // Prettier prints the code or, with `--write -l`, the files that it changed.
+            // Oxfmt only writes to the source files.
+            (is_piped || redirects_stdin_or_stdout(cmd)) && if writes { lists } else { !checks }
         }
 }
 
@@ -131,8 +149,6 @@ mod tests {
         assert_eq!(rewrite_prettier_script("prettier ."), "vp fmt .");
         assert_eq!(rewrite_prettier_script("prettier --write ."), "vp fmt .");
         assert_eq!(rewrite_prettier_script("prettier --check ."), "vp fmt --check .");
-        assert_eq!(rewrite_prettier_script("prettier --list-different ."), "vp fmt --check .");
-        assert_eq!(rewrite_prettier_script("prettier -l ."), "vp fmt --check .");
 
         // Styling flags stripped
         assert_eq!(
@@ -229,6 +245,9 @@ mod tests {
             "dotenv -e .env -- bunx prettier src/a.json > dist/a.json",
             "git show :a.ts | prettier --check --stdin-filepath a.ts",
             "prettier -l --stdin-filepath=a.ts < a.ts",
+            "prettier -lu --stdin-filepath a.ts < a.ts",
+            "prettier --write --list-different . | xargs git add",
+            "prettier -wl . > changed.txt",
         ] {
             assert_eq!(rewrite_prettier_script(script), script);
             assert!(keeps_prettier(script), "{script}");
@@ -236,7 +255,8 @@ mod tests {
         assert!(!keeps_prettier("prettier --write . | tee report.txt"));
         for (script, expected) in [
             ("prettier --check . > report.txt", "vp fmt --check . > report.txt"),
-            ("prettier -l . | wc -l", "vp fmt --check . | wc -l"),
+            ("prettier --write --check . > report.txt", "vp fmt . > report.txt"),
+            ("prettier -l . | wc -l", "vp fmt --list-different . | wc -l"),
             ("prettier . 2> errors.txt", "vp fmt . 2> errors.txt"),
             ("cat a | grep b && prettier .", "cat a | grep b && vp fmt ."),
             (
@@ -319,63 +339,42 @@ mod tests {
     }
 
     #[test]
-    fn test_rewrite_prettier_list_different_to_check() {
-        // --list-different → --check
-        assert_eq!(rewrite_prettier_script("prettier --list-different ."), "vp fmt --check .");
-        // -l → --check
-        assert_eq!(rewrite_prettier_script("prettier -l ."), "vp fmt --check .");
-
-        // --list-different with other flags
-        assert_eq!(
-            rewrite_prettier_script("prettier --list-different --single-quote ."),
-            "vp fmt --check ."
-        );
-
-        // --check + --list-different → single --check (no duplicate)
-        assert_eq!(
-            rewrite_prettier_script("prettier --check --list-different ."),
-            "vp fmt --check ."
-        );
-
-        // --list-different + --check (the other order) → still a single --check
-        assert_eq!(
-            rewrite_prettier_script("prettier --list-different --check ."),
-            "vp fmt --check ."
-        );
-
-        // `-u` is --ignore-unknown
-        for flags in ["-cu", "-uc", "-lu", "-ul", "-u -c"] {
+    fn test_rewrite_prettier_modes() {
+        for (flags, expected) in [
+            ("--check", "vp fmt --check ."),
+            ("-c", "vp fmt --check ."),
+            ("--list-different", "vp fmt --list-different ."),
+            ("-l", "vp fmt --list-different ."),
+            ("-w", "vp fmt ."),
+            // Each flag once, because Oxfmt rejects duplicates
+            ("--check --check", "vp fmt --check ."),
+            ("-l --list-different", "vp fmt --list-different ."),
+            // Oxfmt rejects the combination
+            ("--check --list-different", "vp fmt --check ."),
+            ("-l -c", "vp fmt --check ."),
+            // `--write` formats the files in any order
+            ("--write --list-different", "vp fmt ."),
+            ("--check --write", "vp fmt ."),
+            ("-w -l", "vp fmt ."),
+            ("-c --single-quote -w", "vp fmt ."),
+            // Combined short flags
+            ("-uc", "vp fmt --check ."),
+            ("-lu", "vp fmt --list-different ."),
+            ("-uw", "vp fmt ."),
+            ("-cw", "vp fmt ."),
+            ("-uwl --cache", "vp fmt ."),
+            ("--write -lu", "vp fmt ."),
+        ] {
             assert_eq!(
                 rewrite_prettier_script(&format!("prettier {flags} .")),
-                "vp fmt --check .",
+                expected,
                 "{flags}"
             );
         }
-
-        // with --write, Prettier formats the files and lists the changed ones
-        for flags in
-            ["--write --list-different", "--check --write", "-w -l", "-c -w", "--write -lu"]
-        {
-            assert_eq!(
-                rewrite_prettier_script(&format!("prettier {flags} .")),
-                "vp fmt .",
-                "{flags}"
-            );
-        }
-
-        // two literal --check → still a single --check
-        assert_eq!(rewrite_prettier_script("prettier --check --check ."), "vp fmt --check .");
-    }
-
-    #[test]
-    fn test_rewrite_prettier_short_flags() {
-        // -w is short for --write (stripped)
-        assert_eq!(rewrite_prettier_script("prettier -w ."), "vp fmt .");
-        // -c is short for --check (converted)
-        assert_eq!(rewrite_prettier_script("prettier -c ."), "vp fmt --check .");
-        // Combined with other flags
-        assert_eq!(rewrite_prettier_script("prettier -w --single-quote ."), "vp fmt .");
-        assert_eq!(rewrite_prettier_script("prettier -c --single-quote ."), "vp fmt --check .");
+        assert_eq!(
+            rewrite_prettier_script("cross-env CI=1 bunx prettier -wl ."),
+            "cross-env CI=1 bunx vp fmt ."
+        );
     }
 
     #[test]

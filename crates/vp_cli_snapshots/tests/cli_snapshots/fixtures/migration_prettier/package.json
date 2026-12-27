@@ -6,6 +6,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "format:list": "prettier --write --list-different .",
+    "format:ci": "prettier -ul .",
     "generate": "node generate.js | prettier --stdin-filepath types.ts > src/types.ts"
   },
   "devDependencies": {
