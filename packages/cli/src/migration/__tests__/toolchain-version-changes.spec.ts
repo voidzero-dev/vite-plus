@@ -188,6 +188,8 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  const releaseNotes = 'Release notes: https://github.com/voidzero-dev/vite-plus/releases';
+
   /** The steps for a project in `dir` that has Prettier and the workspace package `app`. */
   function suggest(files: Record<string, string>, { dir = '', name = 'vite-plus' } = {}) {
     // On macOS and Windows, the temporary directory can have another name in `process.cwd()`.
@@ -246,7 +248,7 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
     ],
   ])('skips formatting if Prettier formats %s', (_, files) => {
     expect(suggest(files)).toEqual([
-      expect.stringMatching(/^Run `vp check --fix --no-fmt`, since .* Release notes: https:/),
+      `Run \`vp check --fix --no-fmt\` for new lint issues.\n${releaseNotes}`,
     ]);
   });
 
@@ -276,7 +278,7 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
     ['only Oxfmt runs', { 'vite.config.ts': lintOff }],
   ])('keeps formatting if %s', (_, files) => {
     expect(suggest(files)).toEqual([
-      expect.stringMatching(/^Run `vp check --fix`, since .* Release notes: https:/),
+      `Run \`vp check --fix\` for new formatting or lint issues.\n${releaseNotes}`,
     ]);
   });
 
@@ -288,9 +290,7 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
       { 'vite.config.ts': 'export default { check: { fmt: false, lint: false } };' },
     ],
   ])('links only the release notes if lint is off and %s', (_, files) => {
-    expect(suggest(files)).toEqual([
-      expect.stringMatching(/^Read the release notes, since .*: https:/),
-    ]);
+    expect(suggest(files)).toEqual([`Review the formatting and lint changes.\n${releaseNotes}`]);
   });
 
   it.each<[string, Record<string, string>, string]>([
@@ -300,7 +300,7 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
     ['@scope/app', {}, 'Run `vp -C ./@scope/app check --fix`'],
     ['$app', {}, 'In $app, run `vp check --fix`'],
   ])('points the command at %s', (dir, files, command) => {
-    expect(suggest(files, { dir })).toEqual([expect.stringContaining(`${command}, since`)]);
+    expect(suggest(files, { dir })).toEqual([expect.stringContaining(`${command} for new `)]);
   });
 
   it('suggests nothing if vite-plus stays', () => {

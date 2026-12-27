@@ -22,7 +22,8 @@ VITE+ - The Unified Toolchain for the Web
   - Review packages/app/vite.config.ts. For native declaration emit, install typescript@7.1.2 or set dts.tsgo.moduleUrl to a compatible compiler. Check custom tsgo.path and other uses of @typescript/native-preview before removing it.
   - Review vite.config.ts. It loads the same TypeScript compiler as packages/app/vite.config.ts, which needs review, so migration kept @typescript/native-preview. Install typescript@7.1.2, or keep TypeScript 6 or older and select generator: 'tsc'.
 → Manual follow-up:
-  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json`

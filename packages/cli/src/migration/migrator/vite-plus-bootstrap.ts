@@ -1590,11 +1590,10 @@ export function suggestCheckAfterVitePlusUpdate(
   if (!report.dependencyUpgrades.some((change) => change.name === VITE_PLUS_NAME)) {
     return;
   }
-  const reason = 'since this update can change format and lint results';
-  const releaseNotes = 'https://github.com/voidzero-dev/vite-plus/releases';
+  const releaseNotes = 'Release notes: https://github.com/voidzero-dev/vite-plus/releases';
   const args = getCheckFixArgs(workspace);
   if (!args) {
-    addManualStep(report, `Read the release notes, ${reason}: ${releaseNotes}`);
+    addManualStep(report, `Review the formatting and lint changes.\n${releaseNotes}`);
     return;
   }
   // `vp migrate my-app` leaves the shell in the parent directory, where the command would change
@@ -1607,5 +1606,6 @@ export function suggestCheckAfterVitePlusUpdate(
   } else if (dir) {
     run = `In ${dir}, run \`vp ${args}\``;
   }
-  addManualStep(report, `${run}, ${reason}. Release notes: ${releaseNotes}`);
+  const issues = args.includes('--no-fmt') ? 'lint issues' : 'formatting or lint issues';
+  addManualStep(report, `${run} for new ${issues}.\n${releaseNotes}`);
 }

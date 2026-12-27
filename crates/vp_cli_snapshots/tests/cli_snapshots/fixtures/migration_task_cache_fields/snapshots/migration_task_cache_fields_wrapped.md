@@ -27,7 +27,8 @@ VITE+ - The Unified Toolchain for the Web
 • Task cache settings moved under `cache`
 • Package manager settings configured
 → Manual follow-up:
-  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file vite.config.ts`

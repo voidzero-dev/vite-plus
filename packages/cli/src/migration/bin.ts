@@ -813,7 +813,7 @@ function showMigrationSummary(options: {
   if (report.manualSteps.length > 0) {
     log(`${styleText('blue', '→')} Manual follow-up:`);
     for (const step of report.manualSteps) {
-      log(`  - ${step}`);
+      log(`  - ${step.replaceAll('\n', '\n    ')}`);
     }
   }
 }

@@ -16,7 +16,8 @@ VITE+ - The Unified Toolchain for the Web
 • Kept upstream `vitest` imports in 2 files for @nuxt/test-utils compatibility
 • Package manager settings configured
 → Manual follow-up:
-  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file packages/nuxt/package.json`

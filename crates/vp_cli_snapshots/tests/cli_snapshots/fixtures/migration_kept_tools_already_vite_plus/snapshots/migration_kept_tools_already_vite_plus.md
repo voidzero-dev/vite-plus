@@ -14,7 +14,8 @@ VITE+ - The Unified Toolchain for the Web
     vite              → <version>
 • Package manager settings configured
 → Manual follow-up:
-  - Run `vp check --fix --no-fmt`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
+  - Run `vp check --fix --no-fmt` for new lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vp check --fix --no-fmt`

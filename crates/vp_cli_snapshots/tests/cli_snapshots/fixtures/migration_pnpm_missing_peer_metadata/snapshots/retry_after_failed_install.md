@@ -28,7 +28,8 @@ warn: Dependency installation failed (exit code 1). Run `vp install` manually in
 ! Warnings:
   - Dependency installation failed (exit code 1). Run `vp install` manually in <workspace> to resync node_modules.
 → Manual follow-up:
-  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json`
