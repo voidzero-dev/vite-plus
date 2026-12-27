@@ -18,9 +18,10 @@ import { hasOwnKey } from './utils/object.ts';
 import viteConfigEntryBasenames from './vite-config-entry-basenames.json' with { type: 'json' };
 import vitestV5EntryPoints from './vitest-v5-entry-points.json' with { type: 'json' };
 
-// `vp migrate` moves `declare module 'vitest'` to `vite-plus/test`, but keeps it in some
-// packages, and always keeps `declare module '@vitest/browser…'` (see migration's
-// import_rewriter and docs/guide/migrate-rules.md). This rule covers imports only.
+// `vp migrate` moves `declare module 'vitest'` to `vite-plus/test`, but keeps it if tests
+// still use the `vitest` types, and always keeps `declare module '@vitest/browser…'` (see
+// migration's vitest-declarations.ts and docs/guide/migrate-rules.md). This rule covers
+// imports only.
 function isVitestFamilyDeclareModuleSpecifier(specifier: string): boolean {
   return (
     specifier === 'vitest' ||

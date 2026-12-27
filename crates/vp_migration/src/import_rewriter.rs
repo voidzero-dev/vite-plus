@@ -1710,7 +1710,15 @@ fn vitest_rewrite_rules() -> String {
     rules.push_str(REWRITE_VITEST_CONFIG_RULES);
     rules.push_str(REWRITE_BARE_VITEST_RULES);
     rules.push_str(&browser_and_subpaths);
-    rules
+    with_import_require(&rules)
+}
+
+/// Lets the import rules also match `import V = require('vitest')` and its type-only form.
+fn with_import_require(rules: &str) -> String {
+    rules.replace(
+        "\n    kind: import_statement\n",
+        "\n    any: [{ kind: import_statement }, { kind: import_require_clause }]\n",
+    )
 }
 
 const BARE_VITEST_RULE_IDS: [&str; 4] = [
@@ -1756,9 +1764,16 @@ fn vitest_browser_rule_package(rule: &RuleConfig<SupportLang>) -> Option<&'stati
     }
 }
 
+const JAVASCRIPT_EXTENSIONS: [&str; 4] = [".js", ".jsx", ".mjs", ".cjs"];
+
+fn is_javascript(file_name: Option<&str>) -> bool {
+    file_name.is_some_and(|name| JAVASCRIPT_EXTENSIONS.iter().any(|ext| name.ends_with(ext)))
+}
+
 /// Only the TSX grammar parses JSX, and the TypeScript grammar can lose the code after it.
+/// JavaScript files can contain JSX too.
 fn source_language(file_name: Option<&str>) -> SupportLang {
-    if file_name.is_some_and(|name| name.ends_with(".tsx")) {
+    if is_javascript(file_name) || file_name.is_some_and(|name| name.ends_with(".tsx")) {
         SupportLang::Tsx
     } else {
         SupportLang::TypeScript
@@ -1772,6 +1787,9 @@ fn declared_modules<'tree, D: Doc>(root: &Node<'tree, D>) -> impl Iterator<Item 
         .filter_map(|node| node.field("name"))
         .filter(|name| name.kind() == "string")
 }
+
+/// The modules that `vite-plus/test*` re-exports with `export *`.
+const MOVED_VITEST_DECLARATIONS: [&str; 3] = ["vitest", "vitest/node", "vitest/browser"];
 
 /// Moves `declare module 'vitest'`, `'vitest/node'`, and `'vitest/browser'` to the
 /// `vite-plus/test*` entry that re-exports the module. The imports must be rewritten first.
@@ -1795,12 +1813,7 @@ fn move_vitest_declarations(content: &str, file_name: Option<&str>) -> Option<St
     let parsed = source_language(file_name).ast_grep(content);
     let root = parsed.root();
     let names: Vec<_> = declared_modules(&root)
-        .filter(|name| {
-            matches!(
-                name.text().trim_matches(['\'', '"']),
-                "vitest" | "vitest/node" | "vitest/browser"
-            )
-        })
+        .filter(|name| MOVED_VITEST_DECLARATIONS.contains(&name.text().trim_matches(['\'', '"'])))
         .collect();
     let statements: Vec<_> = root
         .children()
@@ -1854,6 +1867,46 @@ fn move_vitest_declarations(content: &str, file_name: Option<&str>) -> Option<St
     Some(moved)
 }
 
+/// The module in `import('vitest').TestContext` or `@import { TestContext } from 'vitest'`.
+static RE_JSDOC_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?:\bimport\s*\(\s*|@import\b[^'"]*\bfrom\s+)('[^'\r\n]+'|"[^"\r\n]+")"#).unwrap()
+});
+
+/// The module names, with their quotes, that the JSDoc comments of a JavaScript file take types
+/// from. TypeScript ignores these types in other files.
+fn jsdoc_modules(content: &str, file_name: Option<&str>) -> Vec<Range<usize>> {
+    if !is_javascript(file_name) || !RE_JSDOC_IMPORT.is_match(content) {
+        return Vec::new();
+    }
+    let parsed = source_language(file_name).ast_grep(content);
+    let mut modules = Vec::new();
+    for comment in parsed.root().dfs().filter(|node| node.kind() == "comment") {
+        let (start, text) = (comment.range().start, comment.text());
+        if text.starts_with("/**") {
+            modules.extend(RE_JSDOC_IMPORT.captures_iter(&text).map(|captures| {
+                let module = captures.get(1).expect("the pattern has one group").range();
+                start + module.start..start + module.end
+            }));
+        }
+    }
+    modules
+}
+
+/// Rewrites the types in JSDoc comments like the same `import()` in code.
+fn rewrite_jsdoc_imports<'a>(
+    content: &str,
+    file_name: Option<&str>,
+    rules: impl IntoIterator<Item = &'a RuleConfig<SupportLang>> + Clone,
+) -> String {
+    let mut rewritten = content.to_owned();
+    for module in jsdoc_modules(content, file_name).into_iter().rev() {
+        let import = format!("import({})", &content[module.clone()]);
+        let import = ast_grep::apply_loaded_rules(&import, rules.clone());
+        rewritten.replace_range(module, &import["import(".len()..import.len() - 1]);
+    }
+    rewritten
+}
+
 fn has_unscoped_vitest_import(content: &str) -> bool {
     let parsed = SupportLang::TypeScript.ast_grep(content);
     let root = parsed.root();
@@ -1868,13 +1921,22 @@ const RETAINED_VITEST_DEPENDENCIES: [&str; 3] =
 // Reuse the import, re-export, require, and dynamic/type-import contexts from
 // the bare Vitest rewrite. A preserved subpath needs its package regardless of
 // whether Vite+ exports a corresponding shim for that particular entry point.
-static RETAINED_VITEST_IMPORT_RULES: LazyLock<Vec<RuleConfig<SupportLang>>> = LazyLock::new(|| {
+static RETAINED_VITEST_IMPORT_RULES: LazyLock<Vec<RuleConfig<SupportLang>>> =
+    LazyLock::new(|| load_reference_rules(&RETAINED_VITEST_DEPENDENCIES));
+
+/// The modules whose types `declare module 'vitest'` can extend, before and after the rewrite.
+static TEST_API_REFERENCE_RULES: LazyLock<Vec<RuleConfig<SupportLang>>> =
+    LazyLock::new(|| load_reference_rules(&["vitest", "vite-plus/test"]));
+
+/// Rules that find each reference to one of these packages or a subpath.
+fn load_reference_rules(packages: &[&str]) -> Vec<RuleConfig<SupportLang>> {
     let rules = REWRITE_BARE_VITEST_RULES.replace(
         r#"regex: ^['"]vitest['"]$"#,
-        &format!(r#"regex: ^['"](?:{})(?:/[^'"]+)?['"]$"#, RETAINED_VITEST_DEPENDENCIES.join("|")),
+        &format!(r#"regex: ^['"](?:{})(?:/[^'"]+)?['"]$"#, packages.join("|")),
     );
-    ast_grep::load_rules(&rules).expect("failed to parse Vitest dependency import rules")
-});
+    ast_grep::load_rules(&with_import_require(&rules))
+        .expect("failed to parse Vitest dependency import rules")
+}
 
 static PARSED_VITEST_RULES_WITHOUT_UNSCOPED: LazyLock<Vec<RuleConfig<SupportLang>>> =
     LazyLock::new(|| {
@@ -2313,7 +2375,7 @@ fn rewrite_reference_types(
 }
 
 /// Package imports excluded from rewriting in a file.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct SkipPackages {
     /// Skip rewriting vite imports (vite is in peerDependencies or dependencies)
     skip_vite: bool,
@@ -2324,8 +2386,7 @@ struct SkipPackages {
     skip_vitest_browser: bool,
     /// Skip rewriting `@vitest/browser-preview` imports, like `skip_vitest_browser`.
     skip_vitest_browser_preview: bool,
-    /// Skip rewriting `declare module 'vitest'`, because a TypeScript config of the package
-    /// loads `vitest` types.
+    /// Skip rewriting `declare module 'vitest'`, because tests still use the `vitest` types.
     skip_vitest_declarations: bool,
     /// Skip rewriting tsdown imports (tsdown is in dependencies, optionalDependencies, or peerDependencies)
     skip_tsdown: bool,
@@ -2380,10 +2441,9 @@ pub struct RewriteImportsOptions {
     /// migration. Capture these before manifest edits so ownership does not
     /// depend on which dependency declarations survive those edits.
     pub oxlint_owner_dirs: Vec<PathBuf>,
-    /// Directories of packages whose TypeScript configs load `vitest` types, such as
-    /// `vitest/globals`. The globals come from the `vitest` of the package, so its
-    /// `declare module 'vitest'` must stay on that copy.
-    pub vitest_types_dirs: Vec<PathBuf>,
+    /// Files whose `declare module 'vitest'` stays, because tests still use the `vitest` types.
+    /// The caller decides this from the result of [`find_vitest_type_files`].
+    pub kept_vitest_declarations: HashSet<PathBuf>,
     /// Directories of the packages that migration covers, or `None` for all of
     /// them. Migration leaves the manifests of other packages alone, such as
     /// those excluded from the workspace, so they keep their `oxfmt` and `tsdown`.
@@ -2449,7 +2509,7 @@ fn retained_vitest_dependency(specifier: &str) -> Option<&'static str> {
 
 fn collect_retained_vitest_dependencies(
     content: &str,
-    language: SupportLang,
+    file_name: Option<&str>,
     dependencies: &mut BTreeSet<&'static str>,
 ) {
     if !RETAINED_VITEST_DEPENDENCIES
@@ -2463,8 +2523,11 @@ fn collect_retained_vitest_dependencies(
             dependencies.extend(retained_vitest_dependency(&captures[2]));
         }
     }
-    for name in declared_modules(&language.ast_grep(content).root()) {
+    for name in declared_modules(&source_language(file_name).ast_grep(content).root()) {
         dependencies.extend(retained_vitest_dependency(name.text().trim_matches(['\'', '"'])));
+    }
+    for module in jsdoc_modules(content, file_name) {
+        dependencies.extend(retained_vitest_dependency(content[module].trim_matches(['\'', '"'])));
     }
     let parsed = SupportLang::TypeScript.ast_grep(content);
     let root = parsed.root();
@@ -2502,14 +2565,218 @@ pub fn find_retained_vitest_packages(
             continue;
         }
         let Ok(content) = std::fs::read_to_string(&path) else { continue };
-        collect_retained_vitest_dependencies(
-            &content,
-            source_language(path.to_str()),
-            dependencies,
-        );
+        collect_retained_vitest_dependencies(&content, path.to_str(), dependencies);
     }
     owners.retain(|_, dependencies| !dependencies.is_empty());
     Ok(owners)
+}
+
+/// The part of a file that decides whether `declare module 'vitest'` can move to `vite-plus/test`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct VitestTypeFile {
+    pub path: PathBuf,
+    /// The modules of its declarations that the import rewrite moves, such as `vitest`.
+    pub declarations: Vec<String>,
+    /// The `vitest*` and `vite-plus/test*` modules that it imports after the rewrite.
+    pub imports: BTreeSet<String>,
+    /// It calls a function that test globals can supply, such as `expect`, and does not import it.
+    pub may_use_globals: bool,
+}
+
+static RE_VITEST_DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\bdeclare\s+module\s+['"]vitest(?:/(?:browser|node))?['"]"#).unwrap()
+});
+
+/// The test globals whose types a declaration can extend. Others, such as `vi`, are left out.
+static RE_TEST_GLOBAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(expect|test|it|describe|suite|beforeEach|afterEach|aroundEach|onTestFailed|onTestFinished)\s*[.(<`]",
+    )
+    .unwrap()
+});
+
+static RE_TEST_API_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\bimport\s*\{([^{}]*)\}\s*from\s*['"](?:vitest|vite-plus/test)['"]"#).unwrap()
+});
+
+/// Whether the file can call a test global. Most test files import all functions that they call.
+fn may_use_test_globals(content: &str) -> bool {
+    let mut imported = None;
+    RE_TEST_GLOBAL.captures_iter(content).any(|captures| {
+        !imported
+            .get_or_insert_with(|| {
+                RE_TEST_API_IMPORT
+                    .captures_iter(content)
+                    .flat_map(|import| import.extract::<1>().1[0].split(','))
+                    .filter_map(|specifier| specifier.split_whitespace().last())
+                    .collect::<HashSet<_>>()
+            })
+            .contains(&captures[1])
+    })
+}
+
+/// A reference in a file that the import rewrite does not parse, such as a Vue component.
+static RE_VITEST_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?s)\b(?:from|import|require)\s*\(?\s*(?:/\*.*?\*/\s*)*['"`](vitest(?:/[^'"`]*)?)['"`]"#,
+    )
+    .unwrap()
+});
+
+/// Find the declarations that the import rewrite moves with these options, and the files that
+/// can use them. Without such a declaration the result is empty.
+pub fn find_vitest_type_files(
+    root: &Path,
+    options: &RewriteImportsOptions,
+) -> Result<Vec<VitestTypeFile>, Error> {
+    let mut contexts = PackageContexts::new(root, options);
+    let files: Vec<_> = file_walker::find_importing_files(root)?
+        .files
+        .into_iter()
+        .map(|ImportingFile { path, rewritable }| {
+            let context = if rewritable { contexts.for_file(&path) } else { None };
+            let rewrite = context.map(|context| {
+                let preserve =
+                    options.preserve_vitest_in_nuxt_packages && context.uses_nuxt_test_utils;
+                (context.skip_packages_for_file(&options.import_rule, root, &path), preserve)
+            });
+            (path, rewrite)
+        })
+        .collect();
+    let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+    let mut declarations: HashMap<_, _> = files
+        .par_iter()
+        .filter_map(|(path, rewrite)| {
+            let (skip_packages, preserve) = rewrite.as_ref()?;
+            let moved =
+                moved_vitest_declarations(&read(path), path.to_str(), skip_packages, *preserve);
+            (!moved.is_empty()).then(|| (path.clone(), moved))
+        })
+        .collect();
+    if declarations.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let files: Vec<_> = files
+        .into_par_iter()
+        .map(|(path, rewrite)| {
+            let content = read(&path);
+            let modules = if rewrite.is_some() {
+                test_api_modules(&content, path.to_str())
+            } else {
+                RE_VITEST_REFERENCE
+                    .captures_iter(&content)
+                    .map(|captures| captures[1].to_owned())
+                    .collect()
+            };
+            let may_use_globals = rewrite.is_some() && may_use_test_globals(&content);
+            (path, rewrite, modules, may_use_globals)
+        })
+        .collect();
+    let mut rewritten = HashMap::new();
+    let mut files: Vec<_> = files
+        .into_iter()
+        .filter_map(|(path, rewrite, modules, may_use_globals)| {
+            let imports: BTreeSet<_> = modules
+                .into_iter()
+                .filter_map(|module| {
+                    let Some(rewrite) = rewrite else { return Some(module) };
+                    let target = rewritten.entry((module, rewrite)).or_insert_with_key(
+                        |(module, (skip_packages, preserve))| {
+                            rewrite_test_module(module, skip_packages, *preserve)
+                        },
+                    );
+                    target.clone().filter(|target| is_test_api(target))
+                })
+                .collect();
+            let declarations = declarations.remove(&path).unwrap_or_default();
+            (may_use_globals || !declarations.is_empty() || !imports.is_empty())
+                .then_some(VitestTypeFile { path, declarations, imports, may_use_globals })
+        })
+        .collect();
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(files)
+}
+
+fn moved_vitest_declarations(
+    content: &str,
+    file_name: Option<&str>,
+    skip_packages: &SkipPackages,
+    preserve_unscoped_vitest: bool,
+) -> Vec<String> {
+    let mut moved = vitest_declarations(content, file_name);
+    if !moved.is_empty()
+        && let Ok(result) = rewrite_import_content_full(
+            content,
+            skip_packages,
+            preserve_unscoped_vitest,
+            false,
+            file_name,
+        )
+    {
+        let kept = vitest_declarations(&result.content, file_name);
+        moved.retain(|module| !kept.contains(module));
+    }
+    moved
+}
+
+fn vitest_declarations(content: &str, file_name: Option<&str>) -> Vec<String> {
+    if !RE_VITEST_DECLARATION.is_match(content) {
+        return Vec::new();
+    }
+    declared_modules(&source_language(file_name).ast_grep(content).root())
+        .map(|name| name.text().trim_matches(['\'', '"']).to_owned())
+        .filter(|module| MOVED_VITEST_DECLARATIONS.contains(&module.as_str()))
+        .collect()
+}
+
+/// The module that an import of `module` names after the rewrite.
+fn rewrite_test_module(
+    module: &str,
+    skip_packages: &SkipPackages,
+    preserve_unscoped_vitest: bool,
+) -> Option<String> {
+    let import = format!("import '{module}'");
+    let result =
+        rewrite_import_content_full(&import, skip_packages, preserve_unscoped_vitest, false, None)
+            .ok()?;
+    result.content.split('\'').nth(1).map(str::to_owned)
+}
+
+fn is_test_api(module: &str) -> bool {
+    ["vitest", "vite-plus/test"].iter().any(|package| {
+        module.strip_prefix(package).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+/// The `vitest*` and `vite-plus/test*` modules that a file takes values or types from.
+fn test_api_modules(content: &str, file_name: Option<&str>) -> BTreeSet<String> {
+    let mut modules = BTreeSet::new();
+    if !content.contains("vitest") && !content.contains("vite-plus/test") {
+        return modules;
+    }
+    let mut add = |module: &str| {
+        let module = module.trim_matches(['\'', '"']);
+        if is_test_api(module) {
+            modules.insert(module.to_owned());
+        }
+    };
+    let parsed = source_language(file_name).ast_grep(content);
+    let root = parsed.root();
+    for rule in &*TEST_API_REFERENCE_RULES {
+        for matched in root.find_all(&rule.matcher) {
+            add(&matched.text());
+        }
+    }
+    for line in reference_preamble(content).trim_start_matches('\u{feff}').lines() {
+        if let Some(captures) = RE_REF_TEST_ENTRY.captures(line) {
+            add(&captures[2]);
+        }
+    }
+    for module in jsdoc_modules(content, file_name) {
+        add(&content[module]);
+    }
+    modules
 }
 
 /// The `oxlint` and `oxfmt` references that the import rewrite leaves alone.
@@ -2780,7 +3047,6 @@ pub fn rewrite_imports_in_directory(root: &Path) -> Result<BatchRewriteResult, E
 struct PackageContexts<'a> {
     root: &'a Path,
     oxlint_owner_dirs: HashSet<&'a Path>,
-    vitest_types_dirs: HashSet<&'a Path>,
     project_dirs: Option<HashSet<&'a Path>>,
     cache: HashMap<PathBuf, PackageRewriteContext>,
     scanned: HashMap<PathBuf, bool>,
@@ -2791,7 +3057,6 @@ impl<'a> PackageContexts<'a> {
         Self {
             root,
             oxlint_owner_dirs: options.oxlint_owner_dirs.iter().map(PathBuf::as_path).collect(),
-            vitest_types_dirs: options.vitest_types_dirs.iter().map(PathBuf::as_path).collect(),
             project_dirs: options
                 .project_dirs
                 .as_ref()
@@ -2803,8 +3068,7 @@ impl<'a> PackageContexts<'a> {
 
     /// The context for the package of `file_path`, or `None` if the rewrite skips the file.
     fn for_file(&mut self, file_path: &Path) -> Option<PackageRewriteContext> {
-        let Self { root, oxlint_owner_dirs, vitest_types_dirs, project_dirs, cache, scanned } =
-            self;
+        let Self { root, oxlint_owner_dirs, project_dirs, cache, scanned } = self;
         let context = find_nearest_package_json(file_path, root).map_or_else(
             PackageRewriteContext::default,
             |package_json_path| {
@@ -2816,9 +3080,6 @@ impl<'a> PackageContexts<'a> {
                     let mut context = get_package_rewrite_context(&package_json_path, covered);
                     if package_dir.is_some_and(|dir| oxlint_owner_dirs.contains(dir)) {
                         context.skip_packages.skip_oxlint = true;
-                    }
-                    if package_dir.is_some_and(|dir| vitest_types_dirs.contains(dir)) {
-                        context.skip_packages.skip_vitest_declarations = true;
                     }
                     // Read the root config now, because migration edits the files in parallel.
                     context.inherits_fixed_extension = package_dir.is_some_and(|dir| {
@@ -2853,8 +3114,10 @@ pub fn rewrite_imports_in_directory_with_options(
     let results: Vec<(PathBuf, FileResult, bool)> = files
         .into_par_iter()
         .map(|(file_path, package_context)| {
-            let skip_packages =
+            let mut skip_packages =
                 package_context.skip_packages_for_file(&options.import_rule, root, &file_path);
+            skip_packages.skip_vitest_declarations =
+                options.kept_vitest_declarations.contains(&file_path);
             if skip_packages.all_skipped() && !is_vite_config_file(&file_path) {
                 return (file_path, FileResult::Unchanged(Vec::new()), false);
             }
@@ -3066,13 +3329,12 @@ fn rewrite_import_content_full(
             &*PARSED_VITEST_RULES
         };
         // A kept browser package keeps its live entries; other Vitest imports still rewrite.
-        let vitest_content = ast_grep::apply_loaded_rules(
-            &new_content,
-            vitest_rules.iter().filter(|rule| {
-                !vitest_browser_rule_package(rule)
-                    .is_some_and(|package| skip_packages.keeps_vitest_browser_package(package))
-            }),
-        );
+        let vitest_rules = vitest_rules.iter().filter(|rule| {
+            !vitest_browser_rule_package(rule)
+                .is_some_and(|package| skip_packages.keeps_vitest_browser_package(package))
+        });
+        let vitest_content = ast_grep::apply_loaded_rules(&new_content, vitest_rules.clone());
+        let vitest_content = rewrite_jsdoc_imports(&vitest_content, filename, vitest_rules);
         if vitest_content != new_content {
             new_content = vitest_content;
             updated = true;
@@ -3605,7 +3867,7 @@ import { defineConfig as pack } from 'tsdown';
         rewrite_imports_in_directory_with_options(
             root,
             RewriteImportsOptions {
-                vitest_types_dirs: vec![root.join("packages/globals")],
+                kept_vitest_declarations: HashSet::from([root.join("packages/globals/a.ts")]),
                 project_dirs: Some(vec![
                     root.to_path_buf(),
                     root.join("packages/app"),
@@ -3621,6 +3883,62 @@ import { defineConfig as pack } from 'tsdown';
             let content = std::fs::read_to_string(root.join(dir).join("a.ts")).unwrap();
             assert_eq!(&content, expected, "{dir}");
         }
+    }
+
+    #[test]
+    fn finds_vitest_declarations_and_the_files_that_use_the_test_api() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let declaration = "declare module 'vitest' {}\nexport {};\n";
+        for (path, content) in [
+            ("package.json", "{}"),
+            ("matchers.d.ts", declaration),
+            (
+                "a.test.ts",
+                "import {\n  expect,\n  test as it,\n} from 'vitest';\nit('a', () => expect(1));\n",
+            ),
+            ("b.test.ts", "import { expect } from 'vitest';\ntest('b', () => expect(1));\n"),
+            ("c.js", "/** @type {import('vitest').TestContext} */\nexport let context;\n"),
+            ("d.ts", "import type V = require('vitest');\nexport type C = V.TestContext;\n"),
+            ("e.vue", "<script>import { vi } from 'vitest';</script>\n"),
+            ("f.ts", "export const attested = 1;\n"),
+            ("vite.config.ts", "import { defineConfig } from 'vitest/config';\n"),
+            // The rewrite skips the package, so its declaration stays without a decision.
+            ("matchers/package.json", r#"{"peerDependencies":{"vitest":"*"}}"#),
+            ("matchers/index.ts", &format!("import 'vitest';\n{declaration}")),
+        ] {
+            write_pack_fixture(root, path, content);
+        }
+
+        let find = || find_vitest_type_files(root, &RewriteImportsOptions::default()).unwrap();
+        let files: Vec<_> = find()
+            .into_iter()
+            .map(|file| {
+                let path = file.path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                let imports: Vec<_> = file.imports.into_iter().collect();
+                (path.replace('\\', "/"), file.declarations, imports, file.may_use_globals)
+            })
+            .collect();
+        let file = |path: &str, declarations: &[&str], imports: &[&str], may_use_globals| {
+            let owned = |names: &[&str]| names.iter().copied().map(str::to_owned).collect();
+            (path.to_owned(), owned(declarations), owned(imports), may_use_globals)
+        };
+        assert_eq!(
+            files,
+            [
+                file("a.test.ts", &[], &["vite-plus/test"], false),
+                file("b.test.ts", &[], &["vite-plus/test"], true),
+                file("c.js", &[], &["vite-plus/test"], false),
+                file("d.ts", &[], &["vite-plus/test"], false),
+                file("e.vue", &[], &["vitest"], false),
+                file("matchers/index.ts", &[], &["vitest"], false),
+                file("matchers.d.ts", &["vitest"], &[], false),
+            ]
+        );
+
+        write_pack_fixture(root, "matchers.d.ts", "");
+        write_pack_fixture(root, "matchers/index.ts", "");
+        assert_eq!(find(), []);
     }
 
     fn write_tsdown_fixture(root: &Path, version: &str) {
@@ -5197,6 +5515,26 @@ describe('app', () => {
             .unwrap();
             assert_eq!(result.content, expected);
         }
+    }
+
+    #[test]
+    fn test_rewrite_vitest_type_references() {
+        let jsdoc = "/** @import { TestContext } from 'vitest' */\n/**\n * @param {import(\"vitest\").TestContext} a\n * @param {import('vitest/node').Vite} b\n * @param {import('vitest-mock').Mock} c\n */\nexport const f = (a, b, c) => <a>{c}</a>;\n// import('vitest')\n";
+        let moved_jsdoc = "/** @import { TestContext } from 'vite-plus/test' */\n/**\n * @param {import(\"vite-plus/test\").TestContext} a\n * @param {import('vite-plus/test/node').Vite} b\n * @param {import('vitest-mock').Mock} c\n */\nexport const f = (a, b, c) => <a>{c}</a>;\n// import('vitest')\n";
+        let require = "import type V = require('vitest');\nimport N = require(\"vitest/node\");\nimport C = require('vitest/config');\n";
+        let moved_require = "import type V = require('vite-plus/test');\nimport N = require(\"vite-plus/test/node\");\nimport C = require('vite-plus');\n";
+        let rewrite = |content: &str, file: &str, skip_vitest: bool| {
+            let skip_packages = SkipPackages { skip_vitest, ..SkipPackages::default() };
+            rewrite_import_content_full(content, &skip_packages, false, true, Some(file))
+                .unwrap()
+                .content
+        };
+        assert_eq!(rewrite(jsdoc, "a.jsx", false), moved_jsdoc);
+        // TypeScript reads types from JSDoc only in JavaScript files.
+        assert_eq!(rewrite(jsdoc, "a.tsx", false), jsdoc);
+        assert_eq!(rewrite(require, "a.ts", false), moved_require);
+        assert_eq!(rewrite(jsdoc, "a.jsx", true), jsdoc);
+        assert_eq!(rewrite(require, "a.ts", true), require);
     }
 
     #[test]

@@ -16,11 +16,16 @@ import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import {
-  extendsVitestTypes,
+  findVitestTypesConfig,
   hasVitestTypesInTsconfig,
   TSCONFIG_FILE_RE,
+  withReferencedConfigs,
 } from '../../utils/tsconfig.ts';
-import { collectHookTools, projectUsesVitestDirectly } from '../migrator.ts';
+import {
+  collectHookTools,
+  planVitestDeclarations,
+  projectUsesVitestDirectly,
+} from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
 import {
@@ -96,6 +101,13 @@ export function collectRetainedImportDependencies(
     for (const name of dependencies) {
       retainSuppliers(packageDir, name);
     }
+  }
+  const { vitestPackages } = planVitestDeclarations(workspace.rootDir, {
+    importRuleConfig: ruleConfig,
+    projectPaths,
+  });
+  for (const packageDir of vitestPackages) {
+    retainSuppliers(packageDir, 'vitest');
   }
 
   const declaring = (name: string) =>
@@ -338,6 +350,26 @@ interface ScannedSourceFile {
   path: string;
 }
 
+/** The TypeScript configs of a workspace, also with names such as `tsconfig.unit.test.json`. */
+export function findWorkspaceTsconfigFiles(
+  rootDir: string,
+  projectPaths: ReadonlyArray<string>,
+): Set<string> {
+  const files = new Set<string>();
+  // The scan from the root skips directories such as `build`, which can be a package.
+  for (const dir of [rootDir, ...projectPaths]) {
+    const configs = scannedSourceFiles(dir, {
+      extensions: new Set(),
+      fileNamePattern: /^[jt]sconfig.*\.json$/i,
+      crossPackageBoundaries: dir === rootDir,
+    });
+    for (const file of configs) {
+      files.add(file.path);
+    }
+  }
+  return files;
+}
+
 /**
  * Walk the files that a source-tree scan reads, in scan order. The walk lists a
  * directory only when the caller asks for a file in it, so a caller that stops
@@ -491,58 +523,18 @@ export function sourceTreeReferencesRetainedVitestModule(
   projectPath: string,
   sourceScans?: PackageSourceScanCache,
 ): boolean {
-  return (
+  if (
     tsconfigListsVitestTypes(projectPath, sourceScans) ||
-    matchesSourceSignal(projectPath, 'retainedVitestModule', sourceScans) ||
-    (matchesSourceSignal(projectPath, 'vitestDeclaration', sourceScans) &&
-      keepsVitestDeclarations(projectPath, sourceScans))
-  );
-}
-
-/**
- * Whether `declare module 'vitest'` stays, as in the import rewriter in `vp_migration`.
- * Packages with `@nuxt/test-utils` keep it too, and always get a direct Vitest.
- */
-function keepsVitestDeclarations(
-  projectPath: string,
-  sourceScans?: PackageSourceScanCache,
-): boolean {
+    matchesSourceSignal(projectPath, 'retainedVitestModule', sourceScans)
+  ) {
+    return true;
+  }
+  // The rewriter leaves these packages alone. `planVitestDeclarations` covers the others.
   const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json'));
   return (
-    pkg?.dependencies?.vitest !== undefined ||
-    pkg?.peerDependencies?.vitest !== undefined ||
-    packageLoadsVitestTypes(projectPath, sourceScans)
+    (pkg?.dependencies?.vitest !== undefined || pkg?.peerDependencies?.vitest !== undefined) &&
+    matchesSourceSignal(projectPath, 'vitestDeclaration', sourceScans)
   );
-}
-
-/**
- * The packages below `rootDir`, and itself, where `packageLoadsVitestTypes` is true. The scan
- * from the root skips directories such as `build`, so each of `projectPaths` is checked too.
- */
-export function findPackagesLoadingVitestTypes(
-  rootDir: string,
-  projectPaths: ReadonlyArray<string> = [],
-): Array<string> {
-  const files = scannedSourceFiles(rootDir, {
-    extensions: new Set(),
-    fileNamePattern: TSCONFIG_FILE_RE,
-    crossPackageBoundaries: true,
-  });
-  return [
-    ...projectPaths.filter((dir) => packageLoadsVitestTypes(dir)),
-    ...Array.from(files).flatMap((file) =>
-      extendsVitestTypes([file.path]) ? [findPackageDir(path.dirname(file.path))] : [],
-    ),
-  ];
-}
-
-/** Whether a TypeScript config of the package, or one that it extends, loads `vitest` types. */
-function packageLoadsVitestTypes(
-  projectPath: string,
-  sourceScans?: PackageSourceScanCache,
-): boolean {
-  const scan = sourceScans && packageSourceScan(projectPath, sourceScans);
-  return extendsVitestTypes(Array.from(tsconfigFilesOf(projectPath, scan)));
 }
 
 function tsconfigListsVitestTypes(
@@ -551,13 +543,21 @@ function tsconfigListsVitestTypes(
 ): boolean {
   const scan = sourceScans && packageSourceScan(projectPath, sourceScans);
   const listsVitestTypes = () => {
+    const files: Array<string> = [];
     // A loop, because the generator has no `some()` on Node.js 20, which `vp migrate` upgrades.
     for (const file of tsconfigFilesOf(projectPath, scan)) {
       if (hasVitestTypesInTsconfig(file)) {
         return true;
       }
+      files.push(file);
     }
-    return false;
+    return Array.from(withReferencedConfigs(files)).some((file) => {
+      const source =
+        findPackageDir(path.dirname(file)) === projectPath && findVitestTypesConfig(file);
+      const owner = source && findPackageDir(path.dirname(source));
+      // TypeScript also finds the `vitest` of a package above, which keeps it for its config.
+      return owner && (owner === projectPath || !projectPath.startsWith(owner + path.sep));
+    });
   };
   return scan ? (scan.tsconfigListsVitestTypes ??= listsVitestTypes()) : listsVitestTypes();
 }

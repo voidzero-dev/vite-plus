@@ -103,8 +103,8 @@ pub fn find_retained_oxc_packages(
             import_rule,
             preserve_vitest_in_nuxt_packages: true,
             oxlint_owner_dirs: oxlint_owner_dirs.into_iter().map(PathBuf::from).collect(),
-            vitest_types_dirs: Vec::new(),
             project_dirs: Some(project_dirs.into_iter().map(PathBuf::from).collect()),
+            ..Default::default()
         },
     )
     .map_err(anyhow::Error::from)?;
@@ -116,6 +116,51 @@ pub fn find_retained_oxc_packages(
             .map(|path| path.to_string_lossy().into_owned())
             .collect(),
     })
+}
+
+#[napi(object)]
+pub struct VitestTypeFile {
+    pub path: String,
+    /// The modules of its declarations that `rewriteImportsInDirectory` moves, such as `vitest`.
+    pub declarations: Vec<String>,
+    /// The `vitest*` and `vite-plus/test*` modules that it imports after the rewrite.
+    pub imports: Vec<String>,
+    /// It calls a function that test globals can supply, such as `expect`, and does not import it.
+    pub may_use_globals: bool,
+}
+
+/// The `declare module 'vitest'` declarations that `rewriteImportsInDirectory` moves when it
+/// gets the same options, and the files that can use them. Empty without such a declaration.
+#[napi]
+pub fn find_vitest_type_files(
+    root: String,
+    preserve_vitest_in_nuxt_packages: bool,
+    import_rule_config: Option<String>,
+    project_dirs: Option<Vec<String>>,
+) -> Result<Vec<VitestTypeFile>> {
+    let import_rule = match import_rule_config.as_deref() {
+        Some(json) => ImportRuleConfig::from_json(json).map_err(anyhow::Error::from)?,
+        None => ImportRuleConfig::default(),
+    };
+    let files = vp_migration::find_vitest_type_files(
+        Path::new(&root),
+        &vp_migration::RewriteImportsOptions {
+            import_rule,
+            preserve_vitest_in_nuxt_packages,
+            project_dirs: project_dirs.map(|dirs| dirs.into_iter().map(PathBuf::from).collect()),
+            ..Default::default()
+        },
+    )
+    .map_err(anyhow::Error::from)?;
+    Ok(files
+        .into_iter()
+        .map(|file| VitestTypeFile {
+            path: file.path.to_string_lossy().into_owned(),
+            declarations: file.declarations,
+            imports: file.imports.into_iter().collect(),
+            may_use_globals: file.may_use_globals,
+        })
+        .collect())
 }
 
 /// A literal argument with its original JavaScript UTF-16 source range.
@@ -508,8 +553,8 @@ pub fn migrate_task_cache_config(vite_config_path: String) -> Result<TaskCacheCo
 ///   specifiers throughout packages that declare `@nuxt/test-utils`
 /// * `project_dirs` - Directories of the packages that migration covers; all of
 ///   them when omitted
-/// * `vitest_types_dirs` - Directories of the packages that load `vitest` types through a
-///   TypeScript config, so their `declare module 'vitest'` stays
+/// * `kept_vitest_declarations` - Files from `findVitestTypeFiles` whose
+///   `declare module 'vitest'` stays
 ///
 /// # Returns
 ///
@@ -533,7 +578,7 @@ pub fn rewrite_imports_in_directory(
     oxlint_owner_dirs: Option<Vec<String>>,
     import_rule_config: Option<String>,
     project_dirs: Option<Vec<String>>,
-    vitest_types_dirs: Option<Vec<String>>,
+    kept_vitest_declarations: Option<Vec<String>>,
 ) -> Result<BatchRewriteResult> {
     let import_rule = match import_rule_config.as_deref() {
         Some(json) => ImportRuleConfig::from_json(json).map_err(anyhow::Error::from)?,
@@ -549,7 +594,7 @@ pub fn rewrite_imports_in_directory(
                 .into_iter()
                 .map(std::path::PathBuf::from)
                 .collect(),
-            vitest_types_dirs: vitest_types_dirs
+            kept_vitest_declarations: kept_vitest_declarations
                 .unwrap_or_default()
                 .into_iter()
                 .map(std::path::PathBuf::from)

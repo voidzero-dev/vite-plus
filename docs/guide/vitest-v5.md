@@ -256,11 +256,11 @@ declare module 'vite-plus/test' {
 }
 ```
 
-`vp migrate` changes the import and the module name, but you must update the interfaces yourself. [Some packages keep `declare module 'vitest'`](./migrate-rules.md#what-is-never-rewritten) and need a [direct `vitest` dependency](./migrate-rules.md#when-vitest-is-directly-required) at Vite+'s exact bundled version.
+`vp migrate` changes the import and the module name, but you must update the interfaces yourself. [`declare module 'vitest'` stays](./migrate-rules.md#declarations-that-tests-still-use) if tests still use the `vitest` types. Its package then needs a [direct `vitest` dependency](./migrate-rules.md#when-vitest-is-directly-required) at Vite+'s exact bundled version.
 
 When a `vite.config.*` has a `lint` block, `vite-plus/vitest-matcher-types` checks these declarations by default and reports legacy Jest namespaces, wrong generic shapes, and matcher methods that return the received type instead of the result type. This supplements ordinary `tsc --noEmit`, which can accept a discarded `unknown` matcher result. See [the lint guide](/guide/lint#vitest-custom-matcher-types) for the opt-out and compatibility-package behavior.
 
-**Globals types.** When tests use globals (`test.globals: true`), replace `'vitest/globals'` in `tsconfig.json` `compilerOptions.types` with `'vite-plus/test/globals'` (exported by `vite-plus` as `dist/test/globals.d.ts`). `vp migrate` keeps `declare module 'vitest'` in a package with this entry, so change the declaration to `vite-plus/test` too and import `vite-plus/test` in its file. Keeping `'vitest/globals'` requires a direct `vitest` dependency at the bundled version.
+**Globals types.** When tests use globals (`test.globals: true`), replace `'vitest/globals'` in `tsconfig.json` `compilerOptions.types` with `'vite-plus/test/globals'` (exported by `vite-plus` as `dist/test/globals.d.ts`). `vp migrate` keeps `declare module 'vitest'` for tests that use the globals from this entry, so change the declaration to `vite-plus/test` too and import `vite-plus/test` in its file. Keeping `'vitest/globals'` requires a direct `vitest` dependency at the bundled version.
 
 | Area                  | Required review                                                                                                                                                                                    |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

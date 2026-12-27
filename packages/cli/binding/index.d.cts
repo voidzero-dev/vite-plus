@@ -4488,6 +4488,17 @@ export declare function findRetainedVitestPackages(
   importRuleConfig: string,
 ): Array<RetainedImportPackage>;
 
+/**
+ * The `declare module 'vitest'` declarations that `rewriteImportsInDirectory` moves when it
+ * gets the same options, and the files that can use them. Empty without such a declaration.
+ */
+export declare function findVitestTypeFiles(
+  root: string,
+  preserveVitestInNuxtPackages: boolean,
+  importRuleConfig?: string | undefined | null,
+  projectDirs?: Array<string> | undefined | null,
+): Array<VitestTypeFile>;
+
 /** Read the same `VP_PACKAGE_MANAGER` override used by `vp install`. */
 export declare function getPackageManagerOverride(): PackageManagerOverride | null;
 
@@ -4787,8 +4798,8 @@ export declare function rewriteEslint(scriptsJson: string): string | null;
  *   specifiers throughout packages that declare `@nuxt/test-utils`
  * * `project_dirs` - Directories of the packages that migration covers; all of
  *   them when omitted
- * * `vitest_types_dirs` - Directories of the packages that load `vitest` types through a
- *   TypeScript config, so their `declare module 'vitest'` stays
+ * * `kept_vitest_declarations` - Files from `findVitestTypeFiles` whose
+ *   `declare module 'vitest'` stays
  *
  * # Returns
  *
@@ -4812,7 +4823,7 @@ export declare function rewriteImportsInDirectory(
   oxlintOwnerDirs?: Array<string> | undefined | null,
   importRuleConfig?: string | undefined | null,
   projectDirs?: Array<string> | undefined | null,
-  vitestTypesDirs?: Array<string> | undefined | null,
+  keptVitestDeclarations?: Array<string> | undefined | null,
 ): BatchRewriteResult;
 
 /**
@@ -5045,6 +5056,16 @@ export declare function upsertJsonConfig(
 
 /** Render the Vite+ header using the Rust implementation. */
 export declare function vitePlusHeader(): string;
+
+export interface VitestTypeFile {
+  path: string;
+  /** The modules of its declarations that `rewriteImportsInDirectory` moves, such as `vitest`. */
+  declarations: Array<string>;
+  /** The `vitest*` and `vite-plus/test*` modules that it imports after the rewrite. */
+  imports: Array<string>;
+  /** It calls a function that test globals can supply, such as `expect`, and does not import it. */
+  mayUseGlobals: boolean;
+}
 
 /** Resolved on-disk category roots from [`vp_shared::EnvConfig`]. */
 export interface VpDirsJs {

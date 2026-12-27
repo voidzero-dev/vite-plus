@@ -254,7 +254,7 @@ import { playwright } from 'vite-plus/test/browser-playwright';
 const { page } = await import('vite-plus/test/browser/context');
 ```
 
-`vp migrate` also moves `declare module 'vitest'` to `declare module 'vite-plus/test'`. [Some packages keep the declaration](./migrate-rules.md#what-is-never-rewritten) and need a direct `vitest` dependency at Vite+'s exact bundled version.
+`vp migrate` also moves `declare module 'vitest'` to `declare module 'vite-plus/test'`. [A declaration stays](./migrate-rules.md#declarations-that-tests-still-use) if tests still use the `vitest` types. Its package then needs a direct `vitest` dependency at Vite+'s exact bundled version.
 
 ### Jest
 

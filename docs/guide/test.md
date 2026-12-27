@@ -47,7 +47,7 @@ Vitest searches `vitest.config.*` before `vite.config.*` and ignores the `test` 
 
 ### Matcher augmentations and globals types
 
-- Declare custom matchers for `expect.extend` on `Matchers<R, T>` or `Assertion<R, T>`, inside `declare module 'vite-plus/test'` in a file with `import 'vite-plus/test'`. Use `declare module 'vitest'` only in [packages that still use the `vitest` types](./migrate-rules.md#what-is-never-rewritten), with a direct `vitest` dependency pinned to Vite+'s exact bundled version.
+- Declare custom matchers for `expect.extend` on `Matchers<R, T>` or `Assertion<R, T>`, inside `declare module 'vite-plus/test'` in a file with `import 'vite-plus/test'`. Use `declare module 'vitest'` only for [tests that still use the `vitest` types](./migrate-rules.md#declarations-that-tests-still-use), with a direct `vitest` dependency pinned to Vite+'s exact bundled version.
 - To register jest-dom matchers at runtime, add `import '@testing-library/jest-dom/vitest'` to a file listed in `test.setupFiles` or to each test file that uses the matchers. The root entry targets Jest. For type checking, include the TypeScript setup file in `tsconfig.json` or add `@testing-library/jest-dom/vitest` to `compilerOptions.types`. The `types` entry loads declarations only. Upgrading to `@testing-library/jest-dom` 8 aligns its `vitest` peer with Vitest 5.
 - If tests use global `test`, `expect`, or `vi` with `test.globals: true`, add `"vite-plus/test/globals"` to `tsconfig.json` `compilerOptions.types` instead of `"vitest/globals"`.
 
