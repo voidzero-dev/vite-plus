@@ -5,7 +5,8 @@
     "build": "vite build",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "format:list": "prettier --write --list-different ."
+    "format:list": "prettier --write --list-different .",
+    "generate": "node generate.js | prettier --stdin-filepath types.ts > src/types.ts"
   },
   "devDependencies": {
     "prettier": "^3.0.0",

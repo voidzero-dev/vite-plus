@@ -46,7 +46,8 @@ pub struct ResolveCacheEntry {
 pub struct ResolveCache {
     /// Cache format version for upgrade compatibility
     version: u32,
-    /// Cache entries keyed by current working directory
+    /// Cache entries keyed by current working directory, or by a version file for a
+    /// warning that a shim printed
     entries: HashMap<String, ResolveCacheEntry>,
 }
 

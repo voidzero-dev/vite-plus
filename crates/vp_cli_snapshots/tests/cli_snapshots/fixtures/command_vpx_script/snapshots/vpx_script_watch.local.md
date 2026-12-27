@@ -8,6 +8,12 @@ vpx --watch runs oxc-node's watcher, never Node.js' own watch mode, with the scr
 vpx --watch restarted after an imported .ts file changed
 ```
 
+## `node verify-watch.mjs reexport --watch`
+
+```
+vpx --watch restarted after a re-exported .cjs file changed
+```
+
 ## `node verify-watch.mjs tsconfig --watch`
 
 ```
@@ -18,6 +24,14 @@ vpx --watch restarted after a tsconfig paths edit
 
 ```
 vpx --watch restarted after the file an import looked for was created
+```
+
+## `node verify-watch.mjs created-required --watch`
+
+The same for a file that a failed require() looked for
+
+```
+vpx --watch restarted after the file a require() looked for was created
 ```
 
 ## `node verify-watch.mjs pinned --tsconfig tsconfig.b.json --watch`

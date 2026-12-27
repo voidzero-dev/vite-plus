@@ -36,6 +36,9 @@ VITE+ - The Unified Toolchain for the Web
 • Package manager settings configured
 ! Warnings:
   - `@oxlint/migrate` removed `extends` from .oxlintrc.json: ./base.json. The config no longer uses the rules of these files. The migration also removed the rules that need their JS plugins: template/no-foo. Merge the rules that you need into `lint` in vite.config.ts.
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file vite.config.ts`

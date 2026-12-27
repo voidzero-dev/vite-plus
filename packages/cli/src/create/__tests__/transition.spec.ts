@@ -122,6 +122,23 @@ describe('parseGitStatus', () => {
     ]);
   });
 
+  it('skips the source path of an unstaged rename or copy', () => {
+    const output = [
+      ' R after.txt',
+      'before.txt',
+      ' C copy.txt',
+      'original.txt',
+      ' M package.json',
+      '',
+    ].join('\0');
+
+    expect(parseGitStatus(output)).toEqual([
+      { code: ' R', path: 'after.txt' },
+      { code: ' C', path: 'copy.txt' },
+      { code: ' M', path: 'package.json' },
+    ]);
+  });
+
   it('returns no entries for a clean tree', () => {
     expect(parseGitStatus('')).toEqual([]);
   });

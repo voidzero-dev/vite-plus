@@ -124,7 +124,7 @@ function addLocked(locked: LockedPackages, name: string, version: unknown) {
  * or unknown. Only pnpm >= 10, npm >= 12, and Yarn Berry skip build scripts, so
  * only their lockfile formats matter here.
  */
-function readLockedPackages(
+export function readLockedPackages(
   rootDir: string,
   packageManager: PackageManager | undefined,
 ): LockedPackages | undefined {

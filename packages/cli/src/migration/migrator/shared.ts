@@ -210,7 +210,6 @@ export interface PreparedOxlintConfigs {
 export interface OxlintModulePlan {
   configContent: string;
   imports: Array<string>;
-  completionMarker?: string;
   modules: Map<string, { file: OxlintConfigFile; content: string }>;
 }
 

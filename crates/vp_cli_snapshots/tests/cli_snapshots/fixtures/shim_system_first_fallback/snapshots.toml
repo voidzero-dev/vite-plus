@@ -50,6 +50,82 @@ steps = [
 ]
 
 [[case]]
+name = "bypass_skips_a_manager_that_falls_back"
+vp = "global"
+comment = "Managed shims stay first on PATH, so an external manager without a selected version runs the shim that VP_BYPASS started it from. The shim must then try the next system Node.js."
+steps = [
+  { argv = ["node", "setup-system-node.cjs", "later-bin"], snapshot = false },
+  { argv = ["node", "setup-directory-manager.cjs"], snapshot = false },
+  { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "The shim skips the manager for the parent. The child runs where the manager selects a version, so it asks the manager again." },
+  { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This manager starts a new process, as aqua does on Windows." },
+  { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/exec-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "The shim skips each manager that has no version." },
+  { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/leaving-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This manager removes its directory from PATH before it comes back, as Volta does." },
+  { argv = ["vpt", "print-file", "leaving-manager/runs.txt"], comment = "The shim finds the next Node.js without a question, so the manager runs once." },
+  { argv = ["node", "../restart-node.cjs", "spawn"], cwd = "selected", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../spawn-manager${PATH_SEPARATOR}${workspace}/../later-bin"], ["VP_BYPASS", "1"]], comment = "A program that starts itself again with the same call is no manager. It keeps the Node.js that the manager selects." },
+  { argv = ["node", "restart-node.cjs", "spawn"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin"], ["RESTART_PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This program puts a manager without a version first on PATH, and starts itself again. The shim skips only the manager.", continue-on-failure = true },
+  { argv = ["node", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/exec-manager"], ["VP_BYPASS", "1"]], comment = "Without a system Node.js, the shim fails and names the skipped directories.", continue-on-failure = true },
+]
+
+[[case]]
+name = "bypass_skips_a_manager_that_runs_other_commands"
+vp = "global"
+comment = "To find out whether a manager came back, the shim runs it once more. That run can also start the shim with other arguments, and the shim must not ask again there."
+steps = [
+  { argv = ["node", "setup-system-node.cjs"], snapshot = false },
+  { argv = ["node", "setup-directory-manager.cjs"], snapshot = false },
+  { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/once-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This manager adds an option if the call does not have it.", continue-on-failure = true },
+  { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/helper-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This manager runs another `node` command before each call.", continue-on-failure = true },
+]
+
+[[case]]
+name = "bypass_skips_a_manager_without_npm"
+vp = "global"
+comment = "An external manager can also come back to the Vite+ shim for npm. The shim must then try the next system npm. A program that starts the same npm call again is no manager."
+steps = [
+  { argv = ["node", "setup-system-node.cjs", "later-bin"], snapshot = false },
+  { argv = ["node", "setup-directory-manager.cjs"], snapshot = false },
+  { argv = ["node", "setup-system-npm.cjs", "system-bin", "later-bin"], snapshot = false },
+  { argv = ["npm", "root"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "On Unix, this manager keeps the process.", continue-on-failure = true },
+  { argv = ["npm", "root"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This manager starts a new process.", continue-on-failure = true },
+  { argv = ["npm", "root"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/exec-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "The shim skips each manager that has no npm.", continue-on-failure = true },
+  { argv = ["npm", "spawn"], cwd = "selected", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../spawn-manager${PATH_SEPARATOR}${workspace}/../later-bin"], ["VP_BYPASS", "1"]], comment = "The second npm is also the one that the manager selects.", continue-on-failure = true },
+  { argv = ["npm", "root"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager"], ["VP_BYPASS", "1"]], comment = "Without a system npm, the shim fails and names the skipped directory.", continue-on-failure = true },
+]
+
+[[case]]
+name = "bypass_keeps_node_that_restarts_itself"
+vp = "global"
+comment = "A Node.js program can replace itself with the same call in the same process, as a version manager does to come back. The shim must run the same Node.js again."
+# Windows has no `process.execve`.
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "setup-system-node.cjs", "later-bin"], envs = [["VP_NODE_VERSION", "22.23.4"]], snapshot = false, comment = "Node.js 20 has no `process.execve`." },
+  { argv = ["node", "setup-directory-manager.cjs"], snapshot = false },
+  { argv = ["node", "setup-system-npm.cjs", "system-bin", "later-bin"], snapshot = false },
+  { argv = ["node", "restart-node.cjs", "execve"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "The only system Node.js runs both times.", continue-on-failure = true },
+  { argv = ["node", "restart-node.cjs", "execve"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${workspace}/later-bin"], ["VP_BYPASS", "1"]], comment = "The restart does not switch to a later Node.js on PATH." },
+  { argv = ["node", "../restart-node.cjs", "execve"], cwd = "selected", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../exec-manager${PATH_SEPARATOR}${workspace}/../later-bin"], ["VP_BYPASS", "1"]], comment = "The restart keeps the Node.js that a manager selects." },
+  { argv = ["npm", "execve"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${workspace}/later-bin"], ["VP_BYPASS", "1"]], comment = "An npm that replaces itself does not switch to a later npm on PATH.", continue-on-failure = true },
+  { argv = ["npm", "execve"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "npm needs the `node` beside it, also while the shim asks npm.", continue-on-failure = true },
+  { argv = ["node", "setup-package-binary.cjs"], snapshot = false },
+  { argv = ["worker"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "The binary of a global package starts itself again. The shim must not ask it, because it can ignore `--version` and do its work." },
+  { argv = ["vpt", "print-file", "worker-runs.txt"], comment = "It ran twice, not three times." },
+]
+
+[[case]]
+name = "bypass_stops_a_manager_that_changes_the_arguments"
+vp = "global"
+comment = "A manager that comes back with other arguments looks like a program that calls node. The shim stops such a chain at a fixed depth."
+steps = [
+  { argv = ["node", "setup-system-node.cjs"], snapshot = false },
+  { argv = ["node", "setup-directory-manager.cjs"], snapshot = false },
+  { argv = ["node", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/option-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "The error names the directory to add to VP_BYPASS.", continue-on-failure = true },
+  { argv = ["node", "-p", "process.execPath.includes('system-bin')"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/option-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "${workspace}/option-manager"]], comment = "With the directory in VP_BYPASS, the shim runs the next system Node.js." },
+  { argv = ["node", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}option-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "For a relative PATH entry, the error must show the relative name that VP_BYPASS matches.", continue-on-failure = true },
+  { argv = ["node", "-p", "process.execPath.includes('system-bin')"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}option-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "option-manager"]], comment = "Retrying with the suggested entry skips the manager." },
+]
+
+[[case]]
 name = "split_layout_preserves_foreign_tools"
 vp = "global"
 # Windows resolves config through OS known folders, which HOME/APPDATA overrides do not isolate.

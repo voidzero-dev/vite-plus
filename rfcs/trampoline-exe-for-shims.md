@@ -172,7 +172,9 @@ On Windows, `win::run` performs these steps.
    normalization. If the parent redirects standard I/O, the code makes the
    standard handles inheritable. It does this before `CreateProcessW`, as
    uv-trampoline and distlib do.
-7. `WaitForSingleObject` waits for the child. `GetExitCodeProcess` reads its
+7. `AssignProcessToJobObject` ties the child to the trampoline, so that
+   the child ends with it. See [Termination](#termination).
+8. `WaitForSingleObject` waits for the child. `GetExitCodeProcess` reads its
    exit code. `ExitProcess` returns that code without changes.
 
 For a critical launch failure, the trampoline reports the failed operation and
@@ -233,6 +235,41 @@ The trampoline installs a console control handler that returns `TRUE` (1):
 5. The trampoline detects the child's exit and propagates its exit code
 
 **No "Terminate batch job?" prompt** because there is no batch file involved.
+
+### Termination
+
+A process manager stops only the process that it started. Windows does not stop
+the children of that process, so without more work `vp.exe` and the tool keep
+running ([#4170](https://github.com/voidzero-dev/vite-plus/issues/4170)).
+
+The trampoline and `vp.exe` each put their direct child in a
+[job object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+and hold the only handle to it. Windows closes that handle when the process ends,
+even through `TerminateProcess`. The job has two limits:
+
+- `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` ends the child when the handle closes.
+  The end of the trampoline ends `vp.exe`, and the end of `vp.exe` ends the tool.
+- `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK` keeps the processes that the child
+  starts out of the job. The helper of `vp implode`, the background update check,
+  and a daemon that a tool starts can outlive the command.
+
+[uv](https://github.com/astral-sh/uv/blob/6e3fabd5a85bd9b977fcc6a13ca1ccd61e37ffcc/crates/uv-windows/src/job.rs#L127-L128)
+and [libuv](https://github.com/libuv/libuv/blob/v1.52.1/src/win/process.c#L92-L96),
+which Node.js uses, set the same limits. If Windows refuses the job, the command runs
+without it.
+
+`vp.exe` does this for tool shims and for commands that run in Node.js, such as
+`vp dev`. It does not do it for package manager commands, such as `vp install`, for
+`vp env exec` with `--node` or `--package-manager`, or for the packaged
+`vp sync-versions`.
+
+The tool ends at once, as with `SIGKILL` on Unix, so it cannot clean up. It ends
+shortly after the launch process, so its port can stay in use for a moment.
+
+Ctrl+C and closing the console window do not depend on the job. Both processes ignore
+Ctrl+C. When the window closes, the console host
+[notifies the newest process first](https://github.com/microsoft/terminal/blob/v1.24.10921.0/src/server/ProcessList.cpp#L214-L216)
+and gives it time to end, so the tool can clean up before its launchers end.
 
 ### Integration with Shim Detection
 
@@ -395,9 +432,6 @@ directory layout. Those versions had different launch behavior.
 
 ### Remaining options
 
-- Try to [assign the child to a job object as uv does](https://github.com/astral-sh/uv/blob/6e3fabd5a85bd9b977fcc6a13ca1ccd61e37ffcc/crates/uv-trampoline/src/bounce.rs#L395-L445).
-  With `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, Windows stops the child when
-  the last handle to the job closes.
 - Commit reproducible trampoline binaries. uv builds with `/Brepro` and
   [compares the binaries byte for byte in CI](https://github.com/astral-sh/uv/blob/6e3fabd5a85bd9b977fcc6a13ca1ccd61e37ffcc/.github/workflows/test-windows-trampolines.yml#L55-L60).
   This makes changes to the shipped binaries visible in code review.

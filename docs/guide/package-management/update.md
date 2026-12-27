@@ -59,7 +59,7 @@ To change a dependency's declared range on npm, use [add](./add) with a new vers
 
 On Yarn 3 and later, running `vp update` with no arguments has the same effect as `vp update -r`. Passing native arguments after `--` disables this default.
 
-On Yarn Modern, specify package names with `--latest`, as in `vp update react --latest`. If you use `--interactive` or pass native arguments after `--`, `vp` skips this check. Yarn can still replace `catalog:` references for matching dependencies.
+On Yarn Modern, specify package names with `--latest` or `--interactive`, as in `vp update react --latest`. If you pass native arguments after `--`, `vp` skips this check. Yarn can still replace `catalog:` references for matching dependencies.
 
 ## Native Options
 

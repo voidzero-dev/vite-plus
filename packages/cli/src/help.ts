@@ -1117,6 +1117,28 @@ const commandHelpDocs = {
         ],
       },
       {
+        title: 'Environment',
+        rows: [
+          {
+            label: 'VP_RUN_CONCURRENCY_LIMIT',
+            description: 'Limit the number of concurrent tasks',
+          },
+          {
+            label: 'VP_RUN_BAIL',
+            description: 'Stop on the first failure (true or false)',
+          },
+          {
+            label: 'VP_REMOTE_CACHE',
+            description: 'Set remote cache mode (off, read, read-write)',
+          },
+          { label: 'VP_REMOTE_CACHE_URL', description: 'Set the remote cache endpoint URL' },
+          {
+            label: 'VP_REMOTE_CACHE_HEADER_<NAME>',
+            description: 'Set a cache request header (_ maps to -)',
+          },
+        ],
+      },
+      {
         title: 'Filter Patterns',
         lines: [
           '  --filter <pattern>        Select by package name (e.g. foo, @scope/*)',

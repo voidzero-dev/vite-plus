@@ -95,8 +95,8 @@
       "delivery": ["bundled"],
       "aliases": [],
       "versionSource": {
-        "type": "core-bundled",
-        "key": "tsdown"
+        "type": "npm-dependency",
+        "package": "tsdown"
       }
     },
     {
@@ -179,7 +179,7 @@
       "relationship": "compiles"
     },
     {
-      "from": "vite-plus-core",
+      "from": "vite-plus",
       "to": "tsdown",
       "relationship": "bundles"
     },

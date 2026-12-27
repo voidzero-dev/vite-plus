@@ -55,6 +55,13 @@ pub fn transforms_dep(path: String) -> bool {
     ::oxc_node::transforms_dep(path)
 }
 
+/// Turn the expansion of `import.meta.glob` on or off for this thread; oxc-node's default
+/// is off.
+#[napi(namespace = "oxcNode")]
+pub fn set_import_glob(enabled: bool) {
+    ::oxc_node::set_import_glob(enabled);
+}
+
 #[napi(namespace = "oxcNode")]
 pub fn enable_watch_report() {
     ::oxc_node::enable_watch_report();
@@ -63,6 +70,18 @@ pub fn enable_watch_report() {
 #[napi(namespace = "oxcNode")]
 pub fn take_watch_dependencies() -> Vec<String> {
     ::oxc_node::take_watch_dependencies()
+}
+
+/// The files a bare `specifier` may name through the tsconfig `paths` and `baseUrl` that
+/// apply to `parent`, for the CommonJS resolver.
+#[napi(namespace = "oxcNode")]
+pub fn tsconfig_path_candidates(
+    env: Env,
+    cwd: String,
+    parent: String,
+    specifier: String,
+) -> Result<Vec<String>> {
+    ::oxc_node::tsconfig_path_candidates(env, cwd, parent, specifier)
 }
 
 /// The `import.meta.glob` calls expanded since the last call, while the report is on.

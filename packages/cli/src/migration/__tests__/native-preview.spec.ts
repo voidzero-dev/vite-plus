@@ -38,7 +38,10 @@ describe('native-preview declaration migration', () => {
 
   function migrateWith(
     packageManager: PackageManager,
-    options: { deferUnchecked?: boolean; convertYarnPnp?: boolean },
+    {
+      packageManagerVersion = packageManager === PackageManager.pnpm ? '11.24.0' : '11.19.1',
+      ...options
+    }: { deferUnchecked?: boolean; convertYarnPnp?: boolean; packageManagerVersion?: string },
     ...members: Array<string>
   ) {
     return migrateNativePreviewPack(
@@ -46,7 +49,7 @@ describe('native-preview declaration migration', () => {
         rootDir: root,
         packages: members.map((name) => ({ name, path: `packages/${name}` })),
         packageManager,
-        packageManagerVersion: packageManager === PackageManager.pnpm ? '11.24.0' : '11.19.1',
+        packageManagerVersion,
       },
       createMigrationReport(),
       options,
@@ -409,6 +412,32 @@ describe('native-preview declaration migration', () => {
     expect(readJsonFile(library)).toEqual({ name: 'library', devDependencies });
   });
 
+  it('reads the compiler of a CLI that contains tsdown', () => {
+    const manifest = write('package.json', { devDependencies: { typescript: '5.9.3' } });
+    write('packages/library/package.json', {
+      name: 'library',
+      devDependencies: { 'vite-plus': '^1.6.0', ...preview },
+    });
+    write('packages/library/vite.config.ts', nativeConfig);
+    installHoistedCompiler('5.9.3');
+    write('node_modules/vite-plus/package.json', {
+      name: 'vite-plus',
+      version: '1.12.0',
+      imports: { '#tsdown': './dist/tsdown/index.js' },
+    });
+    // The CLI resolves the root TypeScript. The private copy of core is not used.
+    write('node_modules/vite/node_modules/typescript/package.json', {
+      name: 'typescript',
+      version: upgraded.replace(/^\D+/, ''),
+    });
+
+    expect(migrateBeforeInstall(PackageManager.npm, 'library')).toEqual({
+      changed: true,
+      warnings: [],
+    });
+    expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: upgraded } });
+  });
+
   it.each(['package.json', 'packages/library/package.json'])(
     'checks TypeDoc in %s when it loads the hoisted compiler',
     (file) => {
@@ -603,6 +632,7 @@ describe('native-preview declaration migration', () => {
   it.each([
     ['pnpm before the install', PackageManager.pnpm, false],
     ['pnpm after the install', PackageManager.pnpm, true],
+    ['Yarn before the install', PackageManager.yarn, false],
     ['Bun after an isolated install', PackageManager.bun, true],
   ] as const)(
     'adds the compiler to the member that declares the CLI with %s',
@@ -629,7 +659,10 @@ describe('native-preview declaration migration', () => {
     },
   );
 
-  it('upgrades the pnpm member that declares the CLI when pnpm hoists core', () => {
+  it.each([
+    ['pnpm', PackageManager.pnpm],
+    ['Yarn', PackageManager.yarn],
+  ] as const)('upgrades the member that declares the CLI when %s hoists core', (_, pm) => {
     const cli = { 'vite-plus': '^1.11.0' };
     const manifest = write('package.json', { private: true });
     const library = write('packages/library/package.json', {
@@ -637,10 +670,10 @@ describe('native-preview declaration migration', () => {
       devDependencies: { ...cli, typescript: '5.9.3', ...preview },
     });
     write('packages/library/vite.config.ts', nativeConfig);
-    // With `nodeLinker: hoisted`, pnpm still gives core the library's TypeScript.
+    // With a hoisted layout, the new CLI still gets the library's TypeScript.
     installHoistedCompiler('5.9.3');
 
-    expect(migrateBeforeInstall(PackageManager.pnpm, 'library')).toEqual({
+    expect(migrateBeforeInstall(pm, 'library')).toEqual({
       changed: true,
       warnings: [],
     });
@@ -651,28 +684,25 @@ describe('native-preview declaration migration', () => {
     });
   });
 
-  it("upgrades the root compiler that core loads with Yarn's pnpm linker", () => {
-    const deps = { typescript: '5.9.3' };
-    const { cli, manifest, library } = memberCli(deps);
-    // Yarn gives core no TypeScript peer, so core finds the root TypeScript.
-    const store = 'node_modules/.store';
-    write(`${store}/typescript/package/package.json`, { name: 'typescript', version: '5.9.3' });
-    write(`${store}/vite-plus/package/package.json`, { name: 'vite-plus' });
-    write(`${store}/vite/package/package.json`, { name: '@voidzero-dev/vite-plus-core' });
-    link(`${store}/vite/package`, `${store}/vite-plus/node_modules/vite`);
-    link(`${store}/typescript/package`, 'node_modules/typescript');
-    link(`${store}/typescript/package`, 'packages/library/node_modules/typescript');
-    link(`${store}/vite-plus/package`, 'packages/library/node_modules/vite-plus');
+  it.each([
+    ['4.19.0', false, nativeConfig],
+    ['1.22.22', true, classicConfig],
+  ])('selects the compiler of the new CLI with Yarn %s', (version, changed, expected) => {
+    memberCli({ typescript: '7.0.2' });
+    // The installed CLI has no TypeScript peer. It shares the root compiler, which
+    // TypeDoc needs. Yarn 4 gives the library its own copy of the new CLI.
+    write('package.json', { devDependencies: { typescript: '5.9.3', typedoc: '0.28.19' } });
+    installHoistedCompiler('5.9.3');
+    installTypeDoc('5.0.x || 5.9.x');
 
-    expect(migrateBeforeInstall(PackageManager.yarn, 'library')).toEqual({
-      changed: true,
-      warnings: [],
-    });
-    expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: upgraded } });
-    expect(readJsonFile(library)).toEqual({
-      name: 'library',
-      devDependencies: { ...cli, ...deps },
-    });
+    const result = migrateWith(
+      PackageManager.yarn,
+      { deferUnchecked: true, packageManagerVersion: version },
+      'library',
+    );
+    expect(result.changed).toBe(changed);
+    const config = path.join(root, 'packages/library/vite.config.ts');
+    expect(fs.readFileSync(config, 'utf8')).toBe(expected);
   });
 
   it('keeps the preview when a tool needs classic TypeScript and none is installed', () => {
@@ -710,7 +740,7 @@ describe('native-preview declaration migration', () => {
     };
     const library = write('packages/library/package.json', pkg);
     write('packages/library/vite.config.ts', nativeConfig);
-    // The old linker resolves a private compiler. Yarn will hoist core on install.
+    // The old linker resolves a private compiler. The new one can hoist the CLI.
     write('packages/library/node_modules/vite-plus/package.json', { name: 'vite-plus' });
     write('packages/library/node_modules/vite/package.json', {
       name: '@voidzero-dev/vite-plus-core',

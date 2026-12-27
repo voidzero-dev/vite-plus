@@ -9,7 +9,7 @@ use crate::resolution::{
 #[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
 pub struct UpdateArgs {
     /// Update to the latest versions, ignoring version ranges
-    #[arg(short = 'L', long, not_supported(npm))]
+    #[arg(short = 'L', long, not_supported(npm => "Run `vp add <pkg>@latest` instead. Keep `--filter` if you used it. For an npm alias, run `vp add <alias>@npm:<pkg>@latest`."))]
     pub(crate) latest: bool,
 
     /// Update global packages
@@ -49,7 +49,7 @@ pub struct UpdateArgs {
     pub(crate) prod: bool,
 
     /// Interactive mode
-    #[arg(short = 'i', long, conflicts_with = "global", not_supported(npm))]
+    #[arg(short = 'i', long, conflicts_with = "global", not_supported(npm => "Run `vp outdated` to list updates, then `vp add <pkg>@latest`. Keep `--filter` on both commands if you used it. For an npm alias, run `vp add <alias>@npm:<pkg>@latest`."))]
     pub(crate) interactive: bool,
 
     /// Exclude optionalDependencies
@@ -132,26 +132,27 @@ impl Yarn {
         // Raw arguments may contain package patterns, so don't widen their selection.
         let selects_nothing = args.packages.is_empty() && args.pass_through_args.is_empty();
         // `yarn up` without a pattern only installs, and `yarn up '*'` rewrites `catalog:` references.
-        if args.latest && !args.interactive && selects_nothing {
+        if (args.latest || args.interactive) && selects_nothing {
+            let option = if args.interactive { "--interactive" } else { "--latest" };
             return CommandResolution::InvalidArgument(
-                "yarn >= 2 requires package names with --latest, such as `vp update react --latest`."
-                    .into(),
+                vt_str::format!(
+                    "yarn >= 2 requires package names with {option}, such as `vp update react {option}`."
+                )
+                .to_string(),
             );
         }
         // `yarn up` without a pattern only installs, so a plain `vp update` re-resolves every
         // dependency within its range, as `-r` does.
-        let update_all = selects_nothing && !args.interactive && self.supports_v3_commands();
+        let update_all = selects_nothing && self.supports_v3_commands();
         let recursive = !args.latest && (args.recursive || update_all);
         let mut cmd = CommandBuilder::new("yarn");
         cmd.arg("up")
             .arg_if("--recursive", recursive)
             .arg_if("--interactive", args.interactive)
             .extend(args.pass_through_args.iter())
-            .extend(args.packages.iter());
-        if (args.recursive || recursive) && selects_nothing {
-            // Recursive mode needs ** to match scoped names; ordinary up treats * as all.
-            cmd.arg(if args.latest { "*" } else { "**" });
-        }
+            .extend(args.packages.iter())
+            // Recursive mode needs ** to match scoped names.
+            .arg_if("**", recursive && selects_nothing);
         cmd.into()
     }
 
@@ -488,24 +489,28 @@ mod tests {
 
     #[test]
     fn test_yarn_v4_update_interactive() {
-        let options = UpdateArgs { interactive: true, ..Default::default() };
+        let options = UpdateArgs { interactive: true, ..update_args(&["react"]) };
         let resolution = resolve(&yarn("4.0.0"), options);
         let command = expect_run(resolution.outcome);
 
         assert_eq!(command.program, "yarn");
-        assert_eq!(command.args, vec!["up", "--interactive"]);
+        assert_eq!(command.args, vec!["up", "--interactive", "react"]);
     }
 
     #[test]
-    fn test_yarn_berry_latest_requires_package_names() {
-        for argv in [vec!["--latest"], vec!["-r", "--latest"]] {
+    fn test_yarn_berry_requires_package_names() {
+        let latest =
+            "yarn >= 2 requires package names with --latest, such as `vp update react --latest`.";
+        let interactive = "yarn >= 2 requires package names with --interactive, such as `vp update react --interactive`.";
+        for (argv, expected) in [
+            (vec!["--latest"], latest),
+            (vec!["-r", "--latest"], latest),
+            (vec!["-i"], interactive),
+            (vec!["-r", "-i"], interactive),
+            (vec!["-i", "--latest"], interactive),
+        ] {
             let args = parse_args::<UpdateArgs>(argv).unwrap();
-            expect_unsupported(
-                resolve(&yarn("4.0.0"), args),
-                &[
-                    "yarn >= 2 requires package names with --latest, such as `vp update react --latest`.",
-                ],
-            );
+            expect_unsupported(resolve(&yarn("4.0.0"), args), &[expected]);
         }
     }
 
@@ -546,7 +551,6 @@ mod tests {
         for version in ["2.4.2", "3.0.0", "3.6.0", "4.0.0", "4.16.0"] {
             for (argv, expected) in [
                 (vec!["-r", "--latest", "react"], vec!["up", "react"]),
-                (vec!["-r", "--latest", "--interactive"], vec!["up", "--interactive", "*"]),
                 (
                     vec!["-r", "--latest", "--interactive", "react"],
                     vec!["up", "--interactive", "react"],
@@ -603,7 +607,6 @@ mod tests {
                 (vec![], vec!["up", "--recursive", "**"]),
                 (vec!["react"], vec!["up", "react"]),
                 (vec!["--", "react"], vec!["up", "react"]),
-                (vec!["--interactive"], vec!["up", "--interactive"]),
             ] {
                 let args = parse_args::<UpdateArgs>(argv).unwrap();
                 let resolution = resolve(&yarn(version), args);
@@ -751,7 +754,10 @@ mod tests {
         let resolution = resolve(&npm("11.0.0"), options);
         expect_unsupported(
             resolution,
-            &["npm does not support --latest.", "npm does not support --interactive."],
+            &[
+                "npm does not support --latest. Run `vp add <pkg>@latest` instead. Keep `--filter` if you used it. For an npm alias, run `vp add <alias>@npm:<pkg>@latest`.",
+                "npm does not support --interactive. Run `vp outdated` to list updates, then `vp add <pkg>@latest`. Keep `--filter` on both commands if you used it. For an npm alias, run `vp add <alias>@npm:<pkg>@latest`.",
+            ],
         );
     }
 
