@@ -109,7 +109,7 @@ During the first registration in each application thread, the preload captures
 this selection from JavaScript's `process.env` and passes it to `initializeLoader`.
 Later environment changes or repeated registration do not select another config
 in that thread. The native context fixes the effective path on its first transform
-or resolve, or earlier when `script-register.ts` calls `freezeTsconfig` for an
+or resolve, or earlier when oxc-node's loader calls `freezeTsconfig` for an
 asynchronous hook thread. Freezing selects the path and diagnostic source; config
 parsing still waits until a resolver uses it.
 
