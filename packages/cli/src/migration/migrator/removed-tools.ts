@@ -15,7 +15,8 @@ import type { JsonValue } from '../../utils/json-value.ts';
 import { isJsonObject } from '../../utils/json-value.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
-import { isString, memberName, objectProperty, parseSource } from '../ast-utils.ts';
+import { isString, memberName, objectProperty, parseSource, propertyName } from '../ast-utils.ts';
+import { detectConfigs } from '../detector.ts';
 import {
   collectInstallDependencyNames,
   findGitHookScripts,
@@ -27,8 +28,14 @@ import {
 import type { MigrationReport } from '../report.ts';
 import { isNode } from '../vitest-v5/ast.ts';
 import type { DependencyBag } from './shared.ts';
-import { COMMAND_LAUNCHERS, readPackageJsonIfExists, warnMigration } from './shared.ts';
-import { findConfigArgs } from './vite-config.ts';
+import {
+  COMMAND_LAUNCHERS,
+  OXC_TOOL_NAMES,
+  readCommandRecords,
+  readPackageJsonIfExists,
+  warnMigration,
+} from './shared.ts';
+import { findConfigArgs, hasStagedConfigInViteConfig } from './vite-config.ts';
 
 /** The fields of `package.json` with the commands of lint-staged and of hook tools. */
 const COMMAND_FIELDS = ['lint-staged', 'nano-staged', 'simple-git-hooks', 'gitHooks', 'husky'];
@@ -71,7 +78,7 @@ const SKIPPED_FILE =
 // A larger file is generated.
 const MAX_FILE_LENGTH = 500_000;
 
-const EXECUTORS = new Set(['npx', 'bunx', 'pnpx']);
+const EXECUTORS = new Set(['npx', 'bunx', 'pnpx', 'vpx']);
 const RUNNERS = new Set([...EXECUTORS, 'npm', 'pnpm', 'yarn', 'bun']);
 // Programs that run the command in their arguments. `RUN` is a Dockerfile instruction.
 const WRAPPERS = new Set(
@@ -138,7 +145,7 @@ interface StagedStart {
 }
 
 /** A run of a tool, with what decides which config files the tool finds. */
-interface ToolRun {
+export interface ToolRun {
   tool: string;
   /** The file with the command. */
   file: string;
@@ -194,6 +201,18 @@ const LEFTHOOK_CONFIG = /^\.?lefthook(?:-local)?\./;
 // Only these hooks of pre-commit and prek use the programs on the `PATH`.
 const SYSTEM_LANGUAGE = /^(?:script|system|unsupported(?:_script)?)$/;
 const TOOL_NAME = new RegExp(Object.keys(REPLACEMENTS).join('|'));
+
+/** Whether a property of the Vite config has no commands: the settings of a tool, or task names. */
+function isWithoutCommands({ key, value }: Extract<Node, { type: 'Property' }>): boolean {
+  const name = propertyName(key) ?? '';
+  return (
+    name === 'dependsOn' ||
+    // A task can also have the name `lint`.
+    (/^(?:lint|fmt)$/.test(name) &&
+      value.type === 'ObjectExpression' &&
+      !objectProperty(value, 'command'))
+  );
+}
 
 /** The `package.json` scripts that a program other than a package manager runs. */
 function scriptsIn(program: string, args: ReadonlyArray<string>): Array<string> {
@@ -430,6 +449,10 @@ class ToolUses {
       this.readRunner(name, args, place);
       return;
     }
+    if (name === 'vp' && /^(?:exec|dlx)$/.test(args[0])) {
+      this.readRunner('vpx', args.slice(1), place);
+      return;
+    }
     if (place.hasBin && (isTool(name) || SCRIPT_TOOLS.has(name))) {
       this.use(name, place.tools ?? place, args, place);
       if (isTool(name)) {
@@ -441,7 +464,9 @@ class ToolUses {
     }
     const isCommand = LAUNCHERS.get(name);
     for (const [index, arg] of args.entries()) {
-      if (/\s/.test(arg) && isCommand?.(args[index - 1] ?? '')) {
+      // A single word in `run-s lint` is the name of a script.
+      const isShell = /\s/.test(arg) || (isTool(arg) && COMMAND_LAUNCHERS.has(name));
+      if (isShell && isCommand?.(args[index - 1] ?? '')) {
         this.readShell(arg, place);
       }
     }
@@ -721,7 +746,21 @@ class ToolUses {
       const [node, outer] = item;
       let place = outer;
       let read: Array<Node | null> = [];
-      if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+      if ('source' in node) {
+        // `import 'eslint'` runs nothing, but `./rules.mjs` can have the commands.
+        read = /^[\w@]/.test(textOf(node.source) ?? '') ? [node.source] : [];
+      } else if (node.type === 'Property') {
+        if (place.isCommands && isWithoutCommands(node)) {
+          continue;
+        }
+        read = [node.key];
+      } else if (node.type === 'ObjectExpression') {
+        const cwd = objectProperty(node, 'cwd');
+        // A task in the Vite config
+        if (cwd && place.isCommands && objectProperty(node, 'command')) {
+          place = this.enter(place, textOf(cwd.value) ?? '$x');
+        }
+      } else if (node.type === 'CallExpression' || node.type === 'NewExpression') {
         const { callee, arguments: args } = node;
         const name = callee.type === 'Identifier' ? callee.name : (memberName(callee) ?? '');
         const object =
@@ -790,9 +829,10 @@ class ToolUses {
     }
   }
 
-  /** Read a string in code. A text with several lines is only a command where it is executed. */
+  /** Read a string in code. A text with several lines is often not a command. */
   private readText(text: string | undefined, place: Place, isExecuted: boolean): void {
-    if (!text || (!isExecuted && (place.isText || text.trim().includes('\n')))) {
+    const isLong = !place.isCommands && text?.trim().includes('\n');
+    if (!text || (!isExecuted && (place.isText || isLong))) {
       return;
     }
     // `import 'eslint'` and `{ name: 'eslint' }` do not run it. In lint-staged, each string runs.
@@ -1018,6 +1058,46 @@ export function collectHookUses(projectPaths: ReadonlyArray<string>): {
     runs: uses.flatMap(({ runs }) => runs),
     loaded: new Set(uses.flatMap(({ loaded }) => Array.from(loaded))),
   };
+}
+
+/**
+ * Each run of Oxlint or Oxfmt that the migration leaves in a `package.json` script, a lint-staged
+ * rule, or a Vite config. It writes `oxlint` in a script as `vp lint`, but it does not change
+ * `npx oxlint` or the `staged` block of a Vite config. See `collectKeptScriptTools` for the scripts
+ * that keep `oxlint` because its config cannot merge. With `movesStaged`, the hook setup moves the
+ * lint-staged rules of the root to its Vite config, so their runs have the name of that file.
+ */
+export function collectRemainingOxcRuns(
+  projectPaths: ReadonlyArray<string>,
+  { movesStaged = false }: { movesStaged?: boolean } = {},
+): Array<ToolRun> {
+  const manifests = readManifests(projectPaths);
+  const [rootDir] = projectPaths;
+  const runs: Array<ToolRun> = [];
+  for (const [dir, pkg = {}] of manifests) {
+    const place = { cwd: dir, hasBin: true };
+    const collect = (file: string, read: (uses: ToolUses) => void) =>
+      runs.push(...readUses(manifests, rootDir, file, read, false).runs);
+    const viteConfig = path.join(dir, detectConfigs(dir).viteConfig ?? 'vite.config.ts');
+    const moves = movesStaged && dir === rootDir && !hasStagedConfigInViteConfig(dir);
+    for (const { file, field, record } of readCommandRecords(dir)) {
+      const scripts = Object.fromEntries(stringsIn(record).entries());
+      const updated = rewriteCoreScriptsObject({ ...pkg, scripts }, dir) ?? scripts;
+      collect(moves && field !== 'scripts' ? viteConfig : file, (uses) => {
+        for (const command of Object.values(updated)) {
+          uses.readShell(command, place);
+        }
+      });
+    }
+    const content = fs.existsSync(viteConfig) ? fs.readFileSync(viteConfig, 'utf8') : '';
+    if ([...OXC_TOOL_NAMES].some((name) => content.includes(name))) {
+      // A rule can be in a variable or a function, so each string counts as a command.
+      collect(viteConfig, (uses) => {
+        uses.readFile(viteConfig, content, { ...place, isCommands: true });
+      });
+    }
+  }
+  return runs.filter(({ tool }) => OXC_TOOL_NAMES.has(tool));
 }
 
 const readManifests = (projectPaths: Iterable<string>): Manifests =>

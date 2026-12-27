@@ -36,6 +36,8 @@ export interface MigrationReport {
   preservedUpstreamVitestImportFileCount: number;
   rewrittenImportErrors: Array<{ path: string; message: string }>;
   eslintMigrated: boolean;
+  /** The Oxlint config that the ESLint migration created. The project had none before. */
+  generatedOxlintConfig?: string;
   /** ESLint packages that stay because Oxlint JS plugins need them as peers. */
   eslintPeers: Array<EslintPeer>;
   prettierMigrated: boolean;

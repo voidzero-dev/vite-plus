@@ -94,6 +94,7 @@ const {
   checkElectronViteVersion,
   hasExistingViteHooksPolicy,
   installGitHooks,
+  mergeStagedConfigToViteConfig,
   preflightGitHooksSetup,
   shouldSkipStagedMigrationForHooks,
   detectLegacyGitHooksMigrationCandidate,
@@ -979,6 +980,87 @@ describe('rewritePackageJson', () => {
       scripts: { format: 'vp fmt .' },
       devDependencies: { 'vite-plus': 'latest' },
     });
+  });
+});
+
+const workspaceRootScripts = {
+  dev: 'vite --port 3000',
+  build: 'tsc && vite build',
+  // An existing `vp` command stays.
+  ci: 'vp build && vite build',
+  ui: 'cd packages/ui && vite build',
+};
+
+const migratedWorkspaceRootScripts = (vp: string) => ({
+  dev: 'vp dev --port 3000',
+  build: `tsc && ${vp} build`,
+  ci: `vp build && ${vp} build`,
+  ui: 'cd packages/ui && vp build',
+});
+
+// In a workspace root, `vp build` without arguments can pick another package.
+describe('Vite scripts in a workspace root', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-workspace-root-scripts-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    { name: 'names a root whose plugin supplies the entry', vp: 'vp -C .' },
+    {
+      name: 'names the root if `defaultPackage` is another package',
+      vp: 'vp -C .',
+      hasDefaultPackage: true,
+    },
+    {
+      name: 'names the root if pnpm settings move out of package.json',
+      vp: 'vp -C .',
+      packageManager: PackageManager.pnpm,
+      settings: { pnpm: { overrides: { react: '19.0.0' } } },
+    },
+    { name: 'keeps the root implicit if it has an index.html', vp: 'vp', hasIndex: true },
+    { name: 'keeps the root implicit without other packages', vp: 'vp', members: [] },
+  ])('$name', ({ vp, hasDefaultPackage, hasIndex, members = ['ui'], ...options }) => {
+    const { packageManager = PackageManager.npm, settings } = options;
+    const scripts = workspaceRootScripts;
+    const root = { name: 'root', private: true, workspaces: ['packages/*'], scripts };
+    writePkgAt(tmpDir, { ...root, ...settings });
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      `import { sveltekit } from '@sveltejs/kit/vite';
+export default { ${hasDefaultPackage ? "defaultPackage: './packages/ui', " : ''}plugins: [sveltekit()] };
+`,
+    );
+    if (hasDefaultPackage || hasIndex) {
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), '');
+    }
+    for (const member of members) {
+      writePkgAt(path.join(tmpDir, 'packages', member), { name: member, scripts });
+    }
+    const workspace = {
+      ...makeWorkspaceInfo(tmpDir, packageManager),
+      isMonorepo: true,
+      workspacePatterns: ['packages/*'],
+      packages: members.map((member) => ({ name: member, path: `packages/${member}` })),
+    };
+    const readScripts = (directory: string) =>
+      readJson(path.join(tmpDir, directory, 'package.json')).scripts;
+
+    rewriteMonorepo(workspace, true, true);
+    expect(readScripts('.')).toEqual(migratedWorkspaceRootScripts(vp));
+    for (const member of members) {
+      expect(readScripts(`packages/${member}`)).toEqual(migratedWorkspaceRootScripts('vp'));
+    }
+
+    // The same in a project that already uses Vite+.
+    writePkgAt(tmpDir, root);
+    finalizeCoreMigrationForExistingVitePlus(workspace, true);
+    expect(readScripts('.')).toEqual(migratedWorkspaceRootScripts(vp));
   });
 });
 
@@ -13132,6 +13214,151 @@ describe('Git hook setup policy', () => {
     fs.writeFileSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'), 'npm test\n');
 
     expect(preflightGitHooksSetup(tmpDir)).toBeNull();
+  });
+
+  const writeProject = (viteConfig: string) => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      `import { defineConfig } from 'vite-plus';\n${viteConfig}`,
+    );
+  };
+
+  describe('with a staged block in the Vite config', () => {
+    const RULES = "{ '*': 'vp check --fix' }";
+
+    it.each([
+      [
+        'condition',
+        `export default defineConfig({ staged: process.env.CI ? undefined : ${RULES} });`,
+      ],
+      ['variable', `const rules = ${RULES};\nexport default defineConfig({ staged: rules });`],
+      [
+        'shorthand property',
+        "import { staged } from './staged.ts';\nexport default defineConfig({ staged });",
+      ],
+      ['call', 'export default defineConfig({ staged: createRules() });'],
+      ['member of an object', 'export default defineConfig({ staged: shared.staged });'],
+      ['literal without rules', 'export default defineConfig({ staged: undefined });'],
+      ['empty object', 'export default defineConfig({ staged: {} });'],
+      [
+        'variable in one return',
+        `export default defineConfig(({ mode }) => {
+  if (mode === 'test') {
+    return { staged: rules };
+  }
+  return { staged: ${RULES} };
+});`,
+      ],
+      [
+        'variable in an exported function',
+        'export default function config() {\n  return { staged: rules };\n}',
+      ],
+      ['variable with CommonJS', 'module.exports = defineConfig({ staged: rules });'],
+    ])('installs no hook if the value is a %s', (_name, viteConfig) => {
+      writeProject(viteConfig);
+      const before = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
+      const report = createMigrationReport();
+
+      expect(preflightGitHooksSetup(tmpDir)).toContain('`staged` in vite.config.ts');
+      expect(installGitHooks(tmpDir, true, report)).toBe(false);
+      expect(report.warnings).toEqual([expect.stringContaining('`staged` in vite.config.ts')]);
+      expect(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8')).toBe('{}');
+      expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(before);
+      expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
+    });
+
+    it.each([
+      ['object', `export default defineConfig({ staged: ${RULES} });`],
+      [
+        'object with a type',
+        `export default defineConfig({ staged: ${RULES} satisfies StagedConfig });`,
+      ],
+      ['object with a spread', `export default defineConfig({ staged: { ...shared } });`],
+      [
+        'function',
+        "export default defineConfig({ staged: (files) => ['vp lint ' + files.join(' ')] });",
+      ],
+      [
+        'object in an async function',
+        `export default defineConfig(async () => ({ staged: ${RULES} }));`,
+      ],
+      [
+        'object in each return',
+        `export default defineConfig(({ mode }) => {
+  if (mode === 'test') {
+    return { staged: ${RULES} };
+  }
+  return { staged: ${RULES} };
+});`,
+      ],
+      [
+        'object next to a config without staged',
+        `const base = defineConfig({ plugins: [] });
+export default mergeConfig(base, defineConfig({ staged: ${RULES} }));`,
+      ],
+      [
+        'object in the config, and a variable in another object',
+        `const shared = { staged: rules };
+export default defineConfig({ plugins: [{ config: () => ({ staged: rules }) }], staged: ${RULES} });`,
+      ],
+      [
+        'object that a nested callback returns',
+        `export default defineConfig(() =>
+  import('./plugins.ts').then(({ plugins }) => {
+    return { staged: ${RULES}, plugins };
+  }),
+);`,
+      ],
+    ])('installs the hook if the value is an %s', (_name, viteConfig) => {
+      writeProject(viteConfig);
+
+      expect(preflightGitHooksSetup(tmpDir)).toBeNull();
+      expect(installGitHooks(tmpDir, true)).toBe(true);
+      expect(fs.readFileSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'), 'utf8')).toBe(
+        'vp staged\n',
+      );
+    });
+
+    it('completes the setup of existing Vite+ hooks with any value', () => {
+      writeProject('export default defineConfig({ staged: createRules() });');
+      fs.mkdirSync(path.join(tmpDir, '.vite-hooks'));
+      fs.writeFileSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'), 'npm test\n');
+
+      expect(preflightGitHooksSetup(tmpDir)).toBeNull();
+      expect(installGitHooks(tmpDir, true)).toBe(true);
+    });
+
+    it('installs the hook after a merge of lint-staged rules into a shared config', () => {
+      writeProject(
+        `const shared = defineConfig({ plugins: [] });
+export default defineConfig(() => ({ ...shared, build: {} }));`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'package.json'),
+        JSON.stringify({
+          devDependencies: { 'lint-staged': '^16.0.0' },
+          'lint-staged': { '*.js': 'vp lint' },
+        }),
+      );
+
+      expect(shouldSkipStagedMigrationForHooks(tmpDir, true)).toBe(false);
+      expect(mergeStagedConfigToViteConfig(tmpDir, { '*.js': 'vp lint' }, true)).toBe(true);
+      expect(preflightGitHooksSetup(tmpDir)).toBeNull();
+    });
+
+    it('keeps lint-staged if the value is a variable', () => {
+      writeProject(`const rules = ${RULES};\nexport default defineConfig({ staged: rules });`);
+      fs.writeFileSync(
+        path.join(tmpDir, 'package.json'),
+        JSON.stringify({
+          devDependencies: { 'lint-staged': '^16.0.0', oxlint: '^1.0.0' },
+          'lint-staged': { '*.js': 'oxlint' },
+        }),
+      );
+
+      expect(shouldSkipStagedMigrationForHooks(tmpDir, true)).toBe(true);
+    });
   });
 
   it('does not mutate a detected Husky setup', () => {

@@ -255,6 +255,59 @@ mod tests {
     }
 
     #[test]
+    fn name_the_workspace_root_for_vite() {
+        let rules = ast_grep::load_rules(concat!(
+            include_str!("../../../packages/cli/rules/vite-workspace-root.yml"),
+            include_str!("../../../packages/cli/rules/vite-tools.yml"),
+        ))
+        .unwrap();
+        for (input, expected) in [
+            ("vite", "vp -C . dev"),
+            ("vite dev", "vp -C . dev"),
+            ("vite serve", "vp -C . dev"),
+            ("vite build", "vp -C . build"),
+            ("vite preview", "vp -C . preview"),
+            ("vite build --", "vp -C . build --"),
+            ("tsc && vite build 2>&1 | tee log", "tsc && vp -C . build 2>&1 | tee log"),
+            ("vite build && vite preview", "vp -C . build && vp -C . preview"),
+            ("NODE_ENV=a vite build", "NODE_ENV=a vp -C . build"),
+            ("cross-env NODE_ENV=a vite build", "cross-env NODE_ENV=a vp -C . build"),
+            ("bunx --bun vite build", "bunx --bun vp -C . build"),
+            // These can be empty.
+            ("vite build $ARGS $(cat a)", "vp -C . build $ARGS $(cat a)"),
+            ("vite build -- \"$@\"", "vp -C . build -- \"$@\""),
+            // The variable can hold the subcommand.
+            ("vite $COMMAND", "vp $COMMAND"),
+            // Vite+ picks no package for a command with arguments.
+            ("vite --port 3000", "vp dev --port 3000"),
+            ("vite --port $PORT", "vp dev --port $PORT"),
+            ("vite .", "vp dev ."),
+            ("vite serve --host", "vp dev --host"),
+            ("vite build --ssr", "vp build --ssr"),
+            ("vite --mode vite build", "vp build --mode vite"),
+            ("vite build -- --ssr", "vp build -- --ssr"),
+            ("vite build \"$DIR\"", "vp build \"$DIR\""),
+            // `cd` selects the package.
+            ("cd apps/web && vite", "cd apps/web && vp dev"),
+            ("cd ./web; vite build 2>&1 | tee log", "cd ./web; vp build 2>&1 | tee log"),
+            ("(cd web && vite build)", "(cd web && vp build)"),
+            ("cd web && tsc && cd .. && vite build", "cd web && tsc && cd .. && vp -C . build"),
+            ("(cd web && tsc) && vite build", "(cd web && tsc) && vp -C . build"),
+            ("cd web && node api.js & vite", "cd web && node api.js & vp -C . dev"),
+            // An existing `vp` command may be meant to pick a package.
+            ("vp build && vite build", "vp build && vp -C . build"),
+            ("vite optimize", "vp optimize"),
+            ("vite --version", "vp --version"),
+            ("vitest", "vp test"),
+            ("echo vite", "echo vite"),
+        ] {
+            let actual = rewrite_script(input, &rules);
+            assert_eq!(actual, expected, "{input}");
+            assert_eq!(rewrite_script(&actual, &rules), actual);
+        }
+    }
+
+    #[test]
     fn migrate_vite_root_and_serve() {
         let rules =
             ast_grep::load_rules(include_str!("../../../packages/cli/rules/vite-tools.yml"))

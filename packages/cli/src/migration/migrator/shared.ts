@@ -113,6 +113,8 @@ export interface RetainedImportDependencies {
  */
 export type OxcMerges = 'all' | 'root' | 'pending' | 'none';
 
+export const OXC_TOOL_NAMES: ReadonlySet<string> = new Set(['oxlint', 'oxfmt']);
+
 /** The result of `findKeptOxcTools`. */
 export interface KeptOxcTools {
   /** The tools (`oxlint`, `oxfmt`) that the commands in each project directory still need. */

@@ -41,8 +41,8 @@ If you migrate without `vp migrate`, cover each item. [Migration Rules](./migrat
    },
    ```
 
-5. **Scripts:** Change `vite` to `vp dev`, `vite build` to `vp build`, `vite preview` to `vp preview`, `vitest` to `vp test`, `eslint` to `vp lint` (drop ESLint-only flags such as `--cache`), `oxlint` to `vp lint`, `prettier --write` to `vp fmt`, `prettier --check` to `vp fmt --check`, `oxfmt` to `vp fmt`, `tsdown` / `tsup` to `vp pack`, `tsx <file>` to `vpx <file>`, `tsx watch <file>` to `vpx --watch <file>` (never `vpx watch` or `-w`), `node --import tsx` to `node --import vite-plus/register`, `#!/usr/bin/env tsx` to `#!/usr/bin/env vpx`, `lint-staged` to `vp staged`, and `prepare: "husky"` to `"vp config"` (never put `--replace-husky` in `prepare`). Keep compatible arguments.
-6. **Validation:** Search your source, test, and script files for remaining eligible `'vitest'`, `'tsdown'` (including subpaths and dynamic `import()`), or config `'vite'` specifiers (excluding [preserved cases](./migrate-rules.md#what-is-never-rewritten); `vp test` still resolves bundled/hoisted `vitest` silently if `vite-plus/prefer-vite-plus-imports` is not enabled). Also search your scripts, CI workflows, and hooks for commands that still run a removed tool, such as `npx eslint` or `pnpm exec tsdown`. Then run `vp install`, `vp check`, and `vp test`, plus `vp build` for applications or `vp pack` for libraries, and `vp hooks status`, `vp staged`, and `git hook run pre-commit` when migrating hooks.
+5. **Scripts:** Change `vite` to `vp dev`, `vite build` to `vp build`, `vite preview` to `vp preview`, `vitest` to `vp test`, `eslint` to `vp lint` (drop ESLint-only flags such as `--cache`), `oxlint` to `vp lint`, `prettier --write` to `vp fmt`, `prettier --check` to `vp fmt --check`, `oxfmt` to `vp fmt`, `tsdown` / `tsup` to `vp pack`, `tsx <file>` to `vpx <file>`, `tsx watch <file>` to `vpx --watch <file>` (never `vpx watch` or `-w`), `node --import tsx` to `node --import vite-plus/register`, `#!/usr/bin/env tsx` to `#!/usr/bin/env vpx`, `lint-staged` to `vp staged`, and `prepare: "husky"` to `"vp config"` (never put `--replace-husky` in `prepare`). Keep compatible arguments. In the root of a workspace, `vp build` [can build another package](./migrate-rules.md#package-script-rewrite-rules). If the root is your app, use `vp -C . build` and the same for the others.
+6. **Validation:** Search your source, test, and script files for remaining eligible `'vitest'`, `'tsdown'` (including subpaths and dynamic `import()`), or config `'vite'` specifiers (excluding [preserved cases](./migrate-rules.md#what-is-never-rewritten); `vp test` still resolves bundled/hoisted `vitest` silently if `vite-plus/prefer-vite-plus-imports` is not enabled). Also search your scripts, CI workflows, and hooks for commands that still run a removed tool, such as `npx eslint` or `pnpm exec tsdown`. Then run `vp install`, `vp check`, and `vp test`, plus `vp build` for applications (`vp -C . build` if the app is in the root of a workspace) or `vp pack` for libraries, and `vp hooks status`, `vp staged`, and `git hook run pre-commit` when migrating hooks.
 
 ## Usage
 
@@ -142,7 +142,7 @@ After running the migration:
 - Run `vp install`
 - Run `vp check`
 - Run `vp test`
-- Run `vp build` (or `vp pack` if you are building a library)
+- Run `vp build` (or `vp -C . build` if your app is in the root of a workspace, or `vp pack` if you are building a library)
 
 ## Migration Prompt
 
@@ -440,6 +440,8 @@ When no existing hook policy owns the workflow, `vp migrate` can move supported 
 The `vp migrate` command does not automatically convert Husky setups. When Husky is detected, Vite+ leaves its hooks, lifecycle scripts, configuration, and dependencies unchanged and shows a warning. You can migrate the project manually using the [Commit Hooks](/guide/commit-hooks).
 
 Existing project-owned Vite+ hooks are also preserved. The default staged workflow is introduced only when no existing hook policy is found. If the project still formats with Prettier, its command is `vp check --fix --no-fmt`, so commits don't reformat files with Oxfmt. With `fmt` settings in `vite.config.ts`, this applies if a script or a task runs Prettier, or if the migration kept your Prettier config. Remove `--no-fmt` from the command when you replace Prettier. The command stays `vp check --fix` if a script or a task in `vite.config.ts` runs `vp fmt`, `oxfmt`, or `vp check` without `--no-fmt`. It also stays if `vite.config.ts` has its own `check` settings, or if migration can't tell without running that file, for example because it imports its settings.
+
+`vp migrate` sets up the pre-commit hook only if the `staged` rules are written in place in `vite.config.ts`, as an object or a function. If `staged` is a variable, a call, or a condition, it can be `undefined`, and `vp staged` would stop each commit. In that case, migration skips the hook setup and shows a warning. Write the rules in `staged`, or [add the pre-commit hook](/guide/commit-hooks#vp-staged) yourself. If the value can be `undefined`, the hook must check the same condition before it runs `vp staged`. Then run `vp migrate --hooks`.
 
 If your project uses another hook tool, `vp migrate` leaves your existing configuration alone and shows a warning. This happens even if you choose to set up hooks during the prompt or include the `--hooks` flag. Vite+ finds these tools in two ways:
 

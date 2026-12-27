@@ -25,6 +25,7 @@ import {
 import {
   collectHookTools,
   collectKeptScriptTools,
+  collectRemainingOxcRuns,
   findKeptOxcTools,
   planVitestDeclarations,
   projectUsesVitestDirectly,
@@ -61,7 +62,7 @@ export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProject
  * Find the managed packages that supply imports the migration leaves alone: Vitest imports
  * preserved by the lint rule, and `oxlint` or `oxfmt` imports without a Vite+ equivalent.
  * The current Git hooks and their lint-staged commands also need these tools until Vite+ hooks
- * replace them. The tools of {@link findKeptOxcTools} also stay.
+ * replace them. The tools of {@link findKeptOxcTools} and {@link collectRemainingOxcRuns} also stay.
  */
 export function collectRetainedImportDependencies(
   workspace: WorkspaceProjects,
@@ -132,24 +133,36 @@ export function collectRetainedImportDependencies(
   }
   const keptTools = findKeptOxcTools(workspace, { merges });
   const keepsTools = keptTools.byProject.size > 0;
+  /** Keep a tool that the commands in a package run. */
+  function retainTool(dir: string, name: string): void {
+    if (!retainSuppliers(dir, name, false)) {
+      declaring(name).forEach((supplier) => retainSuppliers(supplier, name, false));
+    } else if (!declarations.get(dir)?.installed.has(name)) {
+      // `pnpm run` finds the tools of the package and of the root, not those of a package between.
+      retainSuppliers(workspace.rootDir, name, false);
+    }
+    if (name === 'oxlint') {
+      retainTool(dir, 'oxlint-tsgolint');
+    }
+  }
   for (const dir of keepsTools ? projectPaths : []) {
-    const tools = new Set([
+    for (const name of [
       ...(keptTools.byProject.get(dir) ?? []),
       ...collectKeptScriptTools(dir, keptTools),
-    ]);
-    for (const name of [...tools, ...(tools.has('oxlint') ? ['oxlint-tsgolint'] : [])]) {
-      if (!retainSuppliers(dir, name, false)) {
-        declaring(name).forEach((supplier) => retainSuppliers(supplier, name, false));
-      } else if (!declarations.get(dir)?.installed.has(name)) {
-        // `pnpm run` finds the tools of the package and of the root, not those of a package between.
-        retainSuppliers(workspace.rootDir, name, false);
-      }
+    ]) {
+      retainTool(dir, name);
     }
   }
   const result = keepsTools ? { ...retained, keptTools } : retained;
   // Without a declaration there is nothing to keep, so skip the scan of the source tree.
   if (declaring('oxlint').length + declaring('oxfmt').length === 0) {
     return result;
+  }
+  for (const { tool, file, packages } of collectRemainingOxcRuns(projectPaths)) {
+    // `pnpm --filter web exec oxlint` can use the tool of either package.
+    for (const dir of [path.dirname(file), ...packages]) {
+      retainTool(dir, tool);
+    }
   }
   const { packages, unreadablePaths } = findRetainedOxcPackages(
     workspace.rootDir,
