@@ -26,6 +26,9 @@ VITE+ - The Unified Toolchain for the Web
 • Package manager settings configured
 ! Warnings:
   - Migration did not add the Vite+ packages to `minimumReleaseAgeExclude`, because that could hide or break a list you already have. To let new Vite+ versions through, make sure your list has these packages: vite-plus, @voidzero-dev/*, oxlint, @oxlint/*, tsrs, @tsrs/*, oxfmt, @oxfmt/*, @oxc-project/*, vitest, @vitest/*
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file pnpm-workspace.yaml`
