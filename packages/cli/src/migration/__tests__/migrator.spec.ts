@@ -13643,6 +13643,7 @@ export default { define: { RULES: JSON.stringify(rules) } };
     ['a quoted command', false, { dev: 'concurrently "prettier@3 -w ." vite' }, '{}', true],
     ['neither', false, null, '{}', false],
     ['Oxfmt formats the project', true, { format: 'vp fmt src' }, '{}', false],
+    ['Oxfmt runs without Vite+', true, { format: 'pnpm exec oxfmt' }, '{}', false],
     ['fmt settings', true, {}, '{ fmt: { semi: false } }', false],
     ['check settings', true, {}, '{ "check": { lint: false } }', false],
     ['spread check settings', true, {}, '{ ...{ check: { lint: false } } }', false],
@@ -13651,6 +13652,29 @@ export default { define: { RULES: JSON.stringify(rules) } };
     ['a second check with Oxfmt', true, { lint: 'vp check --no-fmt && vp check' }, '{}', false],
     ['a quoted check', true, { lint: 'concurrently "vp check" "vp check --no-fmt"' }, '{}', false],
     ['a task with Oxfmt', true, {}, "{ run: { tasks: { format: { command: 'vp fmt' } } } }", false],
+    [
+      'a script next to fmt settings',
+      true,
+      { fmt: 'prettier -w .' },
+      '{ fmt: { semi: true } }',
+      true,
+    ],
+    [
+      'a script next to imported settings',
+      false,
+      { fmt: 'prettier -w .' },
+      '{ fmt: shared }',
+      true,
+    ],
+    ['a script next to check settings', true, { fmt: 'prettier -w .' }, '{ check: {} }', false],
+    ['a task', false, {}, "{ run: { tasks: { fmt: { command: 'prettier -w .' } } } }", true],
+    [
+      'a script next to a task with Oxfmt',
+      true,
+      { docs: 'prettier -w docs' },
+      "{ run: { tasks: { fmt: { command: 'vp fmt' } } } }",
+      false,
+    ],
   ])('sets --no-fmt in the hook if Prettier stays: %s', (_, hasFile, scripts, config, noFmt) => {
     writePkgAt(tmpDir, { scripts, devDependencies: { prettier: '^3.0.0' } });
     const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
@@ -13668,11 +13692,45 @@ export default { define: { RULES: JSON.stringify(rules) } };
     );
   });
 
+  it.each([
+    ['sets --no-fmt', 'prettierConfigKept', {}, 'vp check --fix --no-fmt'],
+    ['keeps formatting', 'prettierConfigKept', { format: 'vp fmt' }, 'vp check --fix'],
+    ['keeps formatting', 'prettierConfigKept', { format: 'npx oxfmt' }, 'vp check --fix'],
+    [
+      'keeps formatting',
+      'prettierMigrated',
+      { check: 'prettier --check --check-ignore-pragma .' },
+      'vp check --fix',
+    ],
+  ] as const)('%s in the hook after a migration with %s and %o', (_, outcome, scripts, command) => {
+    writePkgAt(tmpDir, { scripts, devDependencies: { prettier: '^3.0.0' } });
+    fs.writeFileSync(path.join(tmpDir, '.prettierrc.json'), '{ "semi": false }');
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, 'export default { fmt: { singleQuote: true } };\n');
+    const report = createMigrationReport();
+    report[outcome] = true;
+
+    expect(installGitHooks(tmpDir, true, report)).toBe(true);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain(`"*": "${command}"`);
+  });
+
+  it('keeps formatting in the hook after `vp create` converted the Prettier config', () => {
+    writePkgAt(tmpDir, { scripts: { format: 'npx prettier --write .' } });
+
+    expect(installGitHooks(tmpDir, true, undefined, undefined, [], true)).toBe(true);
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
+      '"*": "vp check --fix"',
+    );
+  });
+
   it('keeps formatting in the hook for a Prettier config without the package', () => {
     writePkgAt(tmpDir, {});
     fs.writeFileSync(path.join(tmpDir, '.prettierrc.yaml'), 'semi: false\n');
+    // A workspace package can have it.
+    const report = createMigrationReport();
+    report.prettierConfigKept = true;
 
-    expect(installGitHooks(tmpDir, true)).toBe(true);
+    expect(installGitHooks(tmpDir, true, report)).toBe(true);
     expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
       '"*": "vp check --fix"',
     );

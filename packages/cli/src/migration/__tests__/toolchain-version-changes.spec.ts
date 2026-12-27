@@ -193,7 +193,7 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
   /** The steps for a project in `dir` that has Prettier and the workspace package `app`. */
   function suggest(
     files: Record<string, string>,
-    { dir = '', name = 'vite-plus', shellDir = process.cwd(), keptPrettier = false } = {},
+    { dir = '', name = 'vite-plus', shellDir = process.cwd(), prettier: outcome = '' } = {},
   ) {
     // On macOS and Windows, the temporary directory can have another name in `process.cwd()`.
     const rootDir = path.join(process.cwd(), dir);
@@ -204,10 +204,9 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
     }
     const report = createMigrationReport();
     report.dependencyUpgrades = [{ name, from: '0.1.21', to: '1.0.0' }];
-    suggestCheckAfterVitePlusUpdate({ rootDir, workspacePatterns: ['app'] }, report, {
-      shellDir,
-      keptPrettier,
-    });
+    report.prettierConfigKept = outcome === 'kept';
+    report.prettierMigrated = outcome === 'migrated';
+    suggestCheckAfterVitePlusUpdate({ rootDir, workspacePatterns: ['app'] }, report, shellDir);
     return report.manualSteps;
   }
 
@@ -285,8 +284,20 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
       '.prettierrc': '{}',
       'vite.config.ts': 'export default { fmt: { singleQuote: true } };',
     };
-    expect(suggest(files, { keptPrettier: true })).toEqual([
+    expect(suggest(files, { prettier: 'kept' })).toEqual([
       `Run \`vp check --fix --no-fmt\` for new lint issues.\n${releaseNotes}`,
+    ]);
+  });
+
+  it('keeps formatting if the migration converted Prettier but kept a command', () => {
+    const files = {
+      'package.json': `{
+        "scripts": { "check": "prettier --check --check-ignore-pragma ." },
+        "devDependencies": { "prettier": "^3.0.0" }
+      }`,
+    };
+    expect(suggest(files, { prettier: 'migrated' })).toEqual([
+      `Run \`vp check --fix\` for new formatting or lint issues.\n${releaseNotes}`,
     ]);
   });
 

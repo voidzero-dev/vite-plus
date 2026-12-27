@@ -105,17 +105,18 @@ export function detectPrettierProject(projectPath: string, packages?: Array<Work
   return { hasDependency, configFile };
 }
 
-const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
+const RUNS_OXFMT =
+  /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))|(^|[\s"'`(;&/])oxfmt(@\S+)?(?=[\s"'`);&]|$)/m;
 /** Prettier that changes or checks files, unlike `npm run prettier` or a filter in a pipe. */
 const FORMATS_WITH_PRETTIER =
   /(^|[\s"'(;&/])prettier(@\S+)? ("[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*?(?<=\s)(-[wcl]|--(write|check|list-different))\b/m;
 const DEFAULT_COMMIT_HOOK = /(["'])\*\1\s*:\s*(["'])vp check --fix\2/;
 
 /**
- * Whether a script, task, or commit hook of the package at `packagePath` formats with Prettier, and
- * none runs Oxfmt. The default hook does not count, because Vite+ adds it without asking.
+ * The formatter in the scripts, tasks, and commit hook of the package at `packagePath`. Oxfmt counts
+ * if they run both. The default hook does not count, because Vite+ adds it without asking.
  */
-export function formatsWithPrettierCommand(packagePath: string): boolean {
+export function findFormatterInCommands(packagePath: string): 'oxfmt' | 'prettier' | undefined {
   const { viteConfig } = detectConfigs(packagePath);
   const pkg: { scripts?: Record<string, string>; 'lint-staged'?: unknown } = readJsonFile(
     path.join(packagePath, 'package.json'),
@@ -126,7 +127,10 @@ export function formatsWithPrettierCommand(packagePath: string): boolean {
     viteConfig &&
       fs.readFileSync(path.join(packagePath, viteConfig), 'utf8').replace(DEFAULT_COMMIT_HOOK, ''),
   ].join('\n');
-  return FORMATS_WITH_PRETTIER.test(commands) && !RUNS_OXFMT.test(commands);
+  if (RUNS_OXFMT.test(commands)) {
+    return 'oxfmt';
+  }
+  return FORMATS_WITH_PRETTIER.test(commands) ? 'prettier' : undefined;
 }
 
 /**

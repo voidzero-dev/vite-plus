@@ -29,6 +29,7 @@ import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { readYamlFile } from '../../utils/yaml.ts';
 import { detectConfigs } from '../detector.ts';
 import {
+  findFormatterInCommands,
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
   removeLintStagedFromPackageJson,
@@ -581,6 +582,7 @@ export function installGitHooks(
   report?: MigrationReport,
   manager?: Pick<WorkspaceInfo, 'packageManager' | 'packageManagerVersion'>,
   packages: ReadonlyArray<WorkspacePackage> = [],
+  prettierMigrated = report?.prettierMigrated ?? false,
 ): boolean {
   const reason = preflightGitHooksSetup(projectPath, manager?.packageManager, packages);
   if (reason) {
@@ -639,7 +641,10 @@ export function installGitHooks(
     } else {
       const stagedConfig =
         pkg['lint-staged'] ??
-        (formatsWithPrettier(projectPath, pkg) ? NO_FMT_STAGED_CONFIG : DEFAULT_STAGED_CONFIG);
+        // After the conversion, the commands that stay on Prettier do not format the project.
+        (!prettierMigrated && formatsWithPrettier(projectPath, pkg, report?.prettierConfigKept)
+          ? NO_FMT_STAGED_CONFIG
+          : DEFAULT_STAGED_CONFIG);
       // Keep the commands of tools the package still declares at runtime, as in its scripts.
       const updated = rewriteScriptMap(stagedConfig, (serialized) =>
         rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
@@ -929,11 +934,13 @@ function hasUnsupportedLintStagedConfig(projectPath: string): boolean {
 const DEFAULT_STAGED_CONFIG = { '*': 'vp check --fix' };
 const NO_FMT_STAGED_CONFIG = { '*': 'vp check --fix --no-fmt' };
 
-/** Whether Prettier still formats the root project, and nothing in it sets up Oxfmt or `vp check`. */
-function formatsWithPrettier(projectPath: string, pkg: DependencyBag): boolean {
+/** Whether Prettier still formats the root project, so that Oxfmt would undo its formatting. */
+function formatsWithPrettier(projectPath: string, pkg: DependencyBag, configKept = false): boolean {
+  const formatter = findFormatterInCommands(projectPath);
+  const hasPrettier = !!(pkg.devDependencies?.prettier || pkg.dependencies?.prettier);
   if (
-    !(pkg.devDependencies?.prettier || pkg.dependencies?.prettier) ||
-    !usesPrettier(projectPath)
+    formatter === 'oxfmt' ||
+    !(formatter || (hasPrettier && (configKept || usesPrettier(projectPath))))
   ) {
     return false;
   }
@@ -941,9 +948,9 @@ function formatsWithPrettier(projectPath: string, pkg: DependencyBag): boolean {
   if (!viteConfig) {
     return true;
   }
-  const settings = readLiteralConfig(path.join(projectPath, viteConfig), ['check', 'fmt']);
+  const settings = readLiteralConfig(path.join(projectPath, viteConfig), ['check']);
   // `null`: only running the config tells what it sets. `--no-fmt` fails if `check` turns off lint.
-  return settings !== null && !('check' in JSON.parse(settings));
+  return settings === '{}';
 }
 
 export function createPreCommitHook(projectPath: string, dir = '.vite-hooks'): void {
