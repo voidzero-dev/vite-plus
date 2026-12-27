@@ -472,26 +472,6 @@ describe('script hooks', () => {
     expect(nextResolve).toHaveBeenCalledTimes(2);
   });
 
-  it('resolves an import whose attributes are null, as mock.module() sends it', () => {
-    const binding = loadOxcNode();
-    const nextResolve = vi.fn<(specifier: string, context?: unknown) => ResolveFnOutput>(
-      (specifier) => ({ url: specifier, format: 'module' }),
-    );
-    const [withNull, withObject] = [null, {}].map((importAttributes) =>
-      resolveWithOxcNode(
-        binding,
-        '../script-hooks.ts',
-        { conditions: ['node', 'import'], importAttributes, parentURL: import.meta.url },
-        nextResolve,
-      ),
-    );
-
-    expect(withNull?.url).toBe(new URL('../script-hooks.ts', import.meta.url).href);
-    expect(withNull).toEqual(withObject);
-    const [nullCall, objectCall] = nextResolve.mock.calls;
-    expect(nullCall).toEqual(objectCall);
-  });
-
   it('rejects a decorated field whose name the transform loses', () => {
     const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
     const compile = (element: string) =>

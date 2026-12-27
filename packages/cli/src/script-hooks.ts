@@ -377,13 +377,7 @@ export function resolveWithOxcNode<
     }
     return result;
   }
-  // `mock.module()` of `node:test` resolves with null attributes on Node.js 22 and 24.11.0. The
-  // binding accepts only an object.
-  return oxcNode.createResolve(
-    specifier,
-    context.importAttributes === null ? { ...context, importAttributes: {} } : context,
-    nextResolve,
-  );
+  return oxcNode.createResolve(specifier, context, nextResolve);
 }
 
 // The mark of oxc-node's `register.mjs`: each copy of the loader hides its own handler.
