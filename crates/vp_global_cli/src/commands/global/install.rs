@@ -594,6 +594,12 @@ async fn install_one(
     if options.ignore_scripts {
         command.arg("--ignore-scripts");
     }
+    // npm accepts any case. If a shell script starts npm, the user's variable can win over ours.
+    for (name, _) in std::env::vars_os() {
+        if name.eq_ignore_ascii_case("npm_config_prefix") {
+            command.env_remove(name);
+        }
+    }
     let output = command
         .env("npm_config_prefix", install_dir.as_path())
         .env("npm_config_update_notifier", "false")
@@ -1604,7 +1610,11 @@ mod tests {
         use tokio::process::Command;
 
         let temp = tempfile::tempdir().unwrap();
-        let vars = [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)];
+        let vars = [
+            (env_vars::VP_HOME, Some(temp.path())),
+            (env_vars::VP_NPM_VERSION, None),
+            ("NPM_CONFIG_PREFIX", Some(temp.path())),
+        ];
         vp_shared::EnvConfig::with_vars_async(vars, |env| async move {
             // A local npm stand-in exercises activation without downloads or lifecycle scripts.
             let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
@@ -1613,6 +1623,7 @@ mod tests {
             let npm = node_bin.join("npm");
             std::fs::write(&npm, r#"#!/bin/sh
 set -eu
+test -z "${NPM_CONFIG_PREFIX+set}"
 package="$npm_config_prefix/lib/node_modules/test-package"
 mkdir -p "$package"
 printf '%s' '{"name":"test-package","version":"1.0.0","bin":{"test-cli":"cli"}}' > "$package/package.json"
