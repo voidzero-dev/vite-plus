@@ -89,3 +89,19 @@ vp update -g ./my-tool
 ```
 
 An update without `--latest` or a version specification installs the release that the recorded tag or range resolves to. If that release is deprecated or its `engines.node` excludes the Node.js version the update uses, the update installs the newest release above the installed version, up to the resolved one, that has neither problem. When no such release exists, the installed version stays, and a warning gives the reason. `--latest` and an explicit version specification install the release that the request resolves to, with a warning when it is deprecated or its `engines.node` excludes that Node.js version.
+
+## Tools That Update Themselves
+
+Some tools update themselves with `npm install -g`. This updates npm's copy, not the one that Vite+ installed, and the command can keep running the older version. `vp env doctor` warns when it finds a newer copy in a global folder of npm.
+
+To update the copy in Vite+, install the version from the warning with Vite+:
+
+```bash
+vp install -g some-pkg@1.2.3
+```
+
+If this version needs another Node.js version than Vite+'s, for example because Vite+ warns about `engines.node`, repeat the command with `--node`, such as `vp install -g --node 24 some-pkg@1.2.3`.
+
+If you installed the tool from another source than the registry, with npm or with Vite+, write the source of the new version after the `@`, for example `some-pkg@./some-pkg-1.2.3.tgz` or `some-pkg@github:user/some-pkg`.
+
+`vp update -g` then keeps this version.

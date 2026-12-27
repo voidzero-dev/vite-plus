@@ -51,7 +51,15 @@ const VSCODE_EXTENSIONS = {
 } satisfies JsonObject;
 
 // Vite+ defaults for languages that oxc-zed supports with Oxlint.
-const ZED_OXLINT_LANGUAGES = new Set(['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']);
+const ZED_OXLINT_LANGUAGES = new Set([
+  'Astro',
+  'JavaScript',
+  'JSX',
+  'Svelte',
+  'TypeScript',
+  'TSX',
+  'Vue.js',
+]);
 const ZED_FIX_ALL = 'source.fixAll.oxc';
 const ZED_OXFMT_ONLY = [{ language_server: { name: 'oxfmt' } }];
 const ZED_LEGACY_FORMATTER = [...ZED_OXFMT_ONLY, { code_action: ZED_FIX_ALL }];
@@ -88,8 +96,12 @@ const ZED_SETTINGS = {
       },
     },
   },
+  // The names in https://github.com/oxc-project/oxc-zed/blob/main/extension.toml, which Zed
+  // matches exactly.
   languages: Object.fromEntries(
     [
+      'Angular',
+      'Astro',
       'CSS',
       'GraphQL',
       'Handlebars',
@@ -99,10 +111,12 @@ const ZED_SETTINGS = {
       'JSON',
       'JSON5',
       'JSONC',
-      'Less',
+      'LESS',
       'Markdown',
       'MDX',
       'SCSS',
+      'Svelte',
+      'TOML',
       'TypeScript',
       'TSX',
       'Vue.js',
@@ -606,18 +620,22 @@ function mergeZedSettings(
   const projectDisablesFixAll = isObjectValue(actions) && actions[ZED_FIX_ALL] === false;
   const legacyLanguages: Array<string> = [];
 
-  for (const language of ZED_OXLINT_LANGUAGES) {
+  for (const language of Object.keys(languages)) {
     const settings = configured[language];
     const formatter = isObjectValue(settings) ? settings.formatter : undefined;
-    const hasLegacyFixAll = isDeepStrictEqual(formatter, ZED_LEGACY_FORMATTER);
+    const supportsOxlint = ZED_OXLINT_LANGUAGES.has(language);
+    const hasLegacyFixAll = supportsOxlint && isDeepStrictEqual(formatter, ZED_LEGACY_FORMATTER);
     if (hasLegacyFixAll) {
       legacyLanguages.push(language);
     }
 
-    // Only add fix-all for a missing formatter or one of the two Vite+ defaults.
+    // Only a missing formatter or one of the two Vite+ defaults gets the other Oxc settings.
     const usesDefaultFormatter =
       formatter === undefined || hasLegacyFixAll || isDeepStrictEqual(formatter, ZED_OXFMT_ONLY);
-    if (projectDisablesFixAll || !usesDefaultFormatter) {
+    if (!usesDefaultFormatter) {
+      // A custom formatter can be Prettier, which fails in Zed if `prettier.allowed` is false.
+      languages[language] = { format_on_save: 'on' };
+    } else if (projectDisablesFixAll) {
       languages[language] = zedLanguageSettings(false);
     }
   }

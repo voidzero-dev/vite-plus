@@ -7409,7 +7409,7 @@ describe('ensureVitePlusBootstrap', () => {
     expect(detectVitePlusBootstrapPending(tmpDir, PackageManager.yarn)).toBe(false);
   });
 
-  // Finding 2: rewritePnpmWorkspaceYaml adds the Vite+/vitest exemptions to
+  // Finding 2: the migration adds the Vite+/vitest exemptions to
   // minimumReleaseAgeExclude when minimumReleaseAge is configured, but the pnpm
   // workspace pending check never inspected minimumReleaseAgeExclude, so an
   // otherwise-current workspace skipped the fix and `pnpm install` could reject a
