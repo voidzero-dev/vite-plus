@@ -7,7 +7,7 @@ import type { Node, Program } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
 
-import { hasConfigKey, ResolverFactory, rewriteEslint } from '../../../binding/index.js';
+import { ResolverFactory, rewriteEslint } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { runCommandSilently } from '../../utils/command.ts';
@@ -27,6 +27,7 @@ import {
   propertyName,
   unwrapTypeExpression,
 } from '../ast-utils.ts';
+import { hasConfigBlock } from '../config-spread.ts';
 import { detectConfigs } from '../detector.ts';
 import {
   canAddConfigBlock,
@@ -229,7 +230,7 @@ export function keepsEslint(
   const viteConfigPath = viteConfig && path.join(rootDir, viteConfig);
   if (
     !viteConfigPath ||
-    hasConfigKey(viteConfigPath, 'lint') ||
+    hasConfigBlock(viteConfigPath, 'lint') ||
     canAddConfigBlock(viteConfigPath, 'lint')
   ) {
     return false;

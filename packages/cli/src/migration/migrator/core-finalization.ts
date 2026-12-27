@@ -4,7 +4,6 @@ import path from 'node:path';
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
-  hasConfigKey,
   listShellCommands,
   parseLiteralCommands,
   rewriteScripts,
@@ -17,6 +16,7 @@ import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { rulesDir } from '../../utils/path.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
+import { hasConfigBlock } from '../config-spread.ts';
 import { detectConfigs } from '../detector.ts';
 import {
   cleanUpMergedOxcConfigs,
@@ -26,6 +26,7 @@ import {
   getWorkspaceProjectPaths,
   hasPendingOxcModuleConfig,
   hasTsconfigTypesToRewrite,
+  isAfterSpread,
   mergeTsdownConfigFile,
   mergeViteConfigFiles,
   migrateTaskCacheConfigInViteConfig,
@@ -481,7 +482,7 @@ export function mergeWorkspaceTsdownConfigs(
     if (
       keepJsonTsdown &&
       configs.viteConfig &&
-      hasConfigKey(path.join(projectPath, configs.viteConfig), 'pack')
+      hasConfigBlock(path.join(projectPath, configs.viteConfig), 'pack')
     ) {
       continue;
     }
@@ -5616,6 +5617,7 @@ export function finalizeExistingVitePlusFullConfigs(
           !tsdownUsage.targetedDirs.has(projectRealPath) &&
           !tsdownUsage.referencedConfigFiles.has(safeRealpath(filePath)) &&
           !packageDirRequiresTsdown(projectPath) &&
+          !isAfterSpread(projectPath, 'pack') &&
           fs.existsSync(filePath)
         ) {
           fs.unlinkSync(filePath);

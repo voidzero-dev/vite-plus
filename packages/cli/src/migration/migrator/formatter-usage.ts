@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { hasConfigKey, readLiteralConfig } from '../../../binding/index.js';
+import { readLiteralConfig } from '../../../binding/index.js';
 import { isJsonFile } from '../../utils/json.ts';
 import { readYamlFile } from '../../utils/yaml.ts';
+import { hasConfigBlock } from '../config-spread.ts';
 import { detectConfigs } from '../detector.ts';
 import { hasOnlyInjectedDefaults, readStringValues, runsOxfmt } from '../migrator.ts';
 import {
@@ -130,6 +131,6 @@ export function usesPrettier({
     settings === '{}' ||
     hasOnlyInjectedDefaults(viteConfigPath, 'fmt') ||
     // `null`: only running the config tells what it sets.
-    (settings === null && !hasConfigKey(viteConfigPath, 'fmt'))
+    (settings === null && !hasConfigBlock(viteConfigPath, 'fmt'))
   );
 }

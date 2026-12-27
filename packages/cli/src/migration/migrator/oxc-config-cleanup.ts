@@ -6,6 +6,7 @@ import type { WorkspacePackage } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
+import { followsSpread } from '../config-spread.ts';
 import {
   OXFMT_JSON_CONFIG_FILES,
   OXFMT_MODULE_CONFIG_FILES,
@@ -15,7 +16,7 @@ import {
 import type { MigrationReport } from '../report.ts';
 import {
   configPathInRealDirectory,
-  oxfmtMigrationMarker,
+  mergedConfigMarker,
   oxlintGraphPaths,
   oxlintMigrationMarker,
   removeMergedConfigMarker,
@@ -344,6 +345,7 @@ function readScriptFile(file: string): string {
 /**
  * Remove the merged configs that nothing else names, and update the scripts that select them. If
  * another file or script names a config, it can write new rules to it, so all scripts keep the flag.
+ * A config also stays if a spread in the Vite config can set the same key.
  * `mergedBefore` holds the kept configs from earlier runs, which already printed a warning.
  * `keepsHooks` is `false` when Vite+ hooks replace the current Git hooks.
  */
@@ -374,6 +376,13 @@ export function cleanUpMergedOxcConfigs(
     oxlintGraphPaths(prepared),
     keepsHooks,
   );
+  // The user must check the merged settings if a spread can also set them.
+  for (const [config, viteConfig] of [...mergedBefore, ...merged]) {
+    const key = OXLINT_CONFIG_NAME.test(path.basename(config)) ? 'lint' : 'fmt';
+    if (viteConfig && !references.has(config) && followsSpread(viteConfig, key)) {
+      references.set(config, new Set());
+    }
+  }
   const unused = new Map([...merged].filter(([config]) => !references.has(config)));
   for (const directory of merged.size > 0 ? projects : []) {
     const packageJsonPath = path.join(directory, 'package.json');
@@ -425,7 +434,7 @@ export function cleanUpMergedOxcConfigs(
     if (isKept) {
       const marker = OXLINT_CONFIG_NAME.test(path.basename(file))
         ? oxlintMigrationMarker(file, resolveOxlintConfigExtends(file), rootDir)
-        : oxfmtMigrationMarker(file, rootDir);
+        : mergedConfigMarker(file, rootDir);
       source = prependConfigLines(viteConfig, source, [marker]);
     }
     fs.writeFileSync(viteConfig, source);
@@ -435,7 +444,7 @@ export function cleanUpMergedOxcConfigs(
     Array.from(files, (file) => displayRelative(file, rootDir)).join(', ');
   function warnKept(isMerged: boolean, advice: string): void {
     const configs = [...merged.keys()].filter(
-      (config) => references.has(config) && !!merged.get(config) === isMerged,
+      (config) => !!references.get(config)?.size && !!merged.get(config) === isMerged,
     );
     if (configs.length === 0) {
       return;

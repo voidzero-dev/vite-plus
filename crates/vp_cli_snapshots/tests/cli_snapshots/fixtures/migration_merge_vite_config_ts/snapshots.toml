@@ -71,3 +71,25 @@ export default defineConfig(({ command }) => {
   { argv = ["vpt", "stat-file", ".oxlintrc.json", "--assert", "file"], comment = "check .oxlintrc.json is preserved", continue-on-failure = true },
   { argv = ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "file"], comment = "check .oxfmtrc.json is preserved", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_merge_after_spread"
+vp = "global"
+comment = "A spread can also set `fmt` and `lint`. The merged blocks go after it, and the source files stay for a check."
+steps = [
+  { argv = ["vpt", "write-file", "shared.ts", "export const shared = { fmt: { semi: false }, lint: { rules: { 'no-alert': 'warn' } } };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+import { shared } from './shared.ts';
+
+export default {
+  ...shared, // for all apps
+  base: '/app/',
+};
+'''], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+  { argv = ["node", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--input-type=module", "-e", "import config from './vite.config.ts'; console.log(config.fmt.semi, config.lint.rules['no-alert'], config.base)"], comment = "the merged settings apply, not the shared ones" },
+  { argv = ["vp", "migrate", "--full", "--no-interactive"], comment = "a later run keeps the files" },
+  ["vpt", "stat-file", ".oxlintrc.json", "--assert", "file"],
+  ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "file"],
+]

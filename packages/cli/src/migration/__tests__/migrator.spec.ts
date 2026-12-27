@@ -17627,8 +17627,8 @@ export default defineConfig({ fmt: sharedFmt });
     expect(fs.readFileSync(tsdownConfigPath, 'utf8')).toContain("from 'vite-plus/pack'");
   });
 
-  it('rejects wiring pack when an aliased spread object mutates pack', () => {
-    const caseDir = path.join(tmpDir, 'aliased-spread-pack-mutation');
+  it('rejects wiring pack when an alias of the returned config mutates pack', () => {
+    const caseDir = path.join(tmpDir, 'aliased-config-pack-mutation');
     const viteConfigPath = path.join(caseDir, 'vite.config.ts');
     const tsdownConfigPath = path.join(caseDir, 'tsdown.config.ts');
     const viteConfig = `import { defineConfig } from 'vite-plus';
@@ -17636,7 +17636,9 @@ export default defineConfig({ fmt: sharedFmt });
 const base = {};
 const alias = base;
 alias.pack = undefined;
-export default defineConfig({ ...base });
+export default defineConfig(() => {
+  return base;
+});
 `;
     const tsdownConfig =
       "import { defineConfig } from 'tsdown';\nexport default defineConfig({ entry: ['src/cli.ts'], format: ['cjs'] });\n";
@@ -17646,7 +17648,7 @@ export default defineConfig({ ...base });
       path.join(caseDir, 'package.json'),
       JSON.stringify(
         {
-          name: 'aliased-spread-pack-mutation',
+          name: 'aliased-config-pack-mutation',
           scripts: { build: 'tsdown' },
           devDependencies: { 'vite-plus': 'latest', tsdown: '0.22.14' },
         },

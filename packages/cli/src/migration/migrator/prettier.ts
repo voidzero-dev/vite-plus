@@ -6,7 +6,6 @@ import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { ExternalPluginEntry, OxlintConfig } from 'oxlint';
 
 import {
-  hasConfigKey,
   keepsPrettier,
   readLiteralConfig,
   removeConfigKey,
@@ -22,6 +21,7 @@ import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { findViteConfig } from '../../utils/vite-config-lookup.ts';
 import { detectWorkspace } from '../../utils/workspace.ts';
+import { hasConfigBlock } from '../config-spread.ts';
 import {
   PRETTIER_CONFIG_FILES,
   PRETTIER_PACKAGE_JSON_CONFIG,
@@ -46,6 +46,7 @@ import {
   rewriteToolLintStagedConfigFiles,
   scanPrettierUsage,
   sourceTreeMatches,
+  warnSpread,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { CommandSource, ConvertedConfig } from './prettier-options.ts';
@@ -228,7 +229,7 @@ export async function migratePrettierToOxfmt(
     };
     let originalViteConfig: string | undefined;
     let ignorePatterns: Array<string> | undefined;
-    if (viteConfigPath && hasConfigKey(viteConfigPath, 'fmt')) {
+    if (viteConfigPath && hasConfigBlock(viteConfigPath, 'fmt')) {
       ignorePatterns = readInjectedDefaults(viteConfigPath, 'fmt')?.ignorePatterns;
       const withoutDefaults = ignorePatterns && removeConfigKey(viteConfigPath, 'fmt');
       if (!withoutDefaults?.updated) {
@@ -294,6 +295,10 @@ export async function migratePrettierToOxfmt(
       spinner.stop('Prettier config migrated to .oxfmtrc.json');
       if (result.reviewNotes) {
         warnMigration(result.reviewNotes, options?.report);
+      }
+      const { oxfmtConfig } = detectConfigs(projectPath);
+      if (viteConfigPath && oxfmtConfig) {
+        warnSpread(viteConfigPath, 'fmt', options?.report, path.join(projectPath, oxfmtConfig));
       }
     } finally {
       if (tempPrettierConfig) {

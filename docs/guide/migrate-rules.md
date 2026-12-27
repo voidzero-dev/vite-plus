@@ -126,6 +126,23 @@ A package that lists `oxlint` or `oxfmt` in `dependencies`, `optionalDependencie
 
 Oxlint and Oxfmt reject a directory that has two configs for one tool, such as `.oxlintrc.json` and `oxlint.config.ts`. A new migration checks the root and each workspace package, and `vp migrate --full` checks the root. If they find such a directory, they list the files and stop before they change the project. Keep one config, then run the command again.
 
+## Vite Configs With a Spread
+
+A spread such as `...shared` can also set `lint`, `fmt`, `pack`, or `staged`. The migration adds the merged block after the last spread, so that your settings apply:
+
+```ts [vite.config.ts]
+import { shared } from './shared.ts';
+
+export default defineConfig({
+  ...shared,
+  fmt: { semi: false },
+});
+```
+
+The migration does not read the shared config, and the block replaces the whole `fmt` block of it. The source file, such as `.oxfmtrc.json`, stays, and a warning asks you to check the block. Then delete the file. The `lint-staged` rules in `package.json` still move to `staged`, because hook setup needs one set of rules.
+
+The same applies to `return config` if `config` comes from a function or another file. The default blocks that the migration adds stay before the spread, so the shared settings replace them.
+
 ## References to Oxlint and Oxfmt Configs
 
 The first `vp migrate` merges `.oxlintrc.json(c)` and `.oxfmtrc.json(c)` into the `lint` and `fmt` blocks. In an existing Vite+ project, `vp migrate --full` merges only the configs in the root. It does not merge a config that a Vite config, a `package.json` script, a lint-staged config, or a Git hook selects. If nothing else names a merged config, the migration updates the `package.json` scripts that select it, then deletes the JSON file:

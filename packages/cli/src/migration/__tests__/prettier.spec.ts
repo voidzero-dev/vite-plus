@@ -1655,15 +1655,19 @@ export default defineConfig({
   it.each([
     ['has user settings', 'fmt: { singleQuote: true },'],
     ['has a custom route glob', 'fmt: { ignorePatterns: ["**/src/routeTree.gen.ts"] },'],
-    // Vite+ prepends its empty block. One after a spread overrides the spread,
-    // and the converted options would land before it and lose to it.
+    // Vite+ prepends its empty block. One after a spread overrides the spread.
     ['follows a spread', '...{ fmt: { semi: true } },\n  fmt: {},'],
-  ])('keeps Prettier when the fmt block %s', async (_name, properties) => {
+    [
+      'is in a returned variable',
+      'const config = { fmt: { singleQuote: true } };\n  return config;',
+      '() => ',
+    ],
+  ])('keeps Prettier when the fmt block %s', async (_name, properties, callback = '') => {
     fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
     const viteConfigPath = path.join(projectPath, 'vite.config.ts');
     const viteConfig = `import { defineConfig } from 'vite-plus';
 
-export default defineConfig({
+export default defineConfig(${callback}{
   ${properties}
 });
 `;
@@ -1689,6 +1693,30 @@ export default defineConfig({
     expect(report.prettierMigrated).toBe(false);
     expect(report.warnings).toEqual([
       'Kept Prettier because vite.config.ts already has a fmt config. Move the Prettier options into it manually, then remove Prettier.',
+    ]);
+  });
+
+  it('asks for a check of the options that follow a spread', async () => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, 'export default { ...shared };\n');
+    mockRunCommandSilently.mockImplementation(async () => {
+      fs.writeFileSync(viteConfigPath, 'export default { ...shared, fmt: { semi: false } };\n');
+      fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), '{"semi":false}');
+      return { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+    expect(report.warnings).toEqual([
+      expect.stringMatching(
+        /^A spread in \S*vite\.config\.ts can also set `fmt`\. .* then delete \S*\.oxfmtrc\.json if nothing else uses it\.$/,
+      ),
     ]);
   });
 
