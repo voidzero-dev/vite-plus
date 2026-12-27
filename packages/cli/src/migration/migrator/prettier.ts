@@ -106,18 +106,27 @@ export function detectPrettierProject(projectPath: string, packages?: Array<Work
 }
 
 const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
-const RUNS_PRETTIER = /(^|[\s"'(;&/])prettier(@\S+)?\s/m;
+/** Prettier that changes or checks files, unlike `npm run prettier` or a filter in a pipe. */
+const FORMATS_WITH_PRETTIER =
+  /(^|[\s"'(;&/])prettier(@\S+)? ("[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*?(?<=\s)(-[wcl]|--(write|check|list-different))\b/m;
+const DEFAULT_COMMIT_HOOK = /(["'])\*\1\s*:\s*(["'])vp check --fix\2/;
 
-/** The formatter in the scripts of the package at `packagePath`. Oxfmt counts if they run both. */
-export function getScriptFormatter(packagePath: string): 'oxfmt' | 'prettier' | undefined {
-  const pkg: { scripts?: Record<string, string> } = readJsonFile(
+/**
+ * Whether a script, task, or commit hook of the package at `packagePath` formats with Prettier, and
+ * none runs Oxfmt. The default hook does not count, because Vite+ adds it without asking.
+ */
+export function formatsWithPrettierCommand(packagePath: string): boolean {
+  const { viteConfig } = detectConfigs(packagePath);
+  const pkg: { scripts?: Record<string, string>; 'lint-staged'?: unknown } = readJsonFile(
     path.join(packagePath, 'package.json'),
   );
-  const scripts = Object.values(pkg.scripts ?? {}).join('\n');
-  if (RUNS_OXFMT.test(scripts)) {
-    return 'oxfmt';
-  }
-  return RUNS_PRETTIER.test(scripts) ? 'prettier' : undefined;
+  const commands = [
+    ...Object.values(pkg.scripts ?? {}),
+    JSON.stringify(pkg['lint-staged']),
+    viteConfig &&
+      fs.readFileSync(path.join(packagePath, viteConfig), 'utf8').replace(DEFAULT_COMMIT_HOOK, ''),
+  ].join('\n');
+  return FORMATS_WITH_PRETTIER.test(commands) && !RUNS_OXFMT.test(commands);
 }
 
 /**
@@ -126,8 +135,14 @@ export function getScriptFormatter(packagePath: string): 'oxfmt' | 'prettier' | 
  */
 export function usesPrettier(packagePath: string): boolean {
   const { prettierConfig, viteConfig } = detectConfigs(packagePath);
-  const scriptFormatter = getScriptFormatter(packagePath);
-  if (scriptFormatter === 'oxfmt' || !(scriptFormatter || prettierConfig)) {
+  const pkg: { scripts?: Record<string, string> } = readJsonFile(
+    path.join(packagePath, 'package.json'),
+  );
+  const scripts = Object.values(pkg.scripts ?? {}).join('\n');
+  if (
+    !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
+    RUNS_OXFMT.test(scripts)
+  ) {
     return false;
   }
   if (!viteConfig) {

@@ -75,7 +75,7 @@ import {
   yarnrcSatisfiesVitePlus,
   yarnSupportsPreapprovedPackages,
   scriptsNeedTsdown,
-  getScriptFormatter,
+  formatsWithPrettierCommand,
   usesPrettier,
 } from '../migrator.ts';
 import type { DependencyVersionChange, MigrationReport } from '../report.ts';
@@ -1574,9 +1574,8 @@ function getCheckFixArgs(
   const dirs = [rootDir, ...packageJsonPaths.map((file) => path.dirname(file))];
   const needsPrettier =
     keptPrettier ||
-    // A Prettier script counts even if `fmt` settings or the default commit hook make
-    // `usesPrettier` false.
-    dirs.some((dir) => getScriptFormatter(dir) === 'prettier') ||
+    // This counts even if `fmt` settings or the default commit hook make `usesPrettier` false.
+    dirs.some(formatsWithPrettierCommand) ||
     (dirs.some((dir) => detectPrettierProject(dir).hasDependency) && dirs.some(usesPrettier));
   if (needsPrettier) {
     return lints ? 'check --fix --no-fmt' : undefined;

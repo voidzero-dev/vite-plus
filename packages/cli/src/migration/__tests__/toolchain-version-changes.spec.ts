@@ -233,6 +233,18 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
       },
     ],
     [
+      'a project in a task',
+      {
+        'vite.config.ts': `export default {
+          run: { tasks: { format: { command: 'prettier "**/*.+(js|ts)" --write' } } },
+        };`,
+      },
+    ],
+    [
+      'staged files',
+      { 'package.json': '{ "lint-staged": { "*": "prettier --write --ignore-unknown" } }' },
+    ],
+    [
       'a project without static settings',
       {
         '.prettierrc': '{}',
@@ -288,6 +300,28 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
           "scripts": { "format": "vp fmt", "docs": "prettier --write docs" },
           "devDependencies": { "prettier": "^3.0.0" }
         }`,
+      },
+    ],
+    [
+      'a task runs Oxfmt',
+      {
+        'package.json': '{ "scripts": { "format:docs": "prettier --write docs" } }',
+        'vite.config.ts': "export default { run: { tasks: { format: { command: 'vp fmt' } } } };",
+      },
+    ],
+    [
+      'a script only has the name of Prettier',
+      {
+        'package.json':
+          '{ "scripts": { "prettier": "turbo run prettier", "lint": "oxlint -c a.json" } }',
+        'app/package.json': '{ "scripts": { "prettier": "vp fmt ." } }',
+      },
+    ],
+    [
+      'Prettier only formats the output of a generator',
+      {
+        'package.json':
+          '{ "scripts": { "generate": "generate-types | prettier --parser typescript > a.d.ts" } }',
       },
     ],
     [
