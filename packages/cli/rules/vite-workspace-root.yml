@@ -15,7 +15,6 @@ rule:
 fix: dev
 
 # vite => vite dev
-# `$ARGS` can be empty, so it does not count as an argument.
 ---
 id: replace-vite-in-root
 language: bash
@@ -26,11 +25,12 @@ rule:
     precedes:
       stopBy: end
       not:
-        regex: '^(--$|\$)'
+        regex: '^--$'
 fix: vite dev
 
 # vite build => vp -C . build
-# After `cd`, the command no longer runs in the root. A `cd` in `( )` has no effect outside.
+# `$ARGS`, `$(cat args)` and `"$@"` can be empty, so they do not count as arguments.
+# Right after `cd apps/web`, the command runs there. Elsewhere, `-C .` is always correct.
 ---
 id: replace-vite-subcommand-in-root
 language: bash
@@ -43,17 +43,13 @@ rule:
       precedes:
         stopBy: end
         not:
-          regex: '^(--$|\$)'
+          regex: '^(--$|[$`]|"\$@"$)'
   not:
     inside:
       stopBy: end
       follows:
-        stopBy: end
-        not:
-          kind: subshell
-        has:
-          stopBy:
-            kind: subshell
-          kind: command_name
-          regex: '^(cd|pushd)$'
+        regex: '^(&&|;)$'
+        follows:
+          kind: command
+          regex: '^cd\s+(\./)?[\w@][\w@/-]*$'
 fix: vp -C .

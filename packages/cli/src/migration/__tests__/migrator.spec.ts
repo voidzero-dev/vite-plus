@@ -1016,13 +1016,19 @@ describe('Vite scripts in a workspace root', () => {
       vp: 'vp -C .',
       hasDefaultPackage: true,
     },
+    {
+      name: 'names the root if pnpm settings move out of package.json',
+      vp: 'vp -C .',
+      packageManager: PackageManager.pnpm,
+      settings: { pnpm: { overrides: { react: '19.0.0' } } },
+    },
     { name: 'keeps the root implicit if it has an index.html', vp: 'vp', hasIndex: true },
     { name: 'keeps the root implicit without other packages', vp: 'vp', members: [] },
-  ])('$name', ({ vp, hasDefaultPackage, hasIndex, members = ['ui'] }) => {
+  ])('$name', ({ vp, hasDefaultPackage, hasIndex, members = ['ui'], ...options }) => {
+    const { packageManager = PackageManager.npm, settings } = options;
     const scripts = workspaceRootScripts;
-    const manifest = { name: 'root', private: true, workspaces: ['packages/*'], scripts };
-    writePkgAt(tmpDir, manifest);
-    fs.writeFileSync(path.join(tmpDir, 'package-lock.json'), '{}');
+    const root = { name: 'root', private: true, workspaces: ['packages/*'], scripts };
+    writePkgAt(tmpDir, { ...root, ...settings });
     fs.writeFileSync(
       path.join(tmpDir, 'vite.config.ts'),
       `import { sveltekit } from '@sveltejs/kit/vite';
@@ -1036,7 +1042,7 @@ export default { ${hasDefaultPackage ? "defaultPackage: './packages/ui', " : ''}
       writePkgAt(path.join(tmpDir, 'packages', member), { name: member, scripts });
     }
     const workspace = {
-      ...makeWorkspaceInfo(tmpDir, PackageManager.npm),
+      ...makeWorkspaceInfo(tmpDir, packageManager),
       isMonorepo: true,
       workspacePatterns: ['packages/*'],
       packages: members.map((member) => ({ name: member, path: `packages/${member}` })),
@@ -1051,7 +1057,7 @@ export default { ${hasDefaultPackage ? "defaultPackage: './packages/ui', " : ''}
     }
 
     // The same in a project that already uses Vite+.
-    writePkgAt(tmpDir, manifest);
+    writePkgAt(tmpDir, root);
     finalizeCoreMigrationForExistingVitePlus(workspace, true);
     expect(readScripts('.')).toEqual(migratedWorkspaceRootScripts(vp));
   });

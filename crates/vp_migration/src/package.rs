@@ -268,8 +268,10 @@ mod tests {
             ("cross-env NODE_ENV=a vite build", "cross-env NODE_ENV=a vp -C . build"),
             ("bunx --bun vite build", "bunx --bun vp -C . build"),
             // These can be empty.
-            ("vite $ARGS", "vp -C . dev $ARGS"),
-            ("vite build $ARGS $(cat args)", "vp -C . build $ARGS $(cat args)"),
+            ("vite build $ARGS $(cat a)", "vp -C . build $ARGS $(cat a)"),
+            ("vite build -- \"$@\"", "vp -C . build -- \"$@\""),
+            // The variable can hold the subcommand.
+            ("vite $COMMAND", "vp $COMMAND"),
             // Vite+ picks no package for a command with arguments.
             ("vite --port 3000", "vp dev --port 3000"),
             ("vite --port $PORT", "vp dev --port $PORT"),
@@ -279,11 +281,13 @@ mod tests {
             ("vite --mode vite build", "vp build --mode vite"),
             ("vite build -- --ssr", "vp build -- --ssr"),
             ("vite build \"$DIR\"", "vp build \"$DIR\""),
-            // Vite runs in another directory.
+            // `cd` selects the package.
             ("cd apps/web && vite", "cd apps/web && vp dev"),
-            ("cd apps/web; tsc && vite build | tee log", "cd apps/web; tsc && vp build | tee log"),
-            ("(cd apps/web && vite build)", "(cd apps/web && vp build)"),
-            ("(cd ui && tsc) && vite build", "(cd ui && tsc) && vp -C . build"),
+            ("cd ./web; vite build 2>&1 | tee log", "cd ./web; vp build 2>&1 | tee log"),
+            ("(cd web && vite build)", "(cd web && vp build)"),
+            ("cd web && tsc && cd .. && vite build", "cd web && tsc && cd .. && vp -C . build"),
+            ("(cd web && tsc) && vite build", "(cd web && tsc) && vp -C . build"),
+            ("cd web && node api.js & vite", "cd web && node api.js & vp -C . dev"),
             // An existing `vp` command may be meant to pick a package.
             ("vp build && vite build", "vp build && vp -C . build"),
             ("vite optimize", "vp optimize"),

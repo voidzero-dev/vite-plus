@@ -1461,6 +1461,9 @@ export function ensurePnpmWorkspacePackages(
     return false;
   }
   const pnpmWorkspaceYamlPath = path.join(projectPath, 'pnpm-workspace.yaml');
+  if (!fs.existsSync(pnpmWorkspaceYamlPath)) {
+    fs.writeFileSync(pnpmWorkspaceYamlPath, '');
+  }
   let changed = false;
   editYamlFile(pnpmWorkspaceYamlPath, (doc) => {
     if (doc.has('packages')) {
