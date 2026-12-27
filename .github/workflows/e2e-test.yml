@@ -12,6 +12,11 @@ on:
       - main
     paths-ignore:
       - '**/*.md'
+      - 'crates/vp_cli_snapshots/tests/**'
+      - 'packages/**/__tests__/**'
+      - 'evals/cases/**'
+      - 'HomebrewFormula/vp.rb'
+      - 'docs/.vitepress/theme/data/trusted-stack-stats.json'
   pull_request:
     types: [opened, synchronize, labeled]
 

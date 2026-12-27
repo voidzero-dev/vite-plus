@@ -12,6 +12,7 @@ import type {
   ScriptRunnerCommandRewrite,
   ScriptRunnerDetectionOptions,
   ScriptRunnerMigration,
+  ScriptRunnerMigrationOptions,
 } from '../migrator.ts';
 import {
   detectScriptRunnerProject,
@@ -191,8 +192,9 @@ export function migrateOxnodeToVpx(
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
   report?: MigrationReport,
+  options?: ScriptRunnerMigrationOptions,
 ) {
-  const result = migrateScriptRunnerToVpx(OXNODE_RUNNER, rootDir, packages, report);
+  const result = migrateScriptRunnerToVpx(OXNODE_RUNNER, rootDir, packages, report, options);
   if (report && result.scriptsChanged) {
     report.oxnodeMigrated = true;
   }

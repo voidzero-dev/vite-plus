@@ -30,3 +30,14 @@ steps = [
   { argv = ["vpt", "stat-file", "editor-app/.vscode/extensions.json", "--assert", "file"], comment = "the missing extensions.json is created", continue-on-failure = true },
   { argv = ["git", "status", "--porcelain", "--untracked-files=all", "--", ".vscode"], cwd = "editor-app", comment = "Git can stage the new extensions.json but not the existing settings", continue-on-failure = true },
 ]
+
+# `tsc -b` in the `build` script of this template fails if `tsconfig.node.json` names a missing Vite config.
+[[case]]
+name = "create_keep_existing_tsconfig"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", "react-app/vite.config.js", "export default {};\n"], snapshot = false },
+  { argv = ["vp", "create", "vite:application", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--directory", ".", "--keep-existing", "--", "--template", "react-ts"], cwd = "react-app", comment = "the existing vite.config.js stays in use", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "react-app/tsconfig.node.json", '"include": ["vite.config.js"]'], comment = "the project of the Vite config has the existing file", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "react-app/tsconfig.node.json", '"allowJs": true'], comment = "TypeScript can read a JavaScript config", continue-on-failure = true },
+]
