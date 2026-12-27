@@ -63,3 +63,24 @@ steps = [
   { argv = ["vpt", "stat-file", ".oxlintrc.json", "--assert", "file"] },
   { argv = ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "file"] },
 ]
+
+[[case]]
+name = "migration_referenced_oxc_configs_commands"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
+  { argv = ["vpt", "rm", ".github/workflows/ci.yml"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '{"private":true,"type":"module","scripts":{"lint":"vp exec oxlint src"},"devDependencies":{"oxfmt":"^0.84.0","oxlint":"^1.99.0","vite":"^8.0.0"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"rules":{"no-console":"error"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { staged: { '*.js': 'oxlint' } };\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--hooks", "--no-interactive", "--no-agent", "--no-editor"], comment = "The script and the staged rule still run oxlint, and nothing runs oxfmt" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "The dependency on oxlint stays" },
+  { argv = ["vpt", "stat-file", ".oxlintrc.json", "--assert", "file"] },
+  { argv = ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "missing"] },
+  { argv = ["vp", "run", "lint"], comment = "The script reports the rule in the kept config", continue-on-failure = true },
+  { argv = ["git", "add", "src"], snapshot = false },
+  { argv = ["git", "commit", "-m", "Add a file"], comment = "The commit hook reports it too", continue-on-failure = true },
+]

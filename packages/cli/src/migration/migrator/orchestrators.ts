@@ -527,6 +527,11 @@ export function rewriteMonorepo(
       yarnSupportsPreapprovedPackages(workspaceInfo.downloadPackageManager.version),
     );
   }
+  if (workspaceInfo.packageManager === PackageManager.pnpm) {
+    // The root scripts depend on the other packages. Without `packages`, a pnpm-workspace.yaml
+    // that gets the settings of package.json would hide the ones in `workspaces`.
+    ensurePnpmWorkspacePackages(workspaceInfo.rootDir, workspaceInfo.workspacePatterns);
+  }
   rewriteRootWorkspacePackageJson(
     workspaceInfo.rootDir,
     workspaceInfo.packageManager,
@@ -556,7 +561,6 @@ export function rewriteMonorepo(
       usesWebdriverio,
       workspaceInfo.downloadPackageManager.version,
     );
-    ensurePnpmWorkspacePackages(workspaceInfo.rootDir, workspaceInfo.workspacePatterns);
     if (usePnpmWorkspaceSettings && isForceOverrideMode()) {
       migratePnpmOverridesToWorkspaceYaml(workspaceInfo.rootDir, {
         [VITE_PLUS_NAME]: VITE_PLUS_VERSION,

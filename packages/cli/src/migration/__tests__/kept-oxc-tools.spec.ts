@@ -94,7 +94,13 @@ describe('Oxlint and Oxfmt configs that the Vite config cannot get', () => {
     full = false,
     packages = [],
     migrateTsup,
-  }: { full?: boolean; packages?: Array<string>; migrateTsup?: () => void } = {}) => {
+    keepsHooks,
+  }: {
+    full?: boolean;
+    packages?: Array<string>;
+    migrateTsup?: () => void;
+    keepsHooks?: boolean;
+  } = {}) => {
     const report = createMigrationReport();
     const info = workspace(packages);
     if (full) {
@@ -120,11 +126,32 @@ describe('Oxlint and Oxfmt configs that the Vite config cannot get', () => {
         prettierMigrated: false,
         tsupMigrated: !!migrateTsup,
         mergeStandaloneOxc: true,
+        keepsHooks,
         report,
         keptTools,
       });
     }
     return { report, manualWarnings, bundled: retained.bundled };
+  };
+  /** Run one kind of migration. Return the tools and the JSON configs that stay, with the reason. */
+  const run = (isFirst: boolean, keepsHooks = true) => {
+    let warnings: Array<string>;
+    let bundled: ReadonlySet<string> | undefined;
+    if (isFirst) {
+      ({ warnings } = migrate());
+    } else {
+      const result = migrateExisting({ full: true, keepsHooks });
+      ({ warnings } = result.report);
+      bundled = result.bundled.get(root) ?? new Set();
+    }
+    const declared = Object.keys(manifest().devDependencies ?? {});
+    const tools = declared.filter((name) => name === 'oxlint' || name === 'oxfmt');
+    return {
+      // A later step of an existing project removes the other dependencies.
+      tools: bundled ? tools.filter((name) => bundled.has(name)) : tools,
+      configs: ['.oxlintrc.json', '.oxfmtrc.json'].filter(exists),
+      users: warnings.flatMap((text) => /^Kept .*, still in use by (.*?)\. /.exec(text)?.[1] ?? []),
+    };
   };
 
   beforeEach(() => {
@@ -632,6 +659,229 @@ export default defineConfig(({ command }) => {
       migrateExisting();
 
       expect(manifest().scripts).toHaveProperty('lint', 'vp lint src --deny-warnings');
+    });
+  });
+
+  // Migration rewrites `oxlint`, but not the commands below.
+  describe('with a command that still runs the tool', () => {
+    const NONE = { tools: [], configs: [] };
+    const OXLINT = { tools: ['oxlint'], configs: ['.oxlintrc.json'] };
+    const OXFMT = { tools: ['oxfmt'], configs: ['.oxfmtrc.json'] };
+    const BOTH = { tools: ['oxlint', 'oxfmt'], configs: ['.oxlintrc.json', '.oxfmtrc.json'] };
+
+    beforeEach(() => {
+      write('vite.config.ts', EDITABLE);
+      write('.oxlintrc.json', LINT);
+      write('.oxfmtrc.json', FMT);
+    });
+
+    describe.each([
+      ['the first migration', true],
+      ['--full', false],
+    ])('in %s', (_, isFirst) => {
+      it.each([
+        ['npx oxlint src', OXLINT],
+        ['npm exec oxlint -- src', OXLINT],
+        ['pnpm exec oxlint src', OXLINT],
+        ['pnpm dlx oxlint src', OXLINT],
+        ['yarn oxlint src', OXLINT],
+        ['vp exec oxlint src', OXLINT],
+        ['vp dlx oxlint src', OXLINT],
+        ['vpx oxlint src', OXLINT],
+        ['./node_modules/.bin/oxlint src', OXLINT],
+        ['vp build && CI=1 npx oxlint src', OXLINT],
+        ['concurrently "oxlint" "tsc"', OXLINT],
+        ["sh -c 'oxlint'", OXLINT],
+        ['npx oxfmt --write src', OXFMT],
+        ['oxlint src && npx oxfmt src', OXFMT],
+        // Another config has the settings.
+        ['npx oxlint -c ci.json src', { tools: ['oxlint'], configs: [] }],
+        // Nothing here runs a standalone tool after the migration.
+        ['oxlint src && oxfmt src', NONE],
+        ['vp exec vp lint src', NONE],
+        ['echo npx oxlint', NONE],
+        ['run-s oxlint', NONE],
+      ])('checks the script `%s`', (script, expected) => {
+        writeManifest('.', { scripts: { check: script } });
+
+        const { users, ...result } = run(isFirst);
+
+        expect(result).toEqual(expected);
+        expect(users).toEqual(expected.configs.length > 0 ? ['package.json'] : []);
+        // The Vite config gets the settings in any case.
+        expect(read('vite.config.ts')).toMatch(/no-console[^]*semi|semi[^]*no-console/);
+      });
+
+      it.each([
+        [`{ '*.ts': 'oxlint' }`, OXLINT],
+        [`{ '*.ts': ['npx oxfmt', 'vp lint'] }`, OXFMT],
+        ["{ '*.ts': (files) => `oxlint --fix ${files.join(' ')}` }", OXLINT],
+        [`{ '*.ts': 'vp check --fix' }`, NONE],
+        [`{ oxlint: 'vp lint', 'oxfmt': 'vp fmt' }`, NONE],
+      ])('checks the staged rules `%s`', (rules, expected) => {
+        writeManifest('.', { scripts: {} });
+        write('vite.config.ts', EDITABLE.replace('{}', `{ staged: ${rules} }`));
+
+        const { users, ...result } = run(isFirst);
+
+        expect(result).toEqual(expected);
+        expect(users).toEqual(expected.configs.length > 0 ? ['vite.config.ts'] : []);
+      });
+
+      it.each([
+        [`{ lint: 'npx oxlint' }`, OXLINT],
+        [`{ lint: { command: 'npx oxlint' }, fmt: { command: ['npx oxfmt'] } }`, BOTH],
+        ['{ check: { command: `npx oxlint src &&\n  tsc` } }', OXLINT],
+        [`{ oxlint: 'vp lint', check: { command: 'tsc', dependsOn: ['oxlint'] } }`, NONE],
+      ])('checks the tasks `%s`', (tasks, expected) => {
+        writeManifest('.', { scripts: {} });
+        write('vite.config.ts', EDITABLE.replace('{}', `{ run: { tasks: ${tasks} } }`));
+
+        const { users, ...result } = run(isFirst);
+
+        expect(result).toEqual(expected);
+        expect(users).toEqual(expected.configs.length > 0 ? ['vite.config.ts'] : []);
+      });
+
+      it('does not read the merged settings as commands', () => {
+        writeManifest('.', { scripts: {} });
+        write('.oxlintrc.json', { ignorePatterns: ['oxlint'] });
+        write('.oxfmtrc.json', { ignorePatterns: ['oxfmt'] });
+
+        expect(run(isFirst)).toEqual({ ...NONE, users: [] });
+        expect(read('vite.config.ts')).toContain('ignorePatterns');
+      });
+    });
+
+    it.each(['null', '[]'])('ignores the lint-staged config `%s`', (content) => {
+      writeManifest('.', { scripts: {} });
+      write('.lintstagedrc.json', content);
+
+      expect(run(false)).toEqual({ ...NONE, users: [] });
+    });
+
+    it('checks other commands in the Vite config, but not its imports', () => {
+      writeManifest('.', { scripts: {} });
+      write(
+        'vite.config.ts',
+        `import { defineConfig } from 'vite-plus';
+import type { OxlintConfig } from 'oxlint';
+
+const command = 'oxfmt --check';
+const rules: OxlintConfig = {};
+
+export default defineConfig({ run: { tasks: { format: { command } } } });
+`,
+      );
+
+      expect(run(false)).toMatchObject({ configs: ['.oxfmtrc.json'], users: ['vite.config.ts'] });
+    });
+
+    it.each([
+      ['package.json', true],
+      ['.lintstagedrc.json', true],
+      ['package.json', false],
+      ['.lintstagedrc.json', false],
+    ])('keeps the tool for a rule that moves from %s to staged', (file, isFirst) => {
+      const rules = { '*.ts': 'npx oxlint' };
+      writeManifest('.', { scripts: {}, ...(file === 'package.json' && { 'lint-staged': rules }) });
+      if (file !== 'package.json') {
+        write(file, rules);
+      }
+
+      expect(run(isFirst, false)).toEqual({ ...OXLINT, users: ['vite.config.ts'] });
+      expect(installGitHooks(root, true, createMigrationReport())).toBe(true);
+      expect(read('vite.config.ts')).toContain('npx oxlint');
+      // The rule is now only in the Vite config, and a later run still keeps its tool.
+      const { bundled } = migrateExisting();
+      expect(bundled.get(root)).toContain('oxlint');
+      expect(exists('.oxlintrc.json')).toBe(true);
+    });
+
+    it.each([
+      ['package.json', '.'],
+      ['packages/web/package.json', 'packages/web'],
+      ['packages/web/.lintstagedrc.json', 'packages/web'],
+    ])('names %s if the hook setup does not move its rule', (file, dir) => {
+      const rules = { '*.ts': 'npx oxlint' };
+      writeManifest('.', { scripts: {} });
+      writeManifest('packages/web', { scripts: {} });
+      if (dir === '.') {
+        write('vite.config.ts', EDITABLE.replace('{}', "{ staged: { '*': 'vp check' } }"));
+      }
+      if (file.endsWith('package.json')) {
+        writeManifest(dir, { scripts: {}, 'lint-staged': rules });
+      } else {
+        write(file, rules);
+      }
+
+      const { report } = migrateExisting({
+        full: true,
+        packages: ['packages/web'],
+        keepsHooks: false,
+      });
+
+      expect(report.warnings.join('\n')).toContain(
+        `Kept .oxlintrc.json, still in use by ${file}. `,
+      );
+    });
+
+    it('finds the config in the directory of a task', () => {
+      const packages = ['packages/web', 'packages/lib'];
+      writeManifest('.', { scripts: {} });
+      packages.forEach((dir) => writeManifest(dir, { scripts: {} }));
+      write('packages/web/.oxlintrc.json', LINT);
+      write(
+        'packages/lib/vite.config.ts',
+        EDITABLE.replace(
+          '{}',
+          "{ run: { tasks: { lint: { command: 'npx oxlint', cwd: '../web' } } } }",
+        ),
+      );
+
+      migrate(packages);
+
+      expect(exists('packages/web/.oxlintrc.json')).toBe(true);
+      expect(manifest('packages/web').devDependencies).toHaveProperty('oxlint');
+    });
+
+    it('removes a config that the migration generated from ESLint', () => {
+      writeManifest('.', { scripts: { fast: 'npx oxlint' } });
+      const report = createMigrationReport();
+      report.generatedOxlintConfig = path.join(root, '.oxlintrc.json');
+
+      rewriteStandaloneProject(root, workspace(), false, true, report);
+
+      expect(exists('.oxlintrc.json')).toBe(false);
+      expect(manifest().devDependencies).toHaveProperty('oxlint');
+    });
+
+    it('keeps only the configs that the command finds', () => {
+      const packages = ['packages/web', 'packages/lib'];
+      writeManifest('.', { scripts: { web: 'cd packages/web && npx oxlint' } });
+      packages.forEach((dir) => writeManifest(dir));
+      packages.forEach((dir) => write(path.join(dir, '.oxlintrc.json'), LINT));
+
+      migrate(packages);
+
+      expect(exists('packages/web/.oxlintrc.json')).toBe(true);
+      expect(exists('packages/lib/.oxlintrc.json')).toBe(false);
+      expect(exists('.oxlintrc.json')).toBe(false);
+      expect(manifest().devDependencies).toHaveProperty('oxlint');
+      expect(manifest('packages/lib').devDependencies).not.toHaveProperty('oxlint');
+    });
+
+    it('keeps the tool without a config', () => {
+      writeManifest('.', { scripts: { lint: 'npx oxlint' } });
+      fs.rmSync(path.join(root, '.oxlintrc.json'));
+
+      const { warnings } = migrate();
+
+      expect(manifest().devDependencies).toMatchObject({
+        oxlint: '^1.60.0',
+        'oxlint-tsgolint': '^0.20.0',
+      });
+      expect(warnings.join('\n')).not.toContain('Kept');
     });
   });
 

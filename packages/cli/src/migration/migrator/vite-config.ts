@@ -63,6 +63,7 @@ import {
   parseSource,
   propertyName,
   sameStaticValue,
+  unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
 import {
@@ -7347,6 +7348,60 @@ export function hasStagedConfigInViteConfig(projectPath: string): boolean {
     return false;
   }
   return hasConfigBlock(path.join(projectPath, configs.viteConfig), 'staged');
+}
+
+/**
+ * Return the Vite config if it sets `staged` to a value that is not written in place, such as a
+ * variable, a call, or a condition. Such a value can be `undefined`, and then `vp staged` fails.
+ */
+export function findUncertainStagedConfig(projectPath: string): string | undefined {
+  const { viteConfig } = detectConfigs(projectPath);
+  if (!viteConfig || !hasStagedConfigInViteConfig(projectPath)) {
+    return undefined;
+  }
+  const viteConfigPath = path.join(projectPath, viteConfig);
+  let isUncertain = false;
+  try {
+    const editor = new SourceEditor(viteConfigPath, fs.readFileSync(viteConfigPath, 'utf8'));
+    editor.visit({
+      Property(property) {
+        if (propertyName(property.key) === 'staged' && isConfigProperty(editor, property)) {
+          isUncertain ||= !hasStagedRules(unwrapTypeExpression(property.value));
+        }
+      },
+    });
+  } catch {
+    // The config may use syntax the static parser does not support.
+  }
+  return isUncertain ? viteConfig : undefined;
+}
+
+function hasStagedRules(value: Node): boolean {
+  return value.type === 'ObjectExpression'
+    ? value.properties.length > 0
+    : value.type === 'ArrowFunctionExpression' || value.type === 'FunctionExpression';
+}
+
+/** Whether the property belongs to an exported object or one that `defineConfig` gets or returns. */
+function isConfigProperty(editor: SourceEditor, property: Node): boolean {
+  let node = editor.parent(property);
+  while (node) {
+    switch (node.type) {
+      case 'ExportDefaultDeclaration':
+        return true;
+      case 'CallExpression':
+        return node.callee.type === 'Identifier' && node.callee.name === 'defineConfig';
+      // The object is a part of another value, such as a plugin.
+      case 'Property':
+      case 'ArrayExpression':
+      case 'SpreadElement':
+      case 'VariableDeclarator':
+        return false;
+      default:
+        node = editor.parent(node);
+    }
+  }
+  return false;
 }
 
 /**

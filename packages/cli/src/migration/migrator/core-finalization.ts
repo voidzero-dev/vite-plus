@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
+  canPickAnotherPackage,
   listShellCommands,
   parseLiteralCommands,
   rewriteScripts,
@@ -38,6 +39,7 @@ import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, KeptOxcTools, MergedOxcConfigs } from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
+  OXC_TOOL_NAMES,
   SHELL_STATE_COMMANDS,
   collectOxlintOwnerDirs,
   declaresRuntimeDependency,
@@ -50,6 +52,8 @@ import {
 const RULES_YAML_PATH = path.join(rulesDir, 'vite-tools.yml');
 
 const PREPARE_RULES_YAML_PATH = path.join(rulesDir, 'vite-prepare.yml');
+
+const WORKSPACE_ROOT_RULES_YAML_PATH = path.join(rulesDir, 'vite-workspace-root.yml');
 
 function readYamlIfExists(filePath: string): string | undefined {
   try {
@@ -64,6 +68,9 @@ function readYamlIfExists(filePath: string): string | undefined {
 let cachedRulesYaml: string | undefined = readYamlIfExists(RULES_YAML_PATH);
 let cachedRulesYamlNoLintStaged: string | undefined;
 let cachedPrepareRulesYaml: string | undefined = readYamlIfExists(PREPARE_RULES_YAML_PATH);
+let cachedWorkspaceRootRulesYaml: string | undefined = readYamlIfExists(
+  WORKSPACE_ROOT_RULES_YAML_PATH,
+);
 
 export function readRulesYaml(): string {
   cachedRulesYaml ??= fs.readFileSync(RULES_YAML_PATH, 'utf8');
@@ -114,8 +121,6 @@ const RUNTIME_TOOL_SCRIPT_RULES = [
   ['oxfmt', 'id: replace-oxfmt'],
 ] as const;
 
-const OXC_TOOL_NAMES: ReadonlySet<string> = new Set(['oxlint', 'oxfmt']);
-
 function isOxcRule(document: string): boolean {
   return RUNTIME_TOOL_SCRIPT_RULES.some(
     ([name, rule]) => OXC_TOOL_NAMES.has(name) && document.includes(rule),
@@ -142,6 +147,16 @@ export function scriptRulesYamlForPackage(
 export function readPrepareRulesYaml(): string {
   cachedPrepareRulesYaml ??= fs.readFileSync(PREPARE_RULES_YAML_PATH, 'utf8');
   return cachedPrepareRulesYaml;
+}
+
+/** The rules that name the root in Vite commands, if a bare `vp build` there picks another package. */
+function readWorkspaceRootRulesYaml(scripts: Record<string, string>, projectPath: string): string {
+  const runsVite = Object.values(scripts).some((script) => /\bvite\b/.test(script));
+  if (!runsVite || !canPickAnotherPackage(projectPath)) {
+    return '';
+  }
+  cachedWorkspaceRootRulesYaml ??= fs.readFileSync(WORKSPACE_ROOT_RULES_YAML_PATH, 'utf8');
+  return cachedWorkspaceRootRulesYaml;
 }
 
 type CoreMigrationWorkspace = {
@@ -185,7 +200,9 @@ export function rewriteCoreScriptsObject(
     return undefined;
   }
   const yaml = scriptRulesYamlForPackage(pkg, keepsLintStaged);
-  const rules = onlyOxc ? splitRuleDocuments(yaml).filter(isOxcRule).join('\n') : yaml;
+  const rules = onlyOxc
+    ? splitRuleDocuments(yaml).filter(isOxcRule).join('\n')
+    : readWorkspaceRootRulesYaml(pkg.scripts, projectPath) + yaml;
   const rewrite = (scripts: Record<string, string>) =>
     rewriteScriptMap(scripts, (serialized) => rewriteScripts(serialized, rules));
   if (!kept?.byProject.size) {
