@@ -1265,6 +1265,42 @@ describe('cleanup of merged Oxc configs', () => {
   });
 
   it.each([
+    ['.lintstagedrc.json', 'oxlint', '.oxlintrc.json', { rules: { 'no-console': 'error' } }],
+    ['package.json', 'oxfmt --check', '.oxfmtrc.json', { semi: false }],
+  ])(
+    'keeps the config of a lint-staged rule in %s that keeps `%s`',
+    (source, command, file, config) => {
+      const rules = { '*.ts': command };
+      write('package.json', {
+        name: 'root',
+        private: true,
+        workspaces: ['packages/*'],
+        devDependencies: { oxfmt: '^0.84.0', oxlint: '^1.0.0', 'lint-staged': '^16.0.0' },
+        ...(source === 'package.json' && { 'lint-staged': rules }),
+      });
+      if (source !== 'package.json') {
+        write(source, rules);
+      }
+      write(file, config);
+      write('packages/a/package.json', { name: 'a' });
+      write('packages/a/vite.config.ts', 'export default createConfig();\n');
+      write(`packages/a/${command.split(' ')[0]}.config.ts`, 'export default {};\n');
+      const report = createMigrationReport();
+
+      rewriteMonorepo(workspace(['a']), false, true, report);
+
+      expect(readViteConfig()).toMatch(new RegExp(`"\\*\\.ts": ?"${command}"`));
+      expect(configs()).toEqual([file]);
+      expect(report.warnings).toContainEqual(
+        expect.stringContaining(`Kept ${file}, still in use by vite.config.ts. `),
+      );
+      // A later run keeps it too.
+      migrateFullAgain(['a']);
+      expect(configs()).toEqual([file]);
+    },
+  );
+
+  it.each([
     ['cd src && vp lint -c .oxlintrc.json', 'cd src && vp lint -c .oxlintrc.json'],
     ['A=1 cd src && vp lint -c .oxlintrc.json', 'A=1 cd src && vp lint -c .oxlintrc.json'],
     ['vp lint -c other.json', 'vp lint -c other.json'],

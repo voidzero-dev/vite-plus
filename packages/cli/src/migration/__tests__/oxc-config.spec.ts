@@ -14,6 +14,7 @@ import {
   collectRetainedImportDependencies,
   connectOxcConfigs,
   createEsmViteConfig,
+  DISABLED_IMPORT_RULE_CONFIG,
   finalizeCoreMigrationForExistingVitePlus,
   findOxcConfigConflicts,
   hasStandaloneOxcConfigs,
@@ -21,6 +22,7 @@ import {
   injectFmtDefaults,
   injectLintTypeCheckDefaults,
   migrateEslintToOxlint,
+  rewriteAllImports,
   rewriteMonorepo,
   rewriteStandaloneProject,
 } from '../migrator.ts';
@@ -901,6 +903,60 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     expect(report.warnings).toEqual([
       expect.stringMatching(/^Kept oxlint because a command selects .*configs\/strict\.ts\. /),
     ]);
+
+    // The rule is now only in the Vite config, and a later run still keeps its tool.
+    expect(exists('.lintstagedrc.json')).toBe(false);
+    write('packages/a/package.json', { name: 'a' });
+    const { bundled } = collectRetainedImportDependencies(workspace(['packages/a']), undefined);
+    expect(bundled.get(root)).toContain('oxlint');
+  });
+
+  it.each([
+    ['an imported type', `import type { Config } from './types.js';\n`, 'Config', false],
+    ['the type of a value', 'const base = { server: {} };\n', 'typeof base', false],
+    ['an upstream type', `import type { UserConfig } from 'vite';\n`, 'UserConfig', true],
+  ])('writes a config with %s that TypeScript accepts', (_, head, type, hasDefaults) => {
+    const source = `${head}const config: ${type} = { server: { port: 3333 } };\nexport default config;\n`;
+    write('package.json', { name: 'app', type: 'module' });
+    write('vite.config.ts', source);
+    write(
+      'types.ts',
+      `import type { UserConfig } from 'vite';\nexport type Config = Pick<UserConfig, 'server'>;\n`,
+    );
+    write('tsconfig.json', {
+      compilerOptions: {
+        module: 'nodenext',
+        target: 'esnext',
+        strict: true,
+        noEmit: true,
+        skipLibCheck: true,
+        types: [],
+      },
+      files: ['vite.config.ts'],
+    });
+
+    injectLintTypeCheckDefaults(root, true);
+    injectFmtDefaults(root, true);
+    // The lint config can keep the upstream import in this file.
+    rewriteAllImports(root, true, undefined, {
+      importRuleConfig: DISABLED_IMPORT_RULE_CONFIG,
+      projectPaths: [root],
+    });
+
+    const config = read('vite.config.ts');
+    expect(config.includes('fmt:')).toBe(hasDefaults);
+    expect(config).toContain(source.split('{ server')[0]);
+    const cli = path.resolve(import.meta.dirname, '../../..');
+    fs.mkdirSync(path.join(root, 'node_modules'));
+    for (const [name, target] of [
+      ['vite-plus', cli],
+      ['vite', path.join(cli, '../core')],
+    ]) {
+      fs.symlinkSync(target, path.join(root, 'node_modules', name), 'junction');
+    }
+    const tsc = path.join(path.dirname(require.resolve('typescript/package.json')), 'bin/tsc');
+    const { stdout } = spawnSync(process.execPath, [tsc, '-p', root], { encoding: 'utf8' });
+    expect(stdout).toBe('');
   });
 
   it('connects the config to the outer defineConfig and keeps the ones inside it', () => {

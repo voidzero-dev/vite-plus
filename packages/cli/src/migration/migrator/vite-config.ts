@@ -27,6 +27,7 @@ import {
   mergeJsonConfig,
   mergeTsdownConfig,
   migrateTaskCacheConfig,
+  needsVitePlusTypes,
   parseLiteralCommands,
   readStaticLintConfig,
   ResolverFactory,
@@ -3454,20 +3455,58 @@ export function findSelectedOxcConfigs(
   });
 }
 
-/** The config files that the `oxlint` and `oxfmt` commands of a `package.json` or lint-staged select. */
-export function findStandaloneOxcConfigArgs(
-  directory: string,
-): Array<{ tool: OxcCommand['tool']; file: string }> {
-  const commands = collectPackageCommandStrings(
-    readPackageJsonIfExists(path.join(directory, 'package.json')) ?? {},
-  );
+/** The strings of a Vite config that can name Oxlint or Oxfmt, such as the commands of `staged`. */
+function collectViteConfigStrings(file: string): Array<string> {
+  const source = fs.readFileSync(file, 'utf8');
+  const strings: Array<string> = [];
+  if (!/\box(?:lint|fmt)\b/.test(source)) {
+    return strings;
+  }
+  try {
+    const editor = new SourceEditor(file, source);
+    editor.visit({
+      Literal: (node) => {
+        // `import type { OxlintConfig } from 'oxlint'`
+        if (isString(node) && !editor.parent(node)?.type.startsWith('Import')) {
+          strings.push(node.value);
+        }
+      },
+      TemplateElement: ({ value }) => {
+        strings.push(value.cooked ?? value.raw);
+      },
+    });
+  } catch {
+    // The config can use syntax that the parser does not support.
+  }
+  return strings;
+}
+
+/** The commands of a project by file: `package.json`, a lint-staged config, or the Vite config. */
+export function collectProjectCommands(directory: string): Map<string, Array<string>> {
+  const packageJson = path.join(directory, 'package.json');
+  const commands = new Map([
+    [packageJson, collectPackageCommandStrings(readPackageJsonIfExists(packageJson) ?? {})],
+  ]);
   for (const name of LINT_STAGED_JSON_CONFIG_FILES) {
     const file = path.join(directory, name);
     if (fs.existsSync(file) && isJsonFile(file)) {
-      commands.push(...collectRecordCommandStrings(readJsonFile(file)));
+      commands.set(file, collectRecordCommandStrings(readJsonFile(file)));
     }
   }
-  return commands
+  const { viteConfig } = detectConfigs(directory);
+  if (viteConfig) {
+    const file = path.join(directory, viteConfig);
+    commands.set(file, collectViteConfigStrings(file));
+  }
+  return commands;
+}
+
+/** The config files that the `oxlint` and `oxfmt` commands of a project select. */
+export function findStandaloneOxcConfigArgs(
+  directory: string,
+): Array<{ tool: OxcCommand['tool']; file: string }> {
+  return [...collectProjectCommands(directory).values()]
+    .flat()
     .flatMap((command) => readScriptCommands(command, directory))
     .flatMap(({ values, cwd }) => {
       const command = readOxcCommand(values, skipCommandRunners(values, 0, cwd));
@@ -7492,6 +7531,26 @@ export async function resolveImportRuleConfig(
   return DISABLED_IMPORT_RULE_CONFIG;
 }
 
+/** The blocks that Vite+ adds to the config types of Vite. */
+const VITE_PLUS_BLOCKS = ['check', 'create', 'fmt', 'lint', 'pack', 'run', 'staged'];
+
+/**
+ * Load the types of Vite+ in a config that keeps `UserConfig` of `vite`. Without them, TypeScript
+ * rejects a block such as `fmt` in a config with this type.
+ */
+function addVitePlusTypes(projectPath: string): void {
+  const { viteConfig } = detectConfigs(projectPath);
+  if (!viteConfig) {
+    return;
+  }
+  const file = path.join(projectPath, viteConfig);
+  if (needsVitePlusTypes(file) && VITE_PLUS_BLOCKS.some((key) => hasConfigKey(file, key))) {
+    const reference = `/// <reference types="${VITE_PLUS_NAME}" />`;
+    const source = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, prependConfigLines(file, source, [reference]));
+  }
+}
+
 /** Rewrite toolchain imports throughout the project and record the results. */
 export function rewriteAllImports(
   projectPath: string,
@@ -7515,6 +7574,7 @@ export function rewriteAllImports(
     options.importRuleConfig,
     options.projectPaths,
   );
+  options.projectPaths?.forEach(addVitePlusTypes);
   const modified = result.modifiedFiles.length;
   const preserved = result.preservedVitestFiles.length;
   const errors = result.errors.length;

@@ -6,8 +6,20 @@ use ast_grep_core::{Doc, Node};
 
 use super::{
     default_export_seed_nodes, enclosing_function, is_cjs_default_export_lhs,
-    is_define_config_call, pair_key_matches,
+    is_define_config_call, pair_key_matches, sets_key,
 };
+
+/// The types of Vite and Vitest to which Vite+ adds blocks, such as `lint`.
+const CONFIG_TYPES: [&str; 8] = [
+    "InlineConfig",
+    "UserConfig",
+    "UserConfigExport",
+    "UserConfigFn",
+    "UserConfigFnObject",
+    "UserConfigFnPromise",
+    "ViteUserConfig",
+    "ViteUserConfigExport",
+];
 
 /// The config objects of the default export.
 ///
@@ -24,7 +36,7 @@ pub(super) struct ConfigObjects<'a, D: Doc> {
     /// Whether only the properties in `objects` set the config. A spread, a computed key, a function
     /// around the config, or another use of its variable can also set a property.
     pub(super) is_plain: bool,
-    /// Whether the config has a declared type, such as `UserConfig`.
+    /// Whether the config has a declared type of `CONFIG_TYPES`.
     pub(super) has_config_type: bool,
     /// The offsets of the values of the variables that `follow` reads now.
     variables: Vec<usize>,
@@ -68,7 +80,7 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
                 // Another assertion accepts each new property.
                 let is_typed = !is_const_assertion(value)
                     && (value.kind() != "satisfies_expression"
-                        || children.last().is_some_and(|ty| self.accepts_new_block(ty)));
+                        || children.last().is_some_and(|ty| self.accepts_new_block(ty, 0)));
                 without_wrapper(value).is_some_and(|value| self.follow(&value, is_typed))
             }
             "object" if is_typed => {
@@ -126,17 +138,67 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
         }
     }
 
-    /// Whether an object with this declared type can have a new block, such as `lint`.
-    fn accepts_new_block(&mut self, ty: &Node<'a, D>) -> bool {
-        let text = ty.text();
-        self.has_config_type |=
-            !matches!(text.trim_start_matches(':').trim(), "any" | "unknown" | "Promise<any>");
-        !is_closed_type(ty, 0)
+    /// Whether TypeScript accepts a new block, such as `lint`, in an object with this declared type.
+    ///
+    /// This knows `CONFIG_TYPES` and reads the types of this file. Another type, such as an import or
+    /// `typeof base`, can be closed.
+    fn accepts_new_block(&mut self, ty: &Node<'a, D>, depth: usize) -> bool {
+        // `type Config = Config;`
+        if depth > 5 {
+            return false;
+        }
+        let children = named_children(ty);
+        let mut is_open = |ty: &Node<'a, D>| self.accepts_new_block(ty, depth + 1);
+        match ty.kind().as_ref() {
+            "type_annotation"
+            | "parenthesized_type"
+            | "intersection_type"
+            | "union_type"
+            | "extends_type_clause" => children.iter().any(is_open),
+            "predefined_type" => matches!(ty.text().as_ref(), "any" | "object" | "unknown"),
+            "function_type" => ty.field("return_type").is_some_and(|ty| is_open(&ty)),
+            "object_type" | "interface_body" => children.iter().any(|member| {
+                member.kind() == "index_signature"
+                    && !member.children().any(|child| child.kind() == "mapped_type_clause")
+            }),
+            "generic_type" => {
+                let Some(name) = ty.field("name") else { return false };
+                let arguments = ty.field("type_arguments").map(|list| named_children(&list));
+                let argument = arguments.and_then(|types| types.into_iter().next());
+                match name.text().as_ref() {
+                    "Awaited" | "Omit" | "Partial" | "Promise" | "Readonly" | "Required" => {
+                        argument.is_some_and(|ty| is_open(&ty))
+                    }
+                    "Record" => argument.is_some_and(|key| key.text() == "string"),
+                    _ => is_open(&name),
+                }
+            }
+            _ => {
+                let Some(root) = ty.ancestors().last() else { return false };
+                let declaration = root.dfs().find(|node| {
+                    matches!(
+                        node.kind().as_ref(),
+                        "type_alias_declaration" | "interface_declaration"
+                    ) && node.field("name").is_some_and(|name| name.text() == ty.text())
+                });
+                if let Some(declaration) = declaration {
+                    let bases =
+                        declaration.children().find(|node| node.kind() == "extends_type_clause");
+                    return [declaration.field("value"), declaration.field("body"), bases]
+                        .into_iter()
+                        .flatten()
+                        .any(|ty| is_open(&ty));
+                }
+                let is_config_type = is_config_type(&root, &ty.text());
+                self.has_config_type |= is_config_type;
+                is_config_type
+            }
+        }
     }
 
     fn follow_function(&mut self, function: &Node<'a, D>, is_typed: bool) -> bool {
         let return_type = function.field("return_type");
-        let is_typed = is_typed && return_type.is_none_or(|ty| self.accepts_new_block(&ty));
+        let is_typed = is_typed && return_type.is_none_or(|ty| self.accepts_new_block(&ty, 0));
         let Some(body) = function.field("body") else { return false };
         if body.kind() != "statement_block" {
             return self.follow(&body, is_typed);
@@ -163,7 +225,7 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
 
     fn follow_variable(&mut self, variable: &Node<'a, D>) -> bool {
         let variable = Variable::find(variable);
-        let is_typed = variable.ty.as_ref().is_some_and(|ty| self.accepts_new_block(ty));
+        let is_typed = variable.ty.as_ref().is_some_and(|ty| self.accepts_new_block(ty, 0));
         self.is_plain &= variable.is_used_once;
         let count = self.variables.len();
         let mut is_complete = false;
@@ -287,7 +349,7 @@ impl<'a, D: Doc> Variable<'a, D> {
                 declaration
                     .next_all()
                     .take_while(|statement| statement.range().start < position)
-                    .any(|statement| always_assigns(&statement, &name))
+                    .any(|statement| always_assigns(&statement, Some(name.as_ref())))
             })
         });
         let is_known = is_complete && count == 1 && values.len() == 1;
@@ -312,12 +374,12 @@ fn is_field<D: Doc>(node: &Node<'_, D>, parent: &Node<'_, D>, name: &str) -> boo
     parent.field(name).is_some_and(|field| field.range() == node.range())
 }
 
-/// Whether the code after `statement` runs only with a value in the variable `name`.
-fn always_assigns<D: Doc>(statement: &Node<'_, D>, name: &str) -> bool {
+/// Whether the code after `statement` runs only with a value in the variable `name`, or never.
+fn always_assigns<D: Doc>(statement: &Node<'_, D>, name: Option<&str>) -> bool {
     match statement.kind().as_ref() {
         "expression_statement" => named_children(statement).first().is_some_and(|assignment| {
             assignment.kind() == "assignment_expression"
-                && assignment.field("left").is_some_and(|left| left.text() == name)
+                && assignment.field("left").is_some_and(|left| Some(left.text().as_ref()) == name)
         }),
         "statement_block" | "else_clause" => {
             named_children(statement).iter().any(|statement| always_assigns(statement, name))
@@ -325,7 +387,7 @@ fn always_assigns<D: Doc>(statement: &Node<'_, D>, name: &str) -> bool {
         "if_statement" => ["consequence", "alternative"].iter().all(|branch| {
             statement.field(branch).is_some_and(|branch| always_assigns(&branch, name))
         }),
-        "throw_statement" => true,
+        "return_statement" | "throw_statement" => true,
         _ => false,
     }
 }
@@ -375,52 +437,34 @@ fn is_declaration<D: Doc>(node: &Node<'_, D>) -> bool {
     }
 }
 
-/// Whether TypeScript rejects a new property in an object literal with this declared type.
-///
-/// This knows `Pick` and the types of this file. Other types, such as `UserConfig`, are open.
-fn is_closed_type<D: Doc>(ty: &Node<'_, D>, depth: usize) -> bool {
-    // `type Config = Config;`
-    if depth > 5 {
-        return false;
-    }
-    let are_closed = |types: &[Node<'_, D>]| {
-        !types.is_empty() && types.iter().all(|ty| is_closed_type(ty, depth + 1))
-    };
-    let children = named_children(ty);
-    match ty.kind().as_ref() {
-        "type_annotation" | "parenthesized_type" | "intersection_type" | "union_type" => {
-            are_closed(&children)
-        }
-        "object_type" | "interface_body" => {
-            !children.iter().any(|member| member.kind() == "index_signature")
-        }
-        "generic_type" => {
-            let name = ty.field("name").map(|name| name.text().into_owned());
-            match name.as_deref() {
-                Some("Pick") => true,
-                Some("Awaited" | "Omit" | "Partial" | "Promise" | "Readonly" | "Required") => {
-                    let arguments = ty.field("type_arguments").map(|list| named_children(&list));
-                    arguments.is_some_and(|types| are_closed(&types[..types.len().min(1)]))
-                }
-                _ => false,
+/// Whether `ty`, such as `UserConfig` or `vite.UserConfig`, is a type of `CONFIG_TYPES`.
+fn is_config_type<D: Doc>(root: &Node<'_, D>, ty: &str) -> bool {
+    let (local, name) = ty.rsplit_once('.').unwrap_or((ty, ty));
+    let mut name = name.to_owned();
+    // `import('vite').UserConfig`
+    let mut source =
+        local.strip_prefix("import(").map(|source| source.trim_end_matches(')').to_owned());
+    for statement in root.children().filter(|statement| statement.kind() == "import_statement") {
+        if let Some(binding) =
+            statement.dfs().find(|node| node.kind() == "identifier" && node.text() == local)
+        {
+            source = statement.field("source").map(|source| source.text().into_owned());
+            // `import { UserConfig as Config }`
+            if let Some(original) = binding.parent().and_then(|parent| parent.field("name")) {
+                name = original.text().into_owned();
             }
         }
-        "type_identifier" => {
-            let Some(root) = ty.ancestors().last() else { return false };
-            let declaration = root.dfs().find(|node| {
-                matches!(node.kind().as_ref(), "type_alias_declaration" | "interface_declaration")
-                    && node.field("name").is_some_and(|name| name.text() == ty.text())
-            });
-            let Some(declaration) = declaration else { return false };
-            if let Some(value) = declaration.field("value") {
-                return is_closed_type(&value, depth + 1);
-            }
-            let bases = declaration.children().find(|node| node.kind() == "extends_type_clause");
-            declaration.field("body").is_some_and(|body| is_closed_type(&body, depth + 1))
-                && bases.is_none_or(|bases| are_closed(&named_children(&bases)))
-        }
-        _ => false,
     }
+    CONFIG_TYPES.contains(&name.as_str())
+        && source.is_none_or(|source| {
+            let source = source.trim_matches(['\'', '"']);
+            // `@voidzero-dev/vite-plus` is an earlier name of `vite-plus`.
+            let package = source.strip_prefix("@voidzero-dev/").unwrap_or(source);
+            matches!(
+                package.split('/').next(),
+                Some("vite" | "vite-plus" | "vite-plus-core" | "vitest")
+            )
+        })
 }
 
 /// Whether each result of the default export sets the key that `sets_key` finds in an object.
@@ -625,39 +669,119 @@ fn named_children<'a, D: Doc>(node: &Node<'a, D>) -> Vec<Node<'a, D>> {
 
 /// Whether an expression can be `undefined`, as far as this file shows.
 pub(super) fn can_be_empty<D: Doc>(value: &Node<'_, D>) -> bool {
-    is_unseen_empty(value, &mut Vec::new())
-}
-
-/// `seen` has the offsets of the values of variables that this already checked.
-fn is_unseen_empty<D: Doc>(value: &Node<'_, D>, seen: &mut Vec<usize>) -> bool {
-    let value = without_wrappers(value);
-    let branches = |names: &[&str]| names.iter().filter_map(|name| value.field(name)).collect();
-    let values: Vec<_> = match value.kind().as_ref() {
-        "undefined" | "null" | "false" => return true,
-        "ternary_expression" => branches(&["consequence", "alternative"]),
-        // `ci && { ... }`
-        "binary_expression"
-            if value.field("operator").is_some_and(|operator| operator.text() == "&&") =>
-        {
+    let mut seen = Vec::new();
+    let mut values = vec![Some(value.clone())];
+    while let Some(value) = values.pop() {
+        let Some(value) = value.map(|value| without_wrappers(&value)) else { return true };
+        if matches!(value.kind().as_ref(), "undefined" | "null" | "false") {
             return true;
         }
-        "binary_expression" => branches(&["right"]),
+        let range = value.range();
+        if !seen.contains(&range) {
+            seen.push(range);
+            values.extend(visible_values(&value, 0));
+        }
+    }
+    false
+}
+
+/// The expressions of this file that `value` can evaluate to. `None` is `undefined`.
+///
+/// This is empty for an unknown value, such as an import.
+fn visible_values<'a, D: Doc>(value: &Node<'a, D>, depth: usize) -> Vec<Option<Node<'a, D>>> {
+    let branches =
+        |names: &[&str]| names.iter().filter_map(|name| value.field(name)).map(Some).collect();
+    match value.kind().as_ref() {
+        "ternary_expression" => branches(&["consequence", "alternative"]),
+        "binary_expression" => match value.field("operator") {
+            // `ci && { ... }`
+            Some(operator) if operator.text() == "&&" => vec![None],
+            _ => branches(&["right"]),
+        },
+        "await_expression" => named_children(value).into_iter().map(Some).collect(),
         "identifier" | "shorthand_property_identifier" => {
-            let variable = Variable::find(&value);
-            if variable.can_be_unassigned {
-                return true;
+            let variable = Variable::find(value);
+            let unassigned = variable.can_be_unassigned.then_some(None);
+            variable.values.into_iter().map(Some).chain(unassigned).collect()
+        }
+        "call_expression" => value
+            .field("function")
+            .and_then(|callee| find_function(&callee))
+            .map_or_else(Vec::new, |function| returned_values(&function)),
+        "member_expression" | "subscript_expression" => {
+            let key = value.field("property").or_else(|| value.field("index"));
+            match value.field("object").zip(key) {
+                Some((object, key)) => {
+                    let key = key.text();
+                    property_values(&object, key.trim_matches(['\'', '"', '`']), depth)
+                }
+                None => Vec::new(),
             }
-            variable.values
         }
-        _ => return false,
-    };
-    values.iter().any(|value| {
-        let offset = value.range().start;
-        !seen.contains(&offset) && {
-            seen.push(offset);
-            is_unseen_empty(value, seen)
+        _ => Vec::new(),
+    }
+}
+
+/// The values of the property `key` of `object`, as in `visible_values`.
+fn property_values<'a, D: Doc>(
+    object: &Node<'a, D>,
+    key: &str,
+    depth: usize,
+) -> Vec<Option<Node<'a, D>>> {
+    // `const a = a.b;`
+    if depth > 5 {
+        return Vec::new();
+    }
+    let object = without_wrappers(object);
+    if object.kind() != "object" {
+        let objects = visible_values(&object, depth + 1).into_iter().flatten();
+        return objects.flat_map(|object| property_values(&object, key, depth + 1)).collect();
+    }
+    let mut values = Vec::new();
+    let mut has_spread = false;
+    // A later property replaces an earlier one.
+    for property in named_children(&object).iter().rev() {
+        if property.kind() == "spread_element" {
+            has_spread = true;
+            for shared in named_children(property) {
+                values.extend(property_values(&shared, key, depth + 1));
+            }
+        } else if sets_key(property, key) {
+            values.retain(Option::is_some);
+            values.push(Some(property.field("value").unwrap_or_else(|| property.clone())));
+            return values;
         }
+    }
+    if !has_spread {
+        values.push(None);
+    }
+    values
+}
+
+/// The function of this file that a call of `callee` runs.
+fn find_function<'a, D: Doc>(callee: &Node<'a, D>) -> Option<Node<'a, D>> {
+    let function = resolve(callee);
+    if is_function(&function) {
+        return Some(function);
+    }
+    callee.ancestors().last()?.dfs().find(|node| {
+        node.kind() == "function_declaration"
+            && node.field("name").is_some_and(|name| name.text() == callee.text())
     })
+}
+
+/// The results of `function`. `None` is `undefined`, for `return;` or the end of the function.
+fn returned_values<'a, D: Doc>(function: &Node<'a, D>) -> Vec<Option<Node<'a, D>>> {
+    match function.field("body") {
+        Some(body) if body.kind() == "statement_block" => {
+            let end = (!always_assigns(&body, None)).then_some(None);
+            returns_of(function, &body)
+                .map(|statement| named_children(&statement).into_iter().next())
+                .chain(end)
+                .collect()
+        }
+        body => body.into_iter().map(Some).collect(),
+    }
 }
 
 /// `node` without the parentheses and type assertions around it.

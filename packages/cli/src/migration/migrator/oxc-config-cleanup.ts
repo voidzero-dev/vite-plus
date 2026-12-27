@@ -30,6 +30,7 @@ import type { MergedOxcConfigs, PreparedOxlintConfigs } from './shared.ts';
 import { RETENTION_SCAN_SKIP_DIRS, SHELL_STATE_COMMANDS, warnMigration } from './shared.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from './source-scan.ts';
 import {
+  collectProjectCommands,
   findConfigArgs,
   findSelectedOxcConfigs,
   prependConfigLines,
@@ -349,16 +350,6 @@ function readScriptFile(file: string): string {
   }
 }
 
-/** Whether a script of the package runs the tool. */
-function hasScriptWith(packageJsonPath: string, tool: string): boolean {
-  if (!fs.existsSync(packageJsonPath)) {
-    return false;
-  }
-  const { scripts } = readJsonFile(packageJsonPath);
-  // `oxlint.config.ts` is not a command.
-  return new RegExp(`\\b${tool}(?![\\w.-])`).test(JSON.stringify(scripts ?? {}));
-}
-
 /**
  * Remove the merged configs that nothing else names, and update the scripts that select them. If
  * another file or script names a config, it can write new rules to it, so all scripts keep the flag.
@@ -396,13 +387,17 @@ export function cleanUpMergedOxcConfigs(
     oxlintGraphPaths(prepared),
     { keepsHooks, stagedProjects },
   );
-  // The kept scripts run `oxlint` and `oxfmt`, which do not read the Vite config. A script can start in
-  // another directory, so it can use each config of its tool.
+  // The kept commands run `oxlint` and `oxfmt`, which do not read the Vite config. A command can start
+  // in another directory, so it can use each config of its tool.
   for (const tool of keptTools) {
     const names = DISCOVERED_CONFIG_FILES.get(tool) ?? [];
-    const users = projects
-      .map((directory) => path.join(directory, 'package.json'))
-      .filter((file) => hasScriptWith(file, tool));
+    // `oxlint.config.ts` is not a command.
+    const toolCommand = new RegExp(`\\b${tool}(?![\\w.-])`);
+    const users = projects.flatMap((directory) =>
+      [...collectProjectCommands(directory)].flatMap(([file, commands]) =>
+        commands.some((command) => toolCommand.test(command)) ? [file] : [],
+      ),
+    );
     for (const config of configs.filter((file) => names.includes(path.basename(file)))) {
       if (users.length > 0) {
         references.set(config, new Set([...(references.get(config) ?? []), ...users]));
