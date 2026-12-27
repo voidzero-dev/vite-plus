@@ -7344,9 +7344,11 @@ export function canMigrateConfigKey(projectPath: string, configKey: string): boo
     return true;
   }
   const file = path.join(projectPath, viteConfig);
-  return hasConfigKey(file, configKey)
-    ? isConfigKeyInAllResults(file, configKey)
-    : mergeConfigExpression(projectPath, file, '{}', configKey, { replace: false }).updated;
+  return (
+    isConfigKeyInAllResults(file, configKey) ||
+    (!hasConfigKey(file, configKey) &&
+      mergeConfigExpression(projectPath, file, '{}', configKey, { replace: false }).updated)
+  );
 }
 
 /**
@@ -7534,20 +7536,35 @@ export async function resolveImportRuleConfig(
 /** The blocks that Vite+ adds to the config types of Vite. */
 const VITE_PLUS_BLOCKS = ['check', 'create', 'fmt', 'lint', 'pack', 'run', 'staged'];
 
+/** A `defineConfig` or a JSDoc type of `vite`, which reject the blocks of Vite+. */
+const VITE_CONFIG_TYPES =
+  /\bdefineConfig\b[^;]*?(?:\bfrom\s*|\brequire\()['"]vite['"]|\bimport\(['"]vite['"]\)/;
+
+/** The imports and references that load the types of Vite+. */
+const VITE_PLUS_TYPES = /(?:\bfrom\s*|\bimport\s*\(?\s*|\btypes=)['"]vite-plus(?:\/config)?['"]/;
+
 /**
- * Load the types of Vite+ in a config that keeps `UserConfig` of `vite`. Without them, TypeScript
- * rejects a block such as `fmt` in a config with this type.
+ * Load the types of Vite+ in a config that keeps `defineConfig` or `UserConfig` of `vite`. Without
+ * them, TypeScript rejects a block such as `fmt`. Call this after the last change of the config.
  */
-function addVitePlusTypes(projectPath: string): void {
-  const { viteConfig } = detectConfigs(projectPath);
-  if (!viteConfig) {
-    return;
-  }
-  const file = path.join(projectPath, viteConfig);
-  if (needsVitePlusTypes(file) && VITE_PLUS_BLOCKS.some((key) => hasConfigKey(file, key))) {
-    const reference = `/// <reference types="${VITE_PLUS_NAME}" />`;
+export function addVitePlusTypes(projectPaths: ReadonlyArray<string>): void {
+  for (const projectPath of projectPaths) {
+    const { viteConfig } = detectConfigs(projectPath);
+    if (!viteConfig) {
+      continue;
+    }
+    const file = path.join(projectPath, viteConfig);
     const source = fs.readFileSync(file, 'utf8');
-    fs.writeFileSync(file, prependConfigLines(file, source, [reference]));
+    const needsTypes =
+      needsVitePlusTypes(file) || (VITE_CONFIG_TYPES.test(source) && !VITE_PLUS_TYPES.test(source));
+    if (needsTypes && VITE_PLUS_BLOCKS.some((key) => hasConfigKey(file, key))) {
+      // TypeScript ignores a reference after a statement, such as `'use strict'`.
+      const reference = `/// <reference types="${VITE_PLUS_NAME}" />`;
+      fs.writeFileSync(
+        file,
+        source.replace(/^(?:#!.*\n)?/, (hashbang) => `${hashbang}${reference}\n`),
+      );
+    }
   }
 }
 
@@ -7574,7 +7591,6 @@ export function rewriteAllImports(
     options.importRuleConfig,
     options.projectPaths,
   );
-  options.projectPaths?.forEach(addVitePlusTypes);
   const modified = result.modifiedFiles.length;
   const preserved = result.preservedVitestFiles.length;
   const errors = result.errors.length;

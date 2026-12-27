@@ -109,6 +109,8 @@ If a composite project, such as `tsconfig.node.json`, lists `vite.config.ts`, mi
 
 Some projects cannot compile these files. For example, a config that imports `../../oxlint.config.ts` needs `allowImportingTsExtensions`, and a project with an `outDir` rejects a file outside its root directory. In that case, migration leaves the config alone and prints a warning with the project and the TypeScript error.
 
+While no Vite config imports the file, its `oxlint` or `oxfmt` commands and dependency stay, because `vp lint` and `vp fmt` would ignore the settings. This also applies if `vite.config.ts` already has other `lint` or `fmt` settings. `vp migrate --full` on an existing Vite+ project connects only the configs in the workspace root, so import the configs of the packages manually.
+
 If the project uses TanStack Router, the new `fmt` block also ignores `src/routeTree.gen.ts`.
 
 Vite loads `vite.config.ts` as CommonJS when `package.json` has no `"type": "module"`. If a config needs ES modules there, for example because it imports a package without a CommonJS entry, migration creates `vite.config.mts`. It does not rename an existing `vite.config.ts`.
@@ -166,7 +168,7 @@ If the default export has a result that the migration cannot edit, such as an im
 - Oxlint and Oxfmt also stay if a script or a lint-staged rule selects a config module that the migration does not connect to a Vite config, such as `oxlint -c configs/strict.ts`. `vp lint -c` and `vp fmt -c` accept only a Vite config or a JSON config. Import the file as the `lint` or `fmt` config of a Vite config, select that Vite config in the command, then run `vp migrate` again.
 - `lint-staged` keeps its rules, scripts, and dependencies. If the rules run `oxlint` or `oxfmt`, the config file of that tool also stays.
 
-If the lint config turns off `vite-plus/prefer-vite-plus-imports` for the Vite config, `UserConfig` can stay an import from `vite`. The migration then adds `/// <reference types="vite-plus" />` to the file, so that TypeScript accepts blocks such as `fmt`.
+The Vite config can keep its import of `defineConfig` or `UserConfig` from `vite`, for example if `vite` is in `dependencies` or if the lint config turns off `vite-plus/prefer-vite-plus-imports` for the file. The migration then adds `/// <reference types="vite-plus" />` to the file, so that TypeScript accepts blocks such as `fmt`.
 
 A JSON config that the Vite config loads itself, such as with `require('./tsdown.config.json')`, always stays. `tsdown.config.json` also stays if the `pack` block contains code, such as a variable or a function call, because another file can load it.
 

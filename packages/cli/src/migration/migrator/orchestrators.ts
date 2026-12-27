@@ -63,6 +63,7 @@ import {
   rewriteLintStagedConfigFile,
   findKeptOxcTools,
   warnSelectedOxcModules,
+  warnKeptOxcModules,
   rewriteOxcConfigArgs,
   rewritePackageJson,
   rewritePnpmWorkspaceYaml,
@@ -83,6 +84,7 @@ import {
   yarnScriptsNeedVitePlus,
   yarnSupportsPreapprovedPackages,
   wrapLazyPluginsInViteConfig,
+  addVitePlusTypes,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type {
@@ -143,6 +145,7 @@ export function rewriteStandaloneProject(
   );
   const keptTools = findKeptOxcTools({ rootDir: projectPath });
   warnSelectedOxcModules([projectPath], report);
+  warnKeptOxcModules({ rootDir: projectPath }, report);
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
     sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
@@ -415,6 +418,7 @@ export function rewriteStandaloneProject(
   rewriteOxcConfigArgs([projectPath], report);
   wrapLazyPluginsInViteConfig(projectPath, silent, report);
   migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
+  addVitePlusTypes([projectPath]);
   reportPeerDependencyRuleRemoval();
 }
 
@@ -514,6 +518,7 @@ export function rewriteMonorepo(
     oxlintConfigs: { ...prepareOxlintConfigs(projectPaths), merged },
   };
   warnSelectedOxcModules(projectPaths, report);
+  warnKeptOxcModules(workspaceInfo, report);
   // rewrite root workspace
   if (workspaceInfo.packageManager === PackageManager.yarn) {
     rewriteYarnrcYml(
@@ -655,6 +660,7 @@ export function rewriteMonorepo(
     wrapLazyPluginsInViteConfig(projectPath, silent, report);
     migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
   }
+  addVitePlusTypes(projectPaths);
   reportPeerDependencyRuleRemoval();
 }
 
@@ -829,5 +835,6 @@ export function rewriteMonorepoProject(
     rewriteAllImports(projectPath, silent, report, { projectPaths: [projectPath] });
     wrapLazyPluginsInViteConfig(projectPath, silent, report);
     migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
+    addVitePlusTypes([projectPath]);
   }
 }

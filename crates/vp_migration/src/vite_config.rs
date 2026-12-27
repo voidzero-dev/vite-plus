@@ -7,9 +7,7 @@ use vp_error::Error;
 
 mod config_objects;
 
-use config_objects::{
-    ConfigObjects, can_be_empty, can_remove_key, is_key_in_all_results, is_object,
-};
+use config_objects::{ConfigObjects, can_remove_key, is_key_in_all_results, is_object};
 
 /// Result of merging JSON config into vite config
 #[derive(Debug)]
@@ -358,12 +356,7 @@ pub fn is_plain_vite_config(vite_config_content: &str) -> bool {
 pub fn is_config_key_in_all_results(vite_config_content: &str, config_key: &str) -> bool {
     let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
     let root = grep.root();
-    !can_remove_key(&root, config_key)
-        && is_key_in_all_results(&root, |property| {
-            sets_key(property, config_key).then(|| {
-                !can_be_empty(&property.field("value").unwrap_or_else(|| property.clone()))
-            })
-        })
+    !can_remove_key(&root, config_key) && is_key_in_all_results(&root, config_key)
 }
 
 /// Whether TypeScript can reject a block such as `lint` in this config.
@@ -1436,6 +1429,89 @@ export default {
             ),
             ("import { get } from './a';\nexport default { staged: get() };", true),
             ("import a from './a';\nexport default { staged: a.staged };", true),
+            // `?.` gives `undefined` if its object is empty.
+            (
+                "const a = ci ? undefined : { staged: {} };\nexport default { staged: a?.staged };",
+                false,
+            ),
+            (
+                "const get = () => { if (ci) return { staged: {} }; };\nexport default { staged: get()?.staged };",
+                false,
+            ),
+            (
+                "const a = ci ? undefined : { b: { staged: {} } };\nexport default { staged: a?.b.staged };",
+                false,
+            ),
+            (
+                "const get = ci ? undefined : () => ({});\nexport default { staged: get?.() };",
+                false,
+            ),
+            ("import a from './a';\nexport default { staged: a?.staged };", false),
+            ("import a from './a';\nexport default { staged: a?.staged ?? {} };", true),
+            // The check does not follow these values of the file.
+            ("const { staged } = { staged: undefined };\nexport default { staged };", false),
+            ("const make = (staged) => ({ staged });\nexport default make();", false),
+            ("export default { staged: void 0 };", false),
+            ("export default { get staged() { return ci ? undefined : {}; } };", false),
+            ("export default { get staged() { return {}; } };", true),
+            ("const a = { get: () => undefined };\nexport default { staged: a.get() };", false),
+            ("const a = { get: () => ({}) };\nexport default { staged: a.get() };", true),
+            (
+                "const a = { b: 1, staged: {}, c: null };\nexport default { staged: a.b ? a.staged : a.c };",
+                false,
+            ),
+            (
+                "const a = { b: { staged: undefined } };\nexport default { staged: {}, ...a.b };",
+                false,
+            ),
+            ("const a = a.b;\nexport default { staged: a };", false),
+            ("export default { staged: ['a', 'b'].map(createConfig) };", true),
+            // Code that writes to another object.
+            (
+                "names.forEach((name) => { alias[name] = resolve(name); });\nexport default { staged: {} };",
+                true,
+            ),
+            (
+                "for (const [key, value] of env) define[key] = value;\nexport default { staged: {} };",
+                true,
+            ),
+            // Vite rejects a config function without a result.
+            (
+                "export default defineConfig(({ mode }) => { switch (mode) { case 'lib': return { staged: {} }; default: return { staged: {} }; } });",
+                true,
+            ),
+            (
+                "export default defineConfig(({ mode }) => { if (mode) { return { staged: {} }; } else if (ci) { return { staged: {} }; } });",
+                true,
+            ),
+            (
+                "const get = (m) => { switch (m) { case 'a': case 'b': return { staged: {} }; default: throw new Error(); } };\nexport default get();",
+                true,
+            ),
+            (
+                "const get = () => { try { return { staged: {} }; } catch { return { staged: {} }; } };\nexport default get();",
+                true,
+            ),
+            (
+                "const get = (m) => { switch (m) { case 'a': return {}; } };\nexport default { staged: get() };",
+                false,
+            ),
+            (
+                "const get = () => { try { return load(); } catch {} };\nexport default { staged: get() };",
+                false,
+            ),
+            ("export default function config({ mode }) { return { staged: {} }; }", true),
+            (
+                "function config() { return { staged: {} }; }\nexport default defineConfig(config);",
+                true,
+            ),
+            // A property of an import.
+            ("import a from './a';\nconst { staged } = a;\nexport default { staged };", true),
+            ("const { a: { staged } } = require('./a');\nmodule.exports = { staged };", true),
+            (
+                "export default async () => { const { default: a } = await import('./a'); return { staged: a.staged }; };",
+                true,
+            ),
             ("const a = { staged: {} };\na.staged = a.empty;\nexport default a;", false),
         ] {
             assert_eq!(is_config_key_in_all_results(source, "staged"), expected, "{source}");
@@ -1443,6 +1519,11 @@ export default {
         let reassigned = format!(
             "let config = {{ staged: {{}} }};\n{}export default config;",
             "if (ci) config = mergeConfig(config, preset);\n".repeat(30)
+        );
+        assert!(is_config_key_in_all_results(&reassigned, "staged"));
+        let reassigned = format!(
+            "let staged = {{}};\n{}export default {{ staged }};",
+            "if (ci) staged = select() ? staged : { ...staged };\n".repeat(30)
         );
         assert!(is_config_key_in_all_results(&reassigned, "staged"));
     }
@@ -1453,6 +1534,19 @@ export default {
         for (key, updated) in [("lint", false), ("fmt", true)] {
             let result = merge_json_config_content(source, "{}", key).unwrap();
             assert_eq!(result.updated, updated, "{key}");
+        }
+    }
+
+    #[test]
+    fn test_merge_next_to_code_that_writes_to_another_object() {
+        for code in [
+            "names.forEach((name) => { input[name] = name; });",
+            "const alias = entries.reduce((all, [key, value]) => { all[key] = value; return all; }, {});",
+            "for (const key of keys) define[key] = '\"' + key + '\"';",
+        ] {
+            let source = format!("{code}\nexport default defineConfig({{}});");
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(result.updated, "{source}");
         }
     }
 
@@ -1516,6 +1610,10 @@ type Create = (env: ConfigEnv) => UserConfig;
             ("{ [key in 'server']: unknown }", false),
             ("Pick<UserConfig, 'server'>", false),
             ("Omit<UserConfig, 'plugins'>", true),
+            ("Omit<UserConfig, | 'plugins' | \"test\">", true),
+            ("Omit<UserConfig, 'fmt'>", false),
+            ("Omit<UserConfig, 'plugins' | \"fmt\">", false),
+            ("Omit<UserConfig, Keys>", false),
             ("Omit<Server, 'port'>", false),
             ("Partial<Pick<UserConfig, 'server'>>", false),
             ("{ base: string }", false),

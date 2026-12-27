@@ -122,7 +122,7 @@ function planOxcConfig(
       defaults = readInjectedDefaults(viteConfigPath, tool.configKey);
       if (!defaults) {
         return {
-          problem: `Preserved ${displayRelative(file)} because ${viteConfig} already has a ${tool.configKey} config. Merge it manually.`,
+          problem: `Preserved ${displayRelative(file)} because ${viteConfig} already has a ${tool.configKey} config. Merge it manually and delete the file.`,
         };
       }
     }
@@ -130,9 +130,7 @@ function planOxcConfig(
       return { problem: manualConnection(file, viteConfig, tool) };
     }
     if (!canMigrateConfigKey(projectPath, tool.configKey)) {
-      return {
-        problem: `${manualConnection(file, viteConfig, tool)} The \`${tool.name}\` scripts and dependency stay until you run \`vp migrate\` again.`,
-      };
+      return { problem: manualConnection(file, viteConfig, tool) };
     }
   }
   const needsEsm = needsEsModules(file);
@@ -372,7 +370,7 @@ export function connectOxcConfigs(
         continue;
       }
       if ('problem' in plan) {
-        warnMigration(plan.problem, report);
+        warnUnconnected(plan.problem, tool, report);
       } else if (connectOxcConfig(projectPath, configs, plan, silent, report)) {
         includeInCompositeProjects(
           [projectPath, rootDir],
@@ -384,6 +382,50 @@ export function connectOxcConfigs(
     }
   }
   return changed;
+}
+
+function warnUnconnected(problem: string, tool: OxcTool, report?: MigrationReport): void {
+  warnMigration(
+    `${problem} Then run \`vp migrate\` again. Until then, each \`${tool.name}\` command and the dependency stay.`,
+    report,
+  );
+}
+
+/**
+ * Explain why a tool stays because of a config module. `connectOxcConfigs` already warned about the
+ * modules of `connectedProjects`. Call this before the removal of the dependencies.
+ */
+export function warnKeptOxcModules(
+  workspace: OxcWorkspace,
+  report?: MigrationReport,
+  connectedProjects: ReadonlyArray<string> = getWorkspaceProjectPaths(workspace),
+): void {
+  const keptTools = findInstalledKeptOxcTools(workspace);
+  for (const projectPath of getWorkspaceProjectPaths(workspace)) {
+    const configs = detectConfigs(projectPath);
+    const { viteConfig = 'vite.config.ts' } = configs;
+    for (const tool of OXC_TOOLS) {
+      if (
+        !keptTools.has(tool.name) ||
+        !configs[tool.moduleConfig] ||
+        packageDeclaresRuntimeDependency(projectPath, tool.name)
+      ) {
+        continue;
+      }
+      const plan = planOxcConfig(projectPath, configs, tool, workspace.rootDir);
+      if (plan && !connectedProjects.includes(projectPath)) {
+        const problem =
+          'problem' in plan ? plan.problem : manualConnection(plan.file, viteConfig, tool);
+        warnUnconnected(problem, tool, report);
+      } else if (!plan && !canMigrateConfigKey(projectPath, tool.configKey)) {
+        const file = displayRelative(path.join(projectPath, viteConfig));
+        warnMigration(
+          `Kept ${tool.name} because the migration cannot see that each result of ${file} has a \`${tool.configKey}\` config. If each result has it, change the \`${tool.name}\` commands to \`vp ${tool.configKey}\` and remove the dependency.`,
+          report,
+        );
+      }
+    }
+  }
 }
 
 function connectOxcConfig(
@@ -834,14 +876,23 @@ function isReadable(file: string): boolean {
 }
 
 /** Whether the directory has a config of the tool that cannot move to the Vite config. */
-function isStandalone(dir: string, { configKey, jsonFiles, moduleFiles }: OxcTool): boolean {
+function isStandalone(dir: string, tool: OxcTool, rootDir: string): boolean {
+  const { configKey, jsonFiles, moduleFiles } = tool;
   const find = (names: ReadonlyArray<string>) =>
     names.map((name) => path.join(dir, name)).find((file) => fs.existsSync(file));
   const jsonFile = find(jsonFiles);
   if (!jsonFile && !find(moduleFiles)) {
     return false;
   }
-  const { viteConfig } = detectConfigs(dir);
+  // The root keeps such a tool and its config, and the packages can use both.
+  if (dir === rootDir && packageDeclaresRuntimeDependency(dir, tool.name)) {
+    return true;
+  }
+  const configs = detectConfigs(dir);
+  const { viteConfig } = configs;
+  if (planOxcConfig(dir, configs, tool, rootDir)) {
+    return true;
+  }
   const hasKey = viteConfig && hasConfigKey(path.join(dir, viteConfig), configKey);
   return !canMigrateConfigKey(dir, configKey) || (!hasKey && !!jsonFile && !isReadable(jsonFile));
 }
@@ -901,7 +952,8 @@ export function findKeptOxcTools(workspace: OxcWorkspace): Set<string> {
   );
   return new Set(
     OXC_TOOLS.flatMap((tool) =>
-      selected.has(tool.name) || [...directories].some((dir) => isStandalone(dir, tool))
+      selected.has(tool.name) ||
+      [...directories].some((dir) => isStandalone(dir, tool, workspace.rootDir))
         ? [tool.name]
         : [],
     ),

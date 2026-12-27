@@ -14824,6 +14824,10 @@ export default defineConfig(() => {
         path.join(tmpDir, 'vite.config.ts'),
         'export default { lint: {}, fmt: {} };',
       );
+      // Only an import shows that the Vite config uses such a file.
+      for (const name of Object.keys(configs).filter((file) => file.endsWith('.ts'))) {
+        fs.rmSync(path.join(tmpDir, name));
+      }
       expect(migrateAgain()).toEqual([]);
       expect(readJson(path.join(tmpDir, 'package.json')).scripts).toEqual({
         lint: 'vp lint input.ts',

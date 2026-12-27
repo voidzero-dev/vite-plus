@@ -1,6 +1,6 @@
 //! Find the config objects of a Vite config with only the syntax of its file.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use ast_grep_core::{Doc, Node};
 
@@ -20,6 +20,9 @@ const CONFIG_TYPES: [&str; 8] = [
     "ViteUserConfig",
     "ViteUserConfigExport",
 ];
+
+/// The blocks that Vite+ adds to `CONFIG_TYPES`.
+const BLOCKS: [&str; 7] = ["check", "create", "fmt", "lint", "pack", "run", "staged"];
 
 /// The config objects of the default export.
 ///
@@ -164,12 +167,13 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
             "generic_type" => {
                 let Some(name) = ty.field("name") else { return false };
                 let arguments = ty.field("type_arguments").map(|list| named_children(&list));
-                let argument = arguments.and_then(|types| types.into_iter().next());
-                match name.text().as_ref() {
-                    "Awaited" | "Omit" | "Partial" | "Promise" | "Readonly" | "Required" => {
-                        argument.is_some_and(|ty| is_open(&ty))
+                let arguments = arguments.unwrap_or_default();
+                match (name.text().as_ref(), arguments.as_slice()) {
+                    ("Awaited" | "Partial" | "Promise" | "Readonly" | "Required", [ty]) => {
+                        is_open(ty)
                     }
-                    "Record" => argument.is_some_and(|key| key.text() == "string"),
+                    ("Omit", [ty, keys]) => !can_have_block(&keys.text()) && is_open(ty),
+                    ("Record", [key, _]) => key.text() == "string",
                     _ => is_open(&name),
                 }
             }
@@ -269,6 +273,10 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
 /// The declaration and the values of a variable of this file.
 struct Variable<'a, D: Doc> {
     values: Vec<Node<'a, D>>,
+    /// The value that the only declaration destructures, as in `const { config } = shared;`.
+    source: Option<Node<'a, D>>,
+    /// Whether this file declares the variable. An import does not count.
+    is_declared: bool,
     /// Whether `values` has each value. A parameter or a destructured variable has another one.
     is_complete: bool,
     /// Whether the variable can stay `undefined`, as in `let config; if (ci) config = {};`.
@@ -308,6 +316,7 @@ impl<'a, D: Doc> Variable<'a, D> {
         let mut ty = None;
         let mut is_complete = true;
         let mut uninitialized = None;
+        let mut source = None;
         let mut values = Vec::new();
         for node in declarations {
             let scope = node.ancestors().find(|ancestor| {
@@ -328,6 +337,11 @@ impl<'a, D: Doc> Variable<'a, D> {
                 }
             } else {
                 is_complete = false;
+                source = node
+                    .ancestors()
+                    .find(|ancestor| !ancestor.kind().ends_with("_pattern"))
+                    .filter(|ancestor| ancestor.kind() == "variable_declarator")
+                    .and_then(|declarator| declarator.field("value"));
             }
         }
         let mut reads = 0;
@@ -360,6 +374,8 @@ impl<'a, D: Doc> Variable<'a, D> {
         let is_used_once = reads == 1;
         Variable {
             values,
+            source: source.filter(|_| count == 1),
+            is_declared: count > 0,
             is_complete,
             can_be_unassigned,
             is_known,
@@ -387,6 +403,29 @@ fn always_assigns<D: Doc>(statement: &Node<'_, D>, name: Option<&str>) -> bool {
         "if_statement" => ["consequence", "alternative"].iter().all(|branch| {
             statement.field(branch).is_some_and(|branch| always_assigns(&branch, name))
         }),
+        "switch_statement" => statement.field("body").is_some_and(|body| {
+            let cases = named_children(&body);
+            let has_default = cases.iter().any(|case| case.kind() == "switch_default");
+            let always = |case: &Node<'_, D>| {
+                !case.dfs().any(|node| node.kind() == "break_statement")
+                    && named_children(case).iter().any(|statement| always_assigns(statement, name))
+            };
+            // `case 'a': case 'b': return {};`
+            let has_no_code = |case: &Node<'_, D>| case.field("body").is_none();
+            has_default
+                && cases.last().is_some_and(always)
+                && cases.iter().all(|case| has_no_code(case) || always(case))
+        }),
+        "try_statement" => {
+            let always = |part: &str| {
+                statement.field(part).map(|part| {
+                    let block = part.field("body").unwrap_or(part);
+                    always_assigns(&block, name)
+                })
+            };
+            always("finalizer") == Some(true)
+                || always("body") == Some(true) && always("handler") != Some(false)
+        }
         "return_statement" | "throw_statement" => true,
         _ => false,
     }
@@ -396,27 +435,29 @@ fn always_assigns<D: Doc>(statement: &Node<'_, D>, name: Option<&str>) -> bool {
 ///
 /// This does not check which object the code changes, or when.
 pub(super) fn can_remove_key<D: Doc>(root: &Node<'_, D>, config_key: &str) -> bool {
-    let is_key = |member: Option<Node<'_, D>>| {
-        let Some(member) = member.map(|member| without_wrappers(&member)) else { return false };
-        if let Some(property) = member.field("property") {
-            return pair_key_matches(&property, config_key);
-        }
-        member.field("index").is_some_and(|index| {
-            pair_key_matches(&index, config_key)
-                // `delete config[key]`, but not `delete process.env[key]`
-                || !matches!(index.kind().as_ref(), "string" | "number")
-                    && member
-                        .field("object")
-                        .is_some_and(|object| without_wrappers(&object).kind() == "identifier")
-        })
+    let is_key = |member: &Node<'_, D>| {
+        let key = member.field("property").or_else(|| member.field("index"));
+        key.is_some_and(|key| pair_key_matches(&key, config_key))
+    };
+    // `delete config[key]`, but not `delete process.env[key]`
+    let is_unknown_key = |member: &Node<'_, D>| {
+        member
+            .field("index")
+            .is_some_and(|index| !matches!(index.kind().as_ref(), "string" | "number"))
+            && member
+                .field("object")
+                .is_some_and(|object| without_wrappers(&object).kind() == "identifier")
     };
     root.dfs().any(|node| match node.kind().as_ref() {
         "unary_expression" => {
             node.field("operator").is_some_and(|operator| operator.text() == "delete")
-                && is_key(node.field("argument"))
+                && node.field("argument").is_some_and(|member| {
+                    let member = without_wrappers(&member);
+                    is_key(&member) || is_unknown_key(&member)
+                })
         }
         "assignment_expression" => {
-            is_key(node.field("left"))
+            node.field("left").is_some_and(|member| is_key(&without_wrappers(&member)))
                 && node.field("right").is_some_and(|value| can_be_empty(&value))
         }
         _ => false,
@@ -435,6 +476,15 @@ fn is_declaration<D: Doc>(node: &Node<'_, D>) -> bool {
                 || is_field(node, &parent, "parameter")
         }
     }
+}
+
+/// Whether a union of keys, such as `'plugins' | 'fmt'`, can have one of `BLOCKS`.
+fn can_have_block(keys: &str) -> bool {
+    keys.split('|').map(str::trim).filter(|key| !key.is_empty()).any(|key| {
+        let name = key.trim_matches(['\'', '"']);
+        // `Omit<UserConfig, Keys>`
+        name == key || BLOCKS.contains(&name)
+    })
 }
 
 /// Whether `ty`, such as `UserConfig` or `vite.UserConfig`, is a type of `CONFIG_TYPES`.
@@ -467,118 +517,206 @@ fn is_config_type<D: Doc>(root: &Node<'_, D>, ty: &str) -> bool {
         })
 }
 
-/// Whether each result of the default export sets the key that `sets_key` finds in an object.
+/// Whether each result of the default export sets `config_key`.
 ///
 /// A result with unknown properties, such as `load()`, does not count.
-///
-/// `sets_key` returns `None` for a property with another key.
-pub(super) fn is_key_in_all_results<D: Doc>(
-    root: &Node<'_, D>,
-    sets_key: impl Fn(&Node<'_, D>) -> Option<bool>,
-) -> bool {
-    let mut results = HashMap::new();
+pub(super) fn is_key_in_all_results<D: Doc>(root: &Node<'_, D>, config_key: &str) -> bool {
     let exports = default_export_seed_nodes(root);
+    let steps = [config_key.to_owned()];
     !exports.is_empty()
         && exports.iter().all(|export| {
-            let value = exported_value(export);
-            has_key_in_all_results(&value, &sets_key, &mut results)
+            find_presence(&exported_value(export), &steps, &mut HashMap::new()) == Presence::Set
         })
 }
 
-/// `results` has the answer for each value of a variable, by its offset.
-fn has_key_in_all_results<D: Doc>(
-    value: &Node<'_, D>,
-    sets_key: &impl Fn(&Node<'_, D>) -> Option<bool>,
-    results: &mut HashMap<usize, bool>,
-) -> bool {
-    let value = without_wrappers(value);
-    let mut check = |value: &Node<'_, D>| has_key_in_all_results(value, sets_key, results);
-    match value.kind().as_ref() {
-        // `config = { ...config, base: '/' }` keeps the key. A later property replaces an earlier one.
-        "object" => named_children(&value)
-            .iter()
-            .rev()
-            .find_map(|property| {
-                if property.kind() == "spread_element" {
-                    let shared = named_children(property).into_iter().next()?;
-                    // The properties of an unknown spread, such as an import, do not count.
-                    if check(&shared) {
-                        return Some(true);
-                    }
-                    can_clear_key(&shared, sets_key, &mut Vec::new()).then_some(false)
-                } else {
-                    sets_key(property)
-                }
-            })
-            .unwrap_or(false),
-        "ternary_expression" => ["consequence", "alternative"]
-            .iter()
-            .all(|branch| value.field(branch).is_some_and(|branch| check(&branch))),
-        "await_expression" => named_children(&value).first().is_some_and(check),
-        _ if is_function(&value) => match value.field("body") {
-            Some(body) if body.kind() == "statement_block" => {
-                let mut returns = returns_of(&value, &body).peekable();
-                returns.peek().is_some()
-                    && returns
-                        .all(|statement| named_children(&statement).first().is_some_and(&mut check))
-            }
-            body => body.is_some_and(|body| check(&body)),
-        },
-        "call_expression" => {
-            let Some(callee) = value.field("function") else { return false };
-            if matches!(callee.text().as_ref(), "defineConfig" | "mergeConfig") {
-                let arguments = value.field("arguments").map(|list| named_children(&list));
-                return arguments.unwrap_or_default().iter().any(&mut check);
-            }
-            // Another function, such as `select(a, b)`, can drop the key of its argument.
-            is_function(&resolve(&callee)) && check(&callee)
-        }
-        "identifier" => {
-            let variable = Variable::find(&value);
-            variable.is_complete
-                && !variable.can_be_unassigned
-                && variable.values.iter().all(|value| {
-                    let offset = value.range().start;
-                    if let Some(result) = results.get(&offset) {
-                        return *result;
-                    }
-                    // `config = withPreset(config)` reads its own variable.
-                    results.insert(offset, true);
-                    let result = has_key_in_all_results(value, sets_key, results);
-                    results.insert(offset, result);
-                    result
-                })
-        }
-        _ => false,
-    }
+/// Whether an expression can be `undefined`. An import does not count.
+fn can_be_empty<D: Doc>(value: &Node<'_, D>) -> bool {
+    find_presence(value, &[], &mut HashMap::new()) > Presence::Unknown
 }
 
-/// Whether a spread of `value` can set the key to an empty value, as far as this file shows.
+/// The worst value that the code of this file can give.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Presence {
+    /// A value that is not `undefined`.
+    Set,
+    /// A value from another file.
+    Unknown,
+    /// No value, or one that `find_presence` does not know, such as a parameter. A spread of an object
+    /// without the property keeps the earlier property.
+    Missing,
+    /// A property with an empty value. A spread of its object replaces the earlier property.
+    Empty,
+}
+
+/// A step of `find_presence` that calls the value.
+const CALL: &str = "()";
+
+/// What `value` gives after `steps`, which are the names of properties and `CALL`.
 ///
-/// `seen` has the offsets of the values of variables that this already checked.
-fn can_clear_key<D: Doc>(
+/// `results` has the answers for the values that this already checked.
+fn find_presence<D: Doc>(
     value: &Node<'_, D>,
-    sets_key: &impl Fn(&Node<'_, D>) -> Option<bool>,
-    seen: &mut Vec<usize>,
-) -> bool {
-    let mut check = |value: &Node<'_, D>| can_clear_key(value, sets_key, seen);
-    match value.kind().as_ref() {
-        "object" => named_children(value).iter().any(|property| {
-            if property.kind() == "spread_element" {
-                named_children(property).iter().any(&mut check)
-            } else {
-                sets_key(property) == Some(false)
-            }
-        }),
-        "identifier" => Variable::find(value).values.iter().any(|value| {
-            let offset = value.range().start;
-            !seen.contains(&offset) && {
-                seen.push(offset);
-                can_clear_key(value, sets_key, seen)
-            }
-        }),
-        _ => named_children(value).iter().any(check),
+    steps: &[String],
+    results: &mut HashMap<(Range<usize>, Vec<String>), Presence>,
+) -> Presence {
+    // `const a = a.b;`
+    if steps.len() > 5 {
+        return Presence::Missing;
     }
+    let value = without_wrappers(value);
+    let id = (value.range(), steps.to_vec());
+    if let Some(result) = results.get(&id) {
+        return *result;
+    }
+    // `config = { ...config, base: '/' }` reads its own variable.
+    results.insert(id.clone(), Presence::Set);
+    let mut find = |value: &Node<'_, D>, steps: &[String]| find_presence(value, steps, results);
+    let with_step = |step: &str| [&[step.to_owned()], steps].concat();
+    // `a?.b`
+    let is_optional = value.children().any(|child| child.kind() == "optional_chain");
+    let optional = if is_optional { Presence::Missing } else { Presence::Set };
+    let result = match value.kind().as_ref() {
+        "ternary_expression" => ["consequence", "alternative"]
+            .iter()
+            .filter_map(|branch| value.field(branch))
+            .map(|branch| find(&branch, steps))
+            .max()
+            .unwrap_or(Presence::Missing),
+        "binary_expression" => {
+            let operator = value.field("operator").map(|operator| operator.text().into_owned());
+            let right = value.field("right").map_or(Presence::Missing, |right| find(&right, steps));
+            match operator.as_deref() {
+                Some("||" | "??") if steps.is_empty() => right,
+                Some("||" | "??") => {
+                    value.field("left").map_or(right, |left| find(&left, steps).max(right))
+                }
+                // `ci && { ... }`
+                _ => right.max(Presence::Missing),
+            }
+        }
+        "await_expression" => {
+            named_children(&value).first().map_or(Presence::Missing, |promise| find(promise, steps))
+        }
+        "identifier" | "shorthand_property_identifier" => {
+            let variable = Variable::find(&value);
+            if variable.is_declared {
+                let is_known = variable.is_complete && !variable.can_be_unassigned;
+                let first = match &variable.source {
+                    _ if is_known => Presence::Set,
+                    Some(source) if find(source, &[]) == Presence::Unknown => Presence::Unknown,
+                    _ => Presence::Missing,
+                };
+                variable.values.iter().map(|value| find(value, steps)).fold(first, Presence::max)
+            } else {
+                let function = value.ancestors().last().and_then(|root| {
+                    root.dfs().find(|node| {
+                        node.kind() == "function_declaration"
+                            && node.field("name").is_some_and(|name| name.text() == value.text())
+                    })
+                });
+                function.map_or(Presence::Unknown, |function| find(&function, steps))
+            }
+        }
+        "member_expression" | "subscript_expression" => {
+            let key = value.field("property").or_else(|| value.field("index"));
+            match value.field("object").zip(key) {
+                Some((object, key)) => {
+                    let step = with_step(key.text().trim_matches(['\'', '"', '`']));
+                    find(&object, &step).max(optional)
+                }
+                None => Presence::Missing,
+            }
+        }
+        "call_expression" => {
+            let Some(callee) = value.field("function") else { return Presence::Missing };
+            if matches!(callee.text().as_ref(), "defineConfig" | "mergeConfig") {
+                let arguments = value.field("arguments").map(|list| named_children(&list));
+                let arguments = arguments.unwrap_or_default();
+                // `mergeConfig` ignores an empty value.
+                arguments
+                    .iter()
+                    .map(|config| find(config, steps))
+                    .min()
+                    .unwrap_or(Presence::Missing)
+            } else {
+                find(&callee, &with_step(CALL)).max(optional)
+            }
+        }
+        "arrow_function" | "function_expression" | "function_declaration" | "method_definition" => {
+            let is_getter = value.children().any(|child| child.kind() == "get");
+            match steps {
+                _ if is_getter => find_result(&value, steps, true, find),
+                [] => Presence::Set,
+                [call, steps @ ..] if call == CALL => find_result(&value, steps, true, find),
+                // Vite calls a config function, and rejects it if it returns nothing.
+                _ => find_result(&value, steps, false, find),
+            }
+        }
+        "object" => match steps {
+            [] => Presence::Set,
+            [key, rest @ ..] => {
+                let mut result = Presence::Missing;
+                // A later property replaces an earlier one.
+                for property in named_children(&value).iter().rev() {
+                    if property.kind() == "spread_element" {
+                        let shared = named_children(property);
+                        match shared.first().map(|shared| find(shared, steps)) {
+                            Some(Presence::Unknown) => result = Presence::Unknown,
+                            Some(Presence::Missing) | None => {}
+                            Some(shared) => {
+                                result = shared;
+                                break;
+                            }
+                        }
+                    } else if sets_key(property, key) {
+                        let value = property.field("value").unwrap_or_else(|| property.clone());
+                        result = match find(&value, rest) {
+                            Presence::Unknown if rest.is_empty() => Presence::Set,
+                            Presence::Missing if rest.is_empty() => Presence::Empty,
+                            value => value,
+                        };
+                        break;
+                    }
+                }
+                result
+            }
+        },
+        "undefined" | "null" | "false" if steps.is_empty() => Presence::Empty,
+        "array" | "new_expression" | "number" | "regex" | "string" | "template_string" | "true"
+            if steps.is_empty() =>
+        {
+            Presence::Set
+        }
+        // `import('./shared')`, `['a', 'b'].map(createConfig)`
+        "import" | "array" => Presence::Unknown,
+        _ => Presence::Missing,
+    };
+    results.insert(id, result);
+    result
+}
+
+/// The result of a call of `function`, as in `find_presence`.
+///
+/// `can_end` is whether the end of the function counts as a result. It gives `undefined`.
+fn find_result<'a, D: Doc>(
+    function: &Node<'a, D>,
+    steps: &[String],
+    can_end: bool,
+    mut find: impl FnMut(&Node<'a, D>, &[String]) -> Presence,
+) -> Presence {
+    let Some(body) = function.field("body") else { return Presence::Missing };
+    if body.kind() != "statement_block" {
+        return find(&body, steps);
+    }
+    let end = (can_end && !always_assigns(&body, None)).then_some(Presence::Missing);
+    returns_of(function, &body)
+        .map(|statement| {
+            let value = named_children(&statement).into_iter().next();
+            value.map_or(Presence::Missing, |value| find(&value, steps))
+        })
+        .chain(end)
+        .max()
+        .unwrap_or(Presence::Missing)
 }
 
 /// Whether `value` is always an object, and not a Promise or a function.
@@ -657,6 +795,8 @@ fn returns_of<'a, D: Doc>(
 fn exported_value<'a, D: Doc>(export: &Node<'a, D>) -> Node<'a, D> {
     export
         .field("value")
+        // `export default function config() {}`
+        .or_else(|| export.field("declaration"))
         // `export = config`
         .or_else(|| export.children().skip_while(|child| child.kind() != "=").nth(1))
         .unwrap_or_else(|| export.clone())
@@ -665,123 +805,6 @@ fn exported_value<'a, D: Doc>(export: &Node<'a, D>) -> Node<'a, D> {
 /// The children of `node` without punctuation and comments.
 fn named_children<'a, D: Doc>(node: &Node<'a, D>) -> Vec<Node<'a, D>> {
     node.children().filter(|child| child.is_named() && child.kind() != "comment").collect()
-}
-
-/// Whether an expression can be `undefined`, as far as this file shows.
-pub(super) fn can_be_empty<D: Doc>(value: &Node<'_, D>) -> bool {
-    let mut seen = Vec::new();
-    let mut values = vec![Some(value.clone())];
-    while let Some(value) = values.pop() {
-        let Some(value) = value.map(|value| without_wrappers(&value)) else { return true };
-        if matches!(value.kind().as_ref(), "undefined" | "null" | "false") {
-            return true;
-        }
-        let range = value.range();
-        if !seen.contains(&range) {
-            seen.push(range);
-            values.extend(visible_values(&value, 0));
-        }
-    }
-    false
-}
-
-/// The expressions of this file that `value` can evaluate to. `None` is `undefined`.
-///
-/// This is empty for an unknown value, such as an import.
-fn visible_values<'a, D: Doc>(value: &Node<'a, D>, depth: usize) -> Vec<Option<Node<'a, D>>> {
-    let branches =
-        |names: &[&str]| names.iter().filter_map(|name| value.field(name)).map(Some).collect();
-    match value.kind().as_ref() {
-        "ternary_expression" => branches(&["consequence", "alternative"]),
-        "binary_expression" => match value.field("operator") {
-            // `ci && { ... }`
-            Some(operator) if operator.text() == "&&" => vec![None],
-            _ => branches(&["right"]),
-        },
-        "await_expression" => named_children(value).into_iter().map(Some).collect(),
-        "identifier" | "shorthand_property_identifier" => {
-            let variable = Variable::find(value);
-            let unassigned = variable.can_be_unassigned.then_some(None);
-            variable.values.into_iter().map(Some).chain(unassigned).collect()
-        }
-        "call_expression" => value
-            .field("function")
-            .and_then(|callee| find_function(&callee))
-            .map_or_else(Vec::new, |function| returned_values(&function)),
-        "member_expression" | "subscript_expression" => {
-            let key = value.field("property").or_else(|| value.field("index"));
-            match value.field("object").zip(key) {
-                Some((object, key)) => {
-                    let key = key.text();
-                    property_values(&object, key.trim_matches(['\'', '"', '`']), depth)
-                }
-                None => Vec::new(),
-            }
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// The values of the property `key` of `object`, as in `visible_values`.
-fn property_values<'a, D: Doc>(
-    object: &Node<'a, D>,
-    key: &str,
-    depth: usize,
-) -> Vec<Option<Node<'a, D>>> {
-    // `const a = a.b;`
-    if depth > 5 {
-        return Vec::new();
-    }
-    let object = without_wrappers(object);
-    if object.kind() != "object" {
-        let objects = visible_values(&object, depth + 1).into_iter().flatten();
-        return objects.flat_map(|object| property_values(&object, key, depth + 1)).collect();
-    }
-    let mut values = Vec::new();
-    let mut has_spread = false;
-    // A later property replaces an earlier one.
-    for property in named_children(&object).iter().rev() {
-        if property.kind() == "spread_element" {
-            has_spread = true;
-            for shared in named_children(property) {
-                values.extend(property_values(&shared, key, depth + 1));
-            }
-        } else if sets_key(property, key) {
-            values.retain(Option::is_some);
-            values.push(Some(property.field("value").unwrap_or_else(|| property.clone())));
-            return values;
-        }
-    }
-    if !has_spread {
-        values.push(None);
-    }
-    values
-}
-
-/// The function of this file that a call of `callee` runs.
-fn find_function<'a, D: Doc>(callee: &Node<'a, D>) -> Option<Node<'a, D>> {
-    let function = resolve(callee);
-    if is_function(&function) {
-        return Some(function);
-    }
-    callee.ancestors().last()?.dfs().find(|node| {
-        node.kind() == "function_declaration"
-            && node.field("name").is_some_and(|name| name.text() == callee.text())
-    })
-}
-
-/// The results of `function`. `None` is `undefined`, for `return;` or the end of the function.
-fn returned_values<'a, D: Doc>(function: &Node<'a, D>) -> Vec<Option<Node<'a, D>>> {
-    match function.field("body") {
-        Some(body) if body.kind() == "statement_block" => {
-            let end = (!always_assigns(&body, None)).then_some(None);
-            returns_of(function, &body)
-                .map(|statement| named_children(&statement).into_iter().next())
-                .chain(end)
-                .collect()
-        }
-        body => body.into_iter().map(Some).collect(),
-    }
 }
 
 /// `node` without the parentheses and type assertions around it.

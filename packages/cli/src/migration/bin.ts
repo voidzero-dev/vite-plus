@@ -53,6 +53,7 @@ import type {
 import {
   addFrameworkShim,
   addVitePlusForYarnScripts,
+  addVitePlusTypes,
   applyVitestV5Migration,
   applyVitestV5NodeMigration,
   canSetStagedConfig,
@@ -115,6 +116,7 @@ import {
   rewriteMonorepo,
   rewriteOxcConfigArgs,
   warnSelectedOxcModules,
+  warnKeptOxcModules,
   rewriteStandaloneProject,
   resolveImportRuleConfig,
   tryResolveImportRuleConfig,
@@ -1137,6 +1139,7 @@ async function executeMigrationPlan(
       workspaceInfo.packages,
     );
   }
+  addVitePlusTypes(getWorkspaceProjectPaths(workspaceInfo));
 
   // 9. Write agent instructions (using pre-resolved decisions)
   updateMigrationProgress('Writing agent instructions');
@@ -1558,6 +1561,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       const projectPaths = getWorkspaceProjectPaths(workspaceInfoOptional);
       didMigrate = rewriteOxcConfigArgs(projectPaths, configArgs) || didMigrate;
       warnSelectedOxcModules(projectPaths, configArgs);
+      warnKeptOxcModules(workspaceInfoOptional, configArgs, [workspaceInfoOptional.rootDir]);
     }
 
     const alreadyUpToDate =
@@ -2053,6 +2057,10 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       updateMigrationProgress,
     );
 
+    // The steps above can add a block after the rewrite of the imports.
+    if (didMigrate) {
+      addVitePlusTypes(getWorkspaceProjectPaths(workspaceInfoOptional));
+    }
     if (
       didMigrate &&
       finalInstallOk &&
