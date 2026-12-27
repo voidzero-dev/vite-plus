@@ -105,7 +105,7 @@ pub(crate) fn unwrap_expression<D: Doc>(mut node: Node<'_, D>) -> Option<Node<'_
 
 /// Only edit a local constant whose declaration and this use account for every
 /// reference. Another consumer or a later mutation could change the result.
-pub(crate) fn isolated_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, D>> {
+fn isolated_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, D>> {
     let value = constant_initializer(reference)?;
     if value.parent()?.parent()?.parent()?.kind() == "export_statement" {
         return None;

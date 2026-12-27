@@ -13,7 +13,7 @@ use vp_error::Error;
 
 use crate::{
     ast_grep,
-    create_template::{isolated_initializer, property, unwrap_expression},
+    create_template::{property, unwrap_expression},
 };
 
 /// Result of merging JSON config into vite config
@@ -142,29 +142,25 @@ fn merge_json_config_content(
 /// exported function. `None` if a returned object is not a literal or can have `config_key`.
 fn add_to_exported_config(content: &str, config_key: &str, property_line: &str) -> Option<String> {
     let grep = SupportLang::TypeScript.ast_grep(content);
-    let value = default_export(&grep.root())?;
-    let indent_at = |offset: usize| {
-        let line = &content[content[..offset].rfind('\n').map_or(0, |end| end + 1)..];
-        &line[..line.len() - line.trim_start().len()]
-    };
-    let mut result = content.to_owned();
-    if let Some(constant) = exported_constant(value.clone()) {
-        let indent = indent_at(constant.range().start);
-        let name = constant.text();
-        result.replace_range(
-            constant.range(),
-            &format!("{{\n{indent}  {property_line},\n{indent}  ...{name},\n{indent}}}"),
-        );
-        return Some(result);
-    }
-    let objects = config_literals(value)?;
+    let objects = config_literals(default_export(&grep.root())?)?;
     if !objects.iter().all(|object| matches!(property(object, config_key), Ok(None))) {
         return None;
     }
+    let mut result = content.to_owned();
     for object in objects.iter().rev() {
-        let start = object.range().start;
-        let indent = indent_at(start);
-        result.insert_str(start + 1, &format!("\n{indent}  {property_line},"));
+        let start = object.range().start + 1;
+        let line = &content[content[..start].rfind('\n').map_or(0, |end| end + 1)..];
+        let indent = &line[..line.len() - line.trim_start().len()];
+        // The JSON value can end with a line comment, so the next code needs its own line.
+        let rest = content[start..].lines().next().unwrap_or_default();
+        let code = rest.trim_start();
+        let (end, separator) = if code.is_empty() {
+            (start, String::new())
+        } else {
+            let extra = if code.starts_with('}') { "" } else { "  " };
+            (start + rest.len() - code.len(), format!("\n{indent}{extra}"))
+        };
+        result.replace_range(start..end, &format!("\n{indent}  {property_line},{separator}"));
     }
     Some(result)
 }
@@ -175,30 +171,6 @@ fn default_export<'a, D: Doc>(root: &Node<'a, D>) -> Option<Node<'a, D>> {
         node.kind() == "export_statement" && node.children().any(|child| child.kind() == "default")
     })?;
     statement.field("value").or_else(|| statement.field("declaration"))
-}
-
-/// The constant in `export default config` and `defineConfig(config)`, if `{ ...config }` can
-/// replace it.
-///
-/// The object must have no other use and no getter, because a spread misses later changes, and no
-/// key that would override a merged one.
-fn exported_constant<D: Doc>(value: Node<'_, D>) -> Option<Node<'_, D>> {
-    let mut value = unwrap_expression(value)?;
-    if is_define_config_call(&value) {
-        value = unwrap_expression(first_value(&value.field("arguments")?)?)?;
-    }
-    if value.kind() != "identifier" {
-        return None;
-    }
-    let object = isolated_initializer(&value)?;
-    let is_plain = object.kind() == "object"
-        && !object.children().any(|member| {
-            member.children().any(|child| matches!(child.kind().as_ref(), "get" | "set"))
-        })
-        && ["create", "fmt", "lint", "pack", "staged"]
-            .iter()
-            .all(|key| matches!(property(&object, key), Ok(None)));
-    is_plain.then_some(value)
 }
 
 /// Every object that a config value can be, looking through `defineConfig` and functions. `None`
@@ -1952,7 +1924,7 @@ export default defineConfig(({ mode }) => {
             ),
             (
                 "() => { if (dev) return { base: '/' }; return defineConfig(() => ({})) }",
-                "() => { if (dev) return { fmt: {}, base: '/' }; return defineConfig(() => ({ fmt: {},})) }",
+                "() => { if (dev) return { fmt: {}, base: '/' }; return defineConfig(() => ({ fmt: {}, })) }",
             ),
         ] {
             let source = format!("export default {source}");
@@ -1966,39 +1938,38 @@ export default defineConfig(({ mode }) => {
     }
 
     #[test]
-    fn test_merge_json_config_exported_constant() {
-        for (before, after) in [("export default ", ""), ("export default defineConfig(", ")")] {
-            let constant = "const config = <UserConfig>{ base: '/', 'server': { fmt } };\n";
-            let source = format!("{constant}{before}config{after}");
-            let lint = merge_json_config_content(&source, "{}", "lint").unwrap();
-            let both = merge_json_config_content(&lint.content, "{}", "fmt").unwrap();
-            assert_eq!(
-                both.content.split_whitespace().collect::<Vec<_>>().join(" "),
-                format!("{constant}{before}{{ fmt: {{}}, lint: {{}}, ...config, }}{after}")
-                    .replace('\n', " ")
-            );
-
-            for source in [
-                source.replace("base: '/'", "fmt: {}"),
-                source.replace("base: '/'", "create: {}"),
-                source.replace("base: '/'", "get base() { return base }"),
-                source.replace("base: '/'", "['fmt']: {}"),
-                source.replace("base: '/'", "...shared"),
-                source.replace("const config", "export const config"),
-                source.replace("export", "config.fmt = {};\nexport"),
-                source.replace("export", "const change = () => { config.base = '/a/' };\nexport"),
-                format!("{source};\nconfig.base = '/a/';"),
-            ] {
-                let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
-                assert!(!result.updated, "{source}\n{}", result.content);
-                assert_eq!(result.content, source);
-            }
+    fn test_merge_json_config_function_form_layouts() {
+        for (source, expected) in [
+            (
+                "export default () => ({ plugins: [react()],\n  base: '/',\n});\n",
+                "export default () => ({\n  fmt: {\n    semi: true,\n  },\n  // note\n  plugins: [react()],\n  base: '/',\n});\n",
+            ),
+            (
+                "export default () => ({ base: '/' });\n",
+                "export default () => ({\n  fmt: {\n    semi: true,\n  },\n  // note\n  base: '/' });\n",
+            ),
+            (
+                "export default () => ({});\n",
+                "export default () => ({\n  fmt: {\n    semi: true,\n  },\n  // note\n});\n",
+            ),
+            (
+                "export default () => ({\n  base: '/',\n});\n",
+                "export default () => ({\n  fmt: {\n    semi: true,\n  },\n  // note\n  base: '/',\n});\n",
+            ),
+        ] {
+            // The line comment after the JSON value must not hide the next property.
+            let result =
+                merge_json_config_content(source, "{\n  semi: true,\n}\n// note", "fmt").unwrap();
+            assert!(result.updated);
+            assert_eq!(result.content, expected);
         }
     }
 
     #[test]
     fn test_merge_json_config_keeps_unsupported_forms() {
         for source in [
+            "const config: UserConfig = { base: '/' };\nexport default config;",
+            "const config = { base: '/' };\nexport default defineConfig(config);",
             "const config = createConfig();\nexport default config;",
             "const config = () => ({});\nexport default config;",
             "let config = {};\nif (dev) config = createConfig();\nexport default config;",
