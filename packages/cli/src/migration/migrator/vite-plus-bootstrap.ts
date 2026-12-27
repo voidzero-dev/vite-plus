@@ -52,7 +52,6 @@ import {
   pnpmSupportsWorkspaceSettings,
   supportsCatalog,
   bunSupportsCatalog,
-  pnpmWorkspaceMinimumReleaseAgeExemptionsPending,
   projectUsesVitestDirectly,
   pruneLegacyWrapperAliases,
   quoteArgument,
@@ -786,7 +785,10 @@ function bootstrapPendingForVersion(
   const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath, packages, sourceScans);
 
   if (
-    rewriteReleaseAgeExclusions(projectPath, packageManager, { dryRun: true }) ||
+    rewriteReleaseAgeExclusions(projectPath, packageManager, {
+      dryRun: true,
+      pnpmVersion: detectedPackageManagerVersion,
+    }) ||
     keepVitePress1Vite(projectPath, packageManager, resolvedPackageManagerVersion, packages, {
       dryRun: true,
     })
@@ -887,8 +889,7 @@ function bootstrapPendingForVersion(
       !pnpmPeerDependencyRulesSatisfyVitePlus(
         readPnpmWorkspacePeerDependencyRules(projectPath),
         pnpmPeerDependencyRuleKeys(detectedPackageManagerVersion),
-      ) ||
-      pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath)
+      )
     );
   }
 
@@ -1285,7 +1286,6 @@ export function ensureVitePlusBootstrap(
         result.packageJson ||
         ecosystemCatalogReferencesPending ||
         !pnpmWorkspaceExoticSubdepsSettingSatisfied(projectPath) ||
-        pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath) ||
         workspaceCatalogVitePlusDependencyPending(
           projectPath,
           workspaceInfo.packages,
@@ -1361,6 +1361,7 @@ export function ensureVitePlusBootstrap(
     rewriteReleaseAgeExclusions(projectPath, workspaceInfo.packageManager, {
       report,
       npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
+      pnpmVersion: workspaceInfo.downloadPackageManager.version,
     })
   ) {
     result.packageManagerConfig = true;

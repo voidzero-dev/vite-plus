@@ -1,0 +1,22 @@
+[[case]]
+name = "migration_release_age_pnpm_npmrc"
+vp = "local"
+comment = "pnpm 10 also reads the release age from .npmrc. A second run finds nothing to do."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@10.33.2"], snapshot = false },
+  { argv = ["vpt", "write-file", ".npmrc", "minimum-release-age=10080\n"], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "print-file", "pnpm-workspace.yaml"],
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+]
+
+[[case]]
+name = "migration_release_age_pnpm_strict"
+vp = "local"
+comment = "pnpm 11 has a default release age, and rejects newer versions only in strict mode."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@11.6.0"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "minimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - '@acme/*'\n"], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "print-file", "pnpm-workspace.yaml"],
+]
