@@ -47,14 +47,15 @@ export type OrgResolution =
 
 function printNonInteractiveTable(
   manifest: OrgManifest,
-  orgSpec: { scope: string },
+  orgSpec: { scope: string; version?: string },
   isMonorepo: boolean,
 ): void {
   const { lines, filteredCount } = formatManifestTable(manifest, isMonorepo);
+  const version = orgSpec.version ? `@${orgSpec.version}` : '';
   const [firstVisible] = filterManifestForContext(manifest.templates, isMonorepo);
   const body: Array<string> = [
     '',
-    `A template name is required when running \`vp create ${orgSpec.scope}\` in non-interactive mode.`,
+    `A template name is required when running \`vp create ${orgSpec.scope}${version}\` in non-interactive mode.`,
     '',
     `Available templates in ${manifest.packageName}:`,
     '',
@@ -72,7 +73,7 @@ function printNonInteractiveTable(
   if (firstVisible) {
     body.push(
       '  # Scaffold a specific template from the org',
-      `  vp create ${orgSpec.scope}:${firstVisible.name} --no-interactive`,
+      `  vp create ${orgSpec.scope}:${firstVisible.name}${version} --no-interactive`,
       '',
     );
   }
