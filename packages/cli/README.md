@@ -33,6 +33,13 @@ For Linux or macOS:
 curl -fsSL https://vite.plus | bash
 ```
 
+Alternatively, install with [Homebrew](https://viteplus.dev/guide/homebrew):
+
+```bash
+brew tap voidzero-dev/vite-plus https://github.com/voidzero-dev/vite-plus
+brew install voidzero-dev/vite-plus/vp
+```
+
 For Windows:
 
 ```bash
