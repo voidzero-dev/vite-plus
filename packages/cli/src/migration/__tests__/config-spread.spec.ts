@@ -365,6 +365,92 @@ ${statements}
     expect(kept('.oxfmtrc.json', '.oxlintrc.json')).toEqual([]);
   });
 
+  it.each([
+    ['each block', OWN],
+    ['a lint block', "{ lint: { rules: { 'no-alert': 'error' } } }"],
+    ['a staged block', "{ staged: { '*.md': 'own' } }"],
+    ['a pack block', "{ pack: { entry: 'own.ts' } }"],
+  ])('merges after the only spread of a returned object with %s', async (_, own) => {
+    const run = async (returned: string, migrateProject: () => { warnings: Array<string> }) => {
+      writeConfigs(`  const shared = ${own};\n  return ${returned};`);
+      const { warnings } = migrateProject();
+      const { fmt, lint, pack, staged } = await load();
+      return { blocks: { fmt, lint, pack, staged }, kept: kept(...CONFIGS), warnings };
+    };
+    for (const migrateProject of [() => migrate(false), migrateFullAgain]) {
+      const expected = await run("{ ...shared, base: '/' }", migrateProject);
+      expect(expected.blocks).toMatchObject({
+        fmt: { semi: false },
+        lint: { rules: { 'no-console': 'error' } },
+      });
+      expect(await run('{ ...shared }', migrateProject)).toEqual(expected);
+    }
+  });
+
+  it.each([
+    ['{ ...shared }', /\{\s*fmt: \{\},\s*\.\.\.shared,\s*lint: /],
+    ['shared', /\{\s*fmt: \{\},\s*\.\.\.shared,\s*\}/],
+  ])('connects oxlint.config.ts for `return %s`', (returned, expected) => {
+    fs.rmSync(path.join(project, 'vite.config.mjs'));
+    write(
+      'vite.config.ts',
+      `import { defineConfig } from 'vite';
+
+const shared = { lint: { rules: { 'no-alert': 'error' } } };
+
+export default defineConfig(() => {
+  return ${returned};
+});
+`,
+    );
+    write('oxlint.config.ts', "export default { rules: { 'no-console': 'error' } };\n");
+    migrate();
+    expect(read('vite.config.ts')).toMatch(expected);
+  });
+
+  it.each([
+    [
+      'a named export',
+      'export const preview = defineConfig(',
+      ');\n\nexport default defineConfig({});',
+      false,
+    ],
+    [
+      'an unused variable',
+      'const preview = defineConfig(',
+      ');\n\nexport default defineConfig({});',
+      false,
+    ],
+    ['the default export', 'export default defineConfig(', ');', true],
+    ['an exported variable', 'const config = defineConfig(', ');\n\nexport default config;', true],
+    [
+      'a renamed export',
+      'const config = defineConfig(',
+      ');\n\nexport { config as default };',
+      true,
+    ],
+    [
+      'a function that the default export calls',
+      'function create() {\n  return defineConfig(',
+      ');\n}\n\nexport default create();',
+      true,
+    ],
+  ])('reads the returned pack block of %s', async (_, before, after, hasBlock) => {
+    write(
+      'vite.config.mjs',
+      `const defineConfig = (config) => config;
+
+${before}() => {
+  const config = { pack: { entry: 'own.ts' } };
+  return config;
+}${after}
+`,
+    );
+    write('tsdown.config.json', { entry: 'src/index.ts' });
+    mergeTsdownConfigFile(project, true, createMigrationReport());
+    expect((await load()).pack?.entry).toBe(hasBlock ? 'own.ts' : 'src/index.ts');
+  });
+
   it('keeps the staged block of a returned variable with lint-staged in package.json', async () => {
     write(
       'vite.config.mjs',
