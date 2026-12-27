@@ -6,7 +6,7 @@ import { styleText } from 'node:util';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import type { ParseError } from 'jsonc-parser';
 import { applyEdits, modify, parse as parseJsonc } from 'jsonc-parser';
-import { minimatch } from 'minimatch';
+import { Minimatch } from 'minimatch';
 
 import vitestV5EntryPoints from '../vitest-v5-entry-points.json' with { type: 'json' };
 import { confirm } from './cli-prompts.ts';
@@ -42,6 +42,8 @@ export function hasBaseUrlInTsconfigFile(filePath: string): boolean {
 }
 
 export const TSCONFIG_FILE_RE = /^tsconfig(\.[\w-]+)?\.json$/i;
+/** Also matches the names of configs that only a script selects, such as `tsconfig.unit.test.json`. */
+export const ANY_TSCONFIG_FILE_RE = /[jt]sconfig.*\.json$/i;
 
 export function findTsconfigFiles(projectPath: string): Array<string> {
   try {
@@ -145,38 +147,107 @@ function resolveTsconfigPath(tsconfigPath: string, { file }: OptionSource, value
 }
 
 function matchesTsconfigList(tsconfigPath: string, field: string, file: string): boolean {
+  return readTsconfigList(tsconfigPath, field)(file);
+}
+
+/** Tells whether an entry of a list, such as `include`, covers a file. */
+function readTsconfigList(tsconfigPath: string, field: string): (file: string) => boolean {
   const list = readTsconfigField(tsconfigPath, field);
   if (!Array.isArray(list?.value)) {
-    return false;
+    return () => false;
   }
-  return list.value.some((entry) => {
-    if (typeof entry !== 'string') {
-      return false;
-    }
-    const from = path.dirname(entry.startsWith('${configDir}') ? tsconfigPath : list.file);
-    return coversFile(entry, path.relative(from, file).replaceAll('\\', '/'));
-  });
+  const entries = list.value
+    .filter((entry) => typeof entry === 'string')
+    .map((entry) => {
+      const from = path.dirname(entry.startsWith('${configDir}') ? tsconfigPath : list.file);
+      const { prefix, covers } = compileListEntry(entry);
+      return { from, prefix: path.join(from, prefix), covers };
+    });
+  return (file) =>
+    entries.some(
+      ({ from, prefix, covers }) =>
+        file.startsWith(prefix) && covers(path.relative(from, file).replaceAll('\\', '/')),
+    );
 }
 
 /** Whether an entry of `files`, `include`, or `exclude` covers the file at a relative path. */
 function coversFile(entry: string, relativePath: string): boolean {
+  return compileListEntry(entry).covers(relativePath);
+}
+
+/** `prefix` is the start of the entry without wildcards. Its check is faster than `covers`. */
+function compileListEntry(entry: string): {
+  prefix: string;
+  covers: (relativePath: string) => boolean;
+} {
   const pattern = entry.replaceAll(/^(?:\$\{configDir\}|\.)\/|\/$/g, '');
   // An entry can name a directory.
-  return [pattern, `${pattern}/**`].some((glob) => minimatch(relativePath, glob, { dot: true }));
+  const globs = [pattern, `${pattern}/**`].map((glob) => new Minimatch(glob, { dot: true }));
+  return {
+    prefix: /^[^*?{}[\]()!+@\\]*/.exec(pattern)?.[0] ?? '',
+    covers: (relativePath) => globs.some((glob) => glob.match(relativePath)),
+  };
 }
 
 /** Whether `files`, `include`, and `exclude` make the file a root of the project. */
 function isInProject(tsconfigPath: string, file: string): boolean {
-  if (matchesTsconfigList(tsconfigPath, 'files', file)) {
-    return true;
-  }
+  return readProject(tsconfigPath).covers(file);
+}
+
+/** The files that a tsconfig makes roots of its project. */
+export interface TypeScriptProject {
+  tsconfigPath: string;
+  /** It has `files` or `include`. Without them, it covers its directory. */
+  hasLists: boolean;
+  covers: (file: string) => boolean;
+}
+
+function readProject(tsconfigPath: string): TypeScriptProject {
   const hasLists = ['files', 'include'].some((field) => readTsconfigField(tsconfigPath, field));
-  return (
-    (hasLists
-      ? matchesTsconfigList(tsconfigPath, 'include', file)
-      : isInside(path.dirname(tsconfigPath), file)) &&
-    !matchesTsconfigList(tsconfigPath, 'exclude', file)
+  const [isListed, isIncluded, isExcluded] = ['files', 'include', 'exclude'].map((field) =>
+    readTsconfigList(tsconfigPath, field),
   );
+  const covers = (file: string) =>
+    isListed(file) ||
+    ((hasLists ? isIncluded(file) : isInside(path.dirname(tsconfigPath), file)) &&
+      !isExcluded(file));
+  return { tsconfigPath, hasLists, covers };
+}
+
+/**
+ * The projects of these configs and of the configs that they reference. A config without lists
+ * that others extend is only a base, unless it has the default name.
+ */
+export function readTypeScriptProjects(tsconfigPaths: Iterable<string>): Array<TypeScriptProject> {
+  const configs = withReferencedConfigs(tsconfigPaths);
+  const bases = new Set(Array.from(configs).flatMap(extendedConfigs));
+  return Array.from(configs, readProject).filter(
+    ({ tsconfigPath, hasLists }) =>
+      hasLists ||
+      !bases.has(tsconfigPath) ||
+      ['tsconfig.json', 'jsconfig.json'].includes(path.basename(tsconfigPath)),
+  );
+}
+
+/** Add the configs that these reference. They can have any name. */
+export function withReferencedConfigs(tsconfigPaths: Iterable<string>): Set<string> {
+  const configs = new Set(tsconfigPaths);
+  for (const file of configs) {
+    for (const target of referencedConfigs(readTsconfig(file) ?? {}, file)) {
+      if (fs.existsSync(target)) {
+        configs.add(target);
+      }
+    }
+  }
+  return configs;
+}
+
+function extendedConfigs(tsconfigPath: string): Array<string> {
+  return [readTsconfig(tsconfigPath)?.extends].flat().flatMap((specifier) => {
+    const base =
+      typeof specifier === 'string' ? resolveExtends(specifier, tsconfigPath) : undefined;
+    return base ?? [];
+  });
 }
 
 function isInside(dir: string, file: string): boolean {
@@ -613,15 +684,33 @@ export function hasVitestTypesInTsconfig(filePath: string): boolean {
   } catch {
     return false;
   }
+  return listsVitestTypes(parseCompilerOptions(text)?.types);
+}
 
-  const options = parseCompilerOptions(text);
-  const types = options?.types;
+function listsVitestTypes(types: JsonValue | undefined): boolean {
   return (
     Array.isArray(types) &&
     types.some((type) =>
       typeof type === 'string' ? type === 'vitest' || type.startsWith('vitest/') : false,
     )
   );
+}
+
+/**
+ * The config, this one or a base, whose `types` make the project load `vitest` types. A project
+ * overrides the `types` of its bases.
+ */
+export function findVitestTypesConfig(tsconfigPath: string): string | undefined {
+  const types = readTsconfigOption(tsconfigPath, 'types');
+  if (types) {
+    return listsVitestTypes(types.value) ? types.file : undefined;
+  }
+  // A base that is not installed can hide the value, so accept it from any other base.
+  const configs = new Set([tsconfigPath]);
+  for (const file of configs) {
+    extendedConfigs(file).forEach((base) => configs.add(base));
+  }
+  return Array.from(configs).find(hasVitestTypesInTsconfig);
 }
 
 export function rewriteTypesInTsconfig(filePath: string, keepTsdown = false): boolean {

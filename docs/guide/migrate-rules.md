@@ -430,7 +430,9 @@ Plugin packages (an unscoped name starting with `vite-plugin-` or `unplugin-`, o
 
 ### `vitest` and Browser Imports
 
-- Ordinary `vitest` imports are rewritten to `vite-plus/test`, and `vitest/config` to `vite-plus`. Other `vitest/*` subpaths follow the explicit entry-point map (identical to the table in [Vitest entry points](./vitest-v5.md#entry-points-and-packages)): `vitest/reporters` and `vitest/coverage` → `vite-plus/test/node`, `vitest/environments` and `vitest/snapshot` → `vite-plus/test/runtime`, `vitest/mocker` → `vite-plus/test/mocker`, and `@vitest/browser` subpaths → `vite-plus/test/browser*`. Legacy shims `vite-plus/test/reporters`, `vite-plus/test/coverage`, `vite-plus/test/environments`, and `vite-plus/test/snapshot` also map to `/test/node` and `/test/runtime` respectively.
+- Ordinary `vitest` imports are rewritten to `vite-plus/test`, and `vitest/config` to `vite-plus`. This includes `import type V = require('vitest')` and, in JavaScript files, JSDoc types such as `import('vitest').TestContext`. Other `vitest/*` subpaths follow the explicit entry-point map (identical to the table in [Vitest entry points](./vitest-v5.md#entry-points-and-packages)): `vitest/reporters` and `vitest/coverage` → `vite-plus/test/node`, `vitest/environments` and `vitest/snapshot` → `vite-plus/test/runtime`, `vitest/mocker` → `vite-plus/test/mocker`, and `@vitest/browser` subpaths → `vite-plus/test/browser*`. Legacy shims `vite-plus/test/reporters`, `vite-plus/test/coverage`, `vite-plus/test/environments`, and `vite-plus/test/snapshot` also map to `/test/node` and `/test/runtime` respectively.
+- `declare module 'vitest'`, `'vitest/node'`, and `'vitest/browser'` move to the `vite-plus/test*` entry that the imports use, so custom matchers and context types apply to the API from that entry. TypeScript applies such a declaration only when the program also imports the module. If a file does not import the entry that it declares, migration adds a type import such as `import type {} from 'vite-plus/test'`.
+- A package with `vitest` in `dependencies` or `peerDependencies` keeps its `vitest` imports and declarations. List `vitest` there before you migrate a package that publishes custom matchers for projects without Vite+.
 - Legacy Playwright and WebdriverIO provider imports are detected before this rewrite so their optional provider dependencies are not lost.
 - Scoped `@vitest/browser*` imports are rewritten to the corresponding `vite-plus/test/browser*` exports, provisioning opt-in providers when needed.
 - Existing `vite-plus/test*` imports are left unchanged.
@@ -484,13 +486,30 @@ After the switch, migration resolves each config as `vp build` does, in producti
 
 ### What Is Never Rewritten
 
-- `vp migrate` preserves the module names in `declare module 'vitest'` and `declare module '@vitest/browser*'`. It still rewrites eligible side-effect imports such as `import 'vitest'` to `import 'vite-plus/test'`. TypeScript resolves the module named in the augmentation separately from the import.
-  - To keep `declare module 'vitest'`, keep a direct `vitest` dependency in the package that contains the declaration. The migrator keeps or adds it at the exact version bundled with Vite+. You can use `import 'vite-plus/test'` in the same file.
-  - To remove the direct `vitest` dependency, use both `import 'vite-plus/test'` and `declare module 'vite-plus/test'` in the matcher declaration file. Change the augmentation target by hand and check for [other uses that require Vitest](#when-vitest-is-directly-required) before removing the dependency.
+- `declare module '@vitest/browser*'` and declarations of other `vitest/*` entries, such as `declare module 'vitest/config'`, keep their module names.
+- `declare module 'vitest'`, `'vitest/node'`, and `'vitest/browser'` keep their module names in these cases:
+  - Packages with `vitest` in `dependencies` or `peerDependencies`. Their imports stay too.
+  - Declarations for tests that still use the `vitest` types. See [Declarations That Tests Still Use](#declarations-that-tests-still-use).
+  - Files without an `import` or `export`. There, the declaration can replace the whole module instead of adding to it.
 - References that stay behind, such as `compilerOptions.types`, `require.resolve`, `import.meta.resolve`, and `vitest/package.json`, require package-local Vitest (see [When Vitest Is Directly Required](#when-vitest-is-directly-required)).
 - In a package that declares `@nuxt/test-utils`, every `vitest` and `vitest/*` module specifier is preserved package-wide: the Nuxt transform requires the upstream identity and can otherwise inject a duplicate `vi` import. This exception does not apply to sibling packages or to scoped `@vitest/browser*` imports.
 
 The `prefer-vite-plus-imports` lint rule follows the same Nuxt exception, so lint autofix preserves these imports too.
+
+#### Declarations That Tests Still Use
+
+pnpm can install the same version of Vitest twice, one copy for each set of peer dependencies. Types that you declare for `vitest` may then be missing on imports from `vite-plus/test`, and type checking reports errors such as `TS2339` or `TS2664`. So a declaration must name the module that the tests take their types from.
+
+A test still takes its types from `vitest` in these cases:
+
+- It uses globals such as `expect`, and a TypeScript config that covers the test lists `vitest` types, such as `"types": ["vitest/globals"]`. Migration follows `extends` and `references`, so the config can be in the workspace root and can have any name.
+- Migration keeps its `vitest` import, for example because an override disables `vite-plus/prefer-vite-plus-imports` for the file.
+
+The declaration stays if such a test is in the same package or the same TypeScript project, or in a package that depends on the package with the declaration. Other declarations move, also in a package that lists `vitest/globals` but whose tests import the API.
+
+If a declaration stays but other tests import `vite-plus/test`, migration prints a warning that names a file of each kind. Use the same entry in all of these tests, or declare the types for both modules.
+
+To move a declaration that stays for the globals, replace the `types` entry with `vite-plus/test/globals`, change the declaration to `declare module 'vite-plus/test'`, and add `import 'vite-plus/test'` to that file if it is missing. Check for [other uses that require Vitest](#when-vitest-is-directly-required) before you remove the `vitest` dependency.
 
 ## Package Script Rewrite Rules
 
