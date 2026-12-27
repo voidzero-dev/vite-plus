@@ -828,12 +828,12 @@ describe('Prettier migration', () => {
       ['--no-semi', { semi: false, overrides: [{ files: ['*.md'], options: { tabWidth: 4 } }] }],
       ['--config ../../.prettierrc.json', { semi: false }],
     ])('rewrites a command with %s for the settings %o', async (options, fmt) => {
-      const { commands, report } = await migrateCommand(`prettier --write ${options}`, fmt);
+      const { commands, report } = await migrateCommand(`prettier --write ${options} src`, fmt);
 
       expect(commands).toEqual([
-        { format: 'vp fmt' },
-        { '*.ts': ['eslint', 'vp fmt'] },
-        { '*.ts': 'vp fmt' },
+        { format: 'vp fmt src' },
+        { '*.ts': ['eslint', 'vp fmt src'] },
+        { '*.ts': 'vp fmt src' },
       ]);
       expect(readDevDependencies()).toEqual([]);
       expect(report.warnings).toEqual([]);
@@ -855,7 +855,7 @@ describe('Prettier migration', () => {
       ['--config other.json', {}, 'does not read other.json'],
       ['--no-config', {}, 'has no --no-config'],
     ])('keeps a command with %s for the settings %o', async (options, fmt, reason) => {
-      const command = `prettier --write ${options}`;
+      const command = `prettier --write ${options} src`;
       const { commands, report } = await migrateCommand(command, fmt);
 
       expect(commands).toEqual([
@@ -943,14 +943,29 @@ describe('Prettier migration', () => {
       ]);
     });
 
+    it('keeps a script that writes and can get no files', async () => {
+      const { commands, report } = await migrateCommand('prettier --write --list-different', {});
+
+      // lint-staged always adds the files.
+      expect(commands).toEqual([
+        { format: 'prettier --write --list-different' },
+        { '*.ts': ['eslint', 'vp fmt'] },
+        { '*.ts': 'vp fmt' },
+      ]);
+      expect(readDevDependencies()).toEqual(['prettier']);
+      expect(report.warnings).toEqual([
+        'Kept prettier and its config for packages/app/package.json scripts "format", because vp fmt would format the whole project if it gets no files.',
+      ]);
+    });
+
     it('keeps a lint-staged file of a package with its own Prettier config', async () => {
       writeProjectFile('packages/app/.prettierrc', { semi: false });
-      const { commands, report } = await migrateCommand('prettier --write', { semi: true });
+      const { commands, report } = await migrateCommand('prettier --write src', { semi: true });
 
       expect(commands).toEqual([
-        { format: 'vp fmt' },
-        { '*.ts': ['eslint', 'vp fmt'] },
-        { '*.ts': 'prettier --write' },
+        { format: 'vp fmt src' },
+        { '*.ts': ['eslint', 'vp fmt src'] },
+        { '*.ts': 'prettier --write src' },
       ]);
       expect(readDevDependencies()).toEqual(['prettier']);
       expect(report.warnings).toEqual([

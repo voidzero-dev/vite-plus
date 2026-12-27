@@ -301,20 +301,22 @@ pub fn rewrite_eslint(scripts_json: String) -> Result<Option<String>> {
 /// # Arguments
 ///
 /// * `scripts_json` - The scripts section as a JSON string
+/// * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
 ///
 /// # Returns
 ///
 /// * `updated` - The updated scripts JSON string, or `null` if no changes were made
 #[napi]
-pub fn rewrite_prettier(scripts_json: String) -> Result<Option<String>> {
-    let updated = vp_migration::rewrite_prettier(&scripts_json).map_err(anyhow::Error::from)?;
+pub fn rewrite_prettier(scripts_json: String, appends_files: bool) -> Result<Option<String>> {
+    let updated = vp_migration::rewrite_prettier(&scripts_json, appends_files)
+        .map_err(anyhow::Error::from)?;
     Ok(updated)
 }
 
 /// Whether a script has a command that `rewrite_prettier` leaves on Prettier.
 #[napi]
-pub fn keeps_prettier(script: String) -> bool {
-    vp_migration::keeps_prettier(&script)
+pub fn keeps_prettier(script: String, appends_files: bool) -> bool {
+    vp_migration::keeps_prettier(&script, appends_files)
 }
 
 /// Result of merging JSON config into vite config

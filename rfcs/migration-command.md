@@ -670,8 +670,10 @@ When a Prettier configuration file (`.prettierrc*`, `prettier.config.*`, or `"pr
 | `prettier .`                                      | `vp fmt .`                           |
 | `prettier --write .`                              | `vp fmt .`                           |
 | `prettier --check .`                              | `vp fmt --check .`                   |
-| `prettier --list-different .`                     | `vp fmt --check .`                   |
-| `prettier -l .`                                   | `vp fmt --check .`                   |
+| `prettier --list-different .`                     | `vp fmt --list-different .`          |
+| `prettier -l .`                                   | `vp fmt --list-different .`          |
+| `prettier -cw .`                                  | `vp fmt .`                           |
+| `prettier --write --list-different .`             | `vp fmt .`                           |
 | `prettier --write --single-quote --tab-width 4 .` | `vp fmt .`                           |
 | `prettier --config .prettierrc --write .`         | `vp fmt .`                           |
 | `prettier --plugin prettier-plugin-tailwindcss .` | `vp fmt .`                           |
@@ -679,15 +681,16 @@ When a Prettier configuration file (`.prettierrc*`, `prettier.config.*`, or `"pr
 | `prettier --write . && eslint --fix .`            | `vp fmt . && eslint --fix .`         |
 | `bunx --bun prettier --write .`                   | `bunx --bun vp fmt .`                |
 | `npx prettier --write .`                          | `npx prettier --write .` (unchanged) |
+| `prettier --write $(git diff --name-only)`        | unchanged, the list can be empty     |
 
 **Stripped Prettier-only flags**:
 
 - Value flags: `--config`, `--ignore-path`, `--plugin`, `--parser`, `--cache-location`, `--cache-strategy`, `--log-level`, `--stdin-filepath`, `--cursor-offset`, `--range-start`, `--range-end`, `--config-precedence`, `--tab-width`, `--print-width`, `--trailing-comma`, `--arrow-parens`, `--prose-wrap`, `--end-of-line`, `--html-whitespace-sensitivity`, `--quote-props`, `--embedded-language-formatting`, `--experimental-ternaries`
 - Boolean flags: `--write`, `--cache`, `--no-config`, `--no-editorconfig`, `--with-node-modules`, `--require-pragma`, `--insert-pragma`, `--no-bracket-spacing`, `--single-quote`, `--no-semi`, `--jsx-single-quote`, `--bracket-same-line`, `--use-tabs`, `--debug-check`, `--debug-print-doc`, `--debug-benchmark`, `--debug-repeat`
 
-**Converted flags**: `--list-different` / `-l` → `--check`, `--ignore-unknown` / `-u` → `--no-error-on-unmatched-pattern`
+**Converted flags**: `-c` → `--check`, `-l` → `--list-different`, `--ignore-unknown` / `-u` → `--no-error-on-unmatched-pattern`. Combined short flags, such as `-uc`, are split first. With `--write`, Prettier formats the files even next to `--check` or `--list-different`, so migration strips these two
 
-**Kept flags**: `--check`, `--fix`, `--no-error-on-unmatched-pattern`, positional args (file paths/globs)
+**Kept flags**: `--check`, `--list-different`, `--fix`, `--no-error-on-unmatched-pattern`, positional args (file paths/globs)
 
 **Behavior**:
 
