@@ -16,6 +16,7 @@ import { VITE_PLUS_CORE_NAME, VITE_PLUS_NAME, resolveBundled } from '../../utils
 import { parseJsonObject } from '../../utils/json-value.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { VITEST_EXACT_VERSION_PACKAGES } from '../../utils/vitest-ecosystem.ts';
+import type { YamlMapping } from '../../utils/yaml-value.ts';
 import { editYamlFile, isYamlMapping, scalarString } from '../../utils/yaml.ts';
 import { readLockedPackages } from '../install-result.ts';
 import type { MigrationReport } from '../report.ts';
@@ -223,20 +224,39 @@ function readFileIfExists(file: string): string {
   }
 }
 
-const isPnpmConfigSource = (key: string) =>
-  /^(?:pnpmfile|global[-_]?pnpmfile|config[-_]?dependencies|include)$/i.test(key);
-const PNPMFILE_IGNORED_MODULE = `["']node:(?:path|url|os|process|fs(?:/promises)?|module)["']`;
-// A pnpmfile can set the list directly, load it from another module, or read it from a file.
+const isPnpmConfigSource = (key: string) => /^(?:pnpmfile|global[-_]?pnpmfile|include)$/i.test(key);
+
+function yamlHasConfigSource(settings: YamlMapping): boolean {
+  const { configDependencies } = settings;
+  return (
+    Object.keys(settings).some((key) => isPnpmConfigSource(key) || key.includes('${')) ||
+    // pnpm runs the hooks of a config dependency only if its name marks it as a plugin.
+    (isYamlMapping(configDependencies) &&
+      Object.keys(configDependencies).some((name) =>
+        /^(?:pnpm-plugin-|@pnpm\/plugin-|@.*\/pnpm-plugin-)/.test(name),
+      ))
+  );
+}
+
+const PNPMFILE_DATA_MODULE = String.raw`["'](?:(?:node:)?(?:path|url|os|process|fs(?:/promises)?|module)|[^"']+\.json)["']`;
+// A pnpmfile can set the list directly, or load the hook that sets it from another module.
 const PNPMFILE_LIST_RE = new RegExp(
-  String.raw`minimumReleaseAgeExclude|\\u|\b(?:createRequire|openAsBlob)\b|\b(?:create)?[Rr]ead(?!Package\b)|\brequire\b(?!\s*\(\s*${PNPMFILE_IGNORED_MODULE}\s*,?\s*\))|\bimport\s*\((?!\s*${PNPMFILE_IGNORED_MODULE}\s*[),])|\b(?:import|from)\s*(?!${PNPMFILE_IGNORED_MODULE})["']`,
+  String.raw`minimumReleaseAgeExclude|\\u|\bcreateRequire\b|\brequire\b(?!\s*\(\s*${PNPMFILE_DATA_MODULE}\s*,?\s*\))|\bimport\s*\((?!\s*${PNPMFILE_DATA_MODULE}\s*[),])|\b(?:import|from)\s*(?!${PNPMFILE_DATA_MODULE})["']`,
 );
+// The `updateConfig` hook can take the list from a file.
+const PNPMFILE_READ_RE = /\bopenAsBlob\b|\b(?:create)?[Rr]ead(?!Package)|\.json["']/;
 
 function pnpmfileUsesExclusions(file: string): boolean {
   const source = readFileIfExists(file);
   const { comments, errors } = parseSync(file, source, { showSemanticErrors: true });
-  const code = source.split('');
-  comments.forEach(({ start, end }) => code.fill(' ', start, end));
-  return errors.length > 0 || PNPMFILE_LIST_RE.test(code.join(''));
+  const chars = source.split('');
+  comments.forEach(({ start, end }) => chars.fill(' ', start, end));
+  const code = chars.join('');
+  return (
+    errors.length > 0 ||
+    PNPMFILE_LIST_RE.test(code) ||
+    (code.includes('updateConfig') && PNPMFILE_READ_RE.test(code))
+  );
 }
 
 /** Whether `version`, which can also be a range, allows a pnpm version in `range`. */
@@ -299,7 +319,7 @@ function readPnpmYamlExclusions(file: string): Array<string> | undefined {
     const source = readFileIfExists(file).replaceAll(/\r\n?/g, '\n');
     const parsed: unknown = parseYaml(source, { merge: true, maxAliasCount: -1 });
     const settings = isYamlMapping(parsed) ? parsed : {};
-    if (Object.keys(settings).some((key) => isPnpmConfigSource(key) || key.includes('${'))) {
+    if (yamlHasConfigSource(settings)) {
       return [];
     }
     const value = settings.minimumReleaseAgeExclude ?? undefined;
@@ -384,25 +404,27 @@ function rewritePnpmExclusions(
   const rc = readPnpmrc(source);
   const rcList: unknown = rc?.[PNPMRC_EXCLUSIONS];
   const useNpmrc = yamlList === undefined && rcList !== undefined && rcList !== '';
-  const dropsProjectRc = useNpmrc && !readPnpmrc(source, true);
   const rcAge = [rc?.['minimum-release-age']].flat().some((value) => {
     const age = typeof value === 'string' ? value.replace(/^"(.*)"$/, '$1') : '';
     return Number(age) > 0 || age.includes('${');
   });
-  if (!yamlGate && !rcAge && !dropsProjectRc) {
+  if (!yamlGate && !rcAge) {
     return false;
   }
 
   const configured = useNpmrc ? rcList : yamlList;
   const names: Array<unknown> = Array.isArray(configured) ? configured : [];
   const unclearList =
-    dropsProjectRc ||
-    (useNpmrc && (yamlAge !== undefined || !Array.isArray(rcList))) ||
+    (useNpmrc && !Array.isArray(rcList)) ||
     names.some((name) => typeof name === 'string' && /^!|^@?[^@*?]*[*?][^@]*@/.test(name));
   const pins = (unclearList ? [] : names).map((name) =>
     typeof name === 'string' ? /^((?:@[^@/\s]+\/)?[^!@/\s]+)@.+/.exec(name)?.[1] : undefined,
   );
-  const legacy = pnpmCanBeIn(pnpmVersion, '<10.17.0-0');
+  // Older versions need more. A write knows the exact version, but a check can have a range such
+  // as `^10.16.0`. It then asks only for what every version in the range needs.
+  const isBefore = (limit: string) =>
+    pnpmCanBeIn(pnpmVersion, `<${limit}`) && !(dryRun && pnpmCanBeIn(pnpmVersion, `>=${limit}`));
+  const legacy = isBefore('10.17.0-0');
   const exact = legacy || pins.some(Boolean) ? [...collectExactExemptPackages(), 'vite'] : [];
   const packages = legacy
     ? exact
@@ -412,10 +434,10 @@ function rewritePnpmExclusions(
             ? exact.filter((name) => minimatch(name, pattern))
             : [pattern],
         ),
-        ...(pnpmCanBeIn(pnpmVersion, '<10.19.0-0') ? ['vite'] : []),
+        ...(isBefore('10.19.0-0') ? ['vite'] : []),
       ];
   // Before 11.23.0, pnpm stops at the first exclusion that matches the package name.
-  const firstMatchWins = pnpmCanBeIn(pnpmVersion, '<11.23.0-0');
+  const firstMatchWins = isBefore('11.23.0-0');
   const hasEarlierPin = (name: string, index = pins.length) =>
     firstMatchWins && pins.slice(0, index).some((pin) => pin && minimatch(pin, name));
   let missing = packages.filter((name) => {
@@ -455,7 +477,7 @@ function rewritePnpmExclusions(
   const otherSource =
     checkSources &&
     ((!projectRc && (checkPin || yamlList === undefined)) ||
-      Object.keys(settings ?? {}).some((key) => isPnpmConfigSource(key) || key.includes('${')) ||
+      yamlHasConfigSource(settings ?? {}) ||
       Object.keys(projectRc ?? {}).some(isPnpmConfigSource) ||
       Object.keys(process.env).some((key) =>
         isPnpmConfigSource(/^(?:pnpm|npm)_config_(.+)$/i.exec(key)?.[1] ?? ''),
