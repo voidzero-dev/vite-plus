@@ -431,6 +431,8 @@ export default defineConfig({
 });
 ```
 
+If a rule runs `vp lint` or `vp fmt` instead, add `--no-error-on-unmatched-pattern` to the command. Otherwise, a commit fails if the command ignores all staged files that it gets. See [Staged Config](/config/staged).
+
 When no existing hook policy owns the workflow, `vp migrate` can move supported lint-staged rules and remove the old configuration and dependency. If `vite.config.ts` already has a `staged` block, it keeps the `lint-staged` rules in `package.json` and skips the hook setup. Merge those rules manually. If an existing hook tool is preserved, keep lint-staged in place until you convert that hook policy manually. See the [Commit Hooks](/guide/commit-hooks) and [Staged Config](/config/staged) for details.
 
 ### Git hook tools

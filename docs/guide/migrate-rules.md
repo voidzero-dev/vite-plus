@@ -553,7 +553,7 @@ Without a path, `prettier --write` formats nothing, but `vp fmt` formats the who
 
 `vp fmt` has no command-line options for the code style. Migration removes an option such as `--no-semi` if the converted `fmt` settings have the same value, and otherwise keeps the `prettier` command. It removes `--parser` only if Oxfmt uses the same parser for all files of the command, such as `--parser typescript "src/**/*.ts"`. It also keeps a command with `--no-config` or with `--config` for a file other than the converted one, and a rule in the `.lintstagedrc` or `.lintstagedrc.json` of a workspace package that has its own Prettier config.
 
-`--ignore-unknown` becomes `--no-error-on-unmatched-pattern`, so that a lint-staged rule does not fail if all staged files are of a type that Oxfmt does not support.
+`vp lint` and `vp fmt` fail if they ignore every file that they get. ESLint and Prettier don't, so a commit that only changes ignored files would fail after the migration. Migration adds `--no-error-on-unmatched-pattern` to each `eslint` or `prettier` command that it converts in a lint-staged rule. In scripts, it only converts `--no-warn-ignored` and `--ignore-unknown` to this option, because the option also hides a wrong path. If a lint-staged rule runs a script, such as `npm run lint:fix`, add the option to the script yourself.
 
 Migration keeps `prettier` and its config for the commands that stay, and the report lists them.
 
