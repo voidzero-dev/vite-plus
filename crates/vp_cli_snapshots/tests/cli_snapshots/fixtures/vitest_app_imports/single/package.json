@@ -1,0 +1,5 @@
+{
+  "name": "vitest-app-imports",
+  "private": true,
+  "type": "module"
+}

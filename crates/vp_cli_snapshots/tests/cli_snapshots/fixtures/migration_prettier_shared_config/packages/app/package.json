@@ -1,0 +1,12 @@
+{
+  "name": "app",
+  "private": true,
+  "scripts": {
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@acme/prettier-config": "^1.0.0",
+    "prettier": "^3.0.0"
+  },
+  "prettier": "@acme/prettier-config"
+}

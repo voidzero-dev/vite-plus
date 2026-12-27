@@ -1,0 +1,20 @@
+[[case]]
+name = "migration_prettier_config_function"
+vp = "global"
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "migration should convert Prettier with the function config of Tauri's template" },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "check the options are in fmt" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "check prettier removed and scripts rewritten" },
+]
+
+[[case]]
+name = "migration_prettier_config_call"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", "create-config.ts", "export const createConfig = (server: { port: number }) => ({ server })\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { createConfig } from './create-config'\n\nexport default createConfig({ port: 1420 })\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "a config that migration cannot edit should not stop it" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "keep Prettier and its format script" },
+  ["vpt", "print-file", ".prettierrc.json"],
+  { argv = ["vpt", "print-file", ".oxfmtrc.json"], comment = "the converted options for the manual merge" },
+]

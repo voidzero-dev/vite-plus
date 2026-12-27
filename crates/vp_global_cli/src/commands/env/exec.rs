@@ -169,17 +169,25 @@ async fn execute_with_version(
     let mut child_env = ToolPathEnv::from_env();
     let mut path_prefixes = Vec::new();
     let modes = config::load_config().await?;
+    // The Node.js that the default `system` selects, behind the managed shims on PATH.
+    let default_system_node = match node_version {
+        Some(_) => None,
+        None => config::select_default_system_node(&modes, cwd).await?,
+    };
     let (resolved_node, system_node_bin) = if let Some(node_version) = node_version {
-        (config::resolve_version_alias(node_version, &NodeProvider::new()).await?, None)
+        (Some(config::resolve_version_alias(node_version, &NodeProvider::new()).await?), None)
+    } else if default_system_node.is_some() {
+        // A child shim would download the version of the system Node.js, so do not export it.
+        (None, None)
     } else if modes.node_shim_mode == config::ShimMode::SystemFirst
         && let Some(path) = crate::shim::dispatch::find_system_tool("node")
     {
         (
-            read_tool_version(&path).await.unwrap_or_else(|| "unknown".into()),
+            Some(read_tool_version(&path).await.unwrap_or_else(|| "unknown".into())),
             path.parent().map(vt_path::AbsolutePath::to_absolute_path_buf),
         )
     } else {
-        (config::resolve_version(cwd).await?.version, None)
+        (Some(config::resolve_version(cwd).await?.version), None)
     };
     let explicit_spec = package_manager.map(parse_package_manager_spec_with_hash).transpose()?;
     let explicit_package_manager = explicit_spec.is_some();
@@ -192,10 +200,9 @@ async fn execute_with_version(
     let managed_runtime = if let Some(bin_dir) = system_node_bin {
         path_prefixes.push((bin_dir.into_path_buf(), vec!["node"], true));
         None
-    } else {
+    } else if let Some(version) = &resolved_node {
         let runtime =
-            vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, &resolved_node)
-                .await?;
+            vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, version).await?;
         if system_npm.is_none() {
             path_prefixes.push((
                 runtime.get_bin_prefix().as_path().to_path_buf(),
@@ -204,6 +211,8 @@ async fn execute_with_version(
             ));
         }
         Some(runtime)
+    } else {
+        None
     };
     let mut system_package_manager = None;
     // Package managers of the system that the command can name, each with its directory.
@@ -287,6 +296,10 @@ async fn execute_with_version(
         None
     };
 
+    // On Windows, this directory also contains npm, so a pinned npm goes before it.
+    if let Some(node) = &default_system_node {
+        crate::shim::system_node::prepend(&mut child_env, node)?;
+    }
     for (dir, tools, system) in path_prefixes.into_iter().rev() {
         // Preserve system PATH order unless another selected component shadows this tool.
         let already_selected = system
@@ -321,7 +334,10 @@ async fn execute_with_version(
         Some(path) => tokio::process::Command::new(path.as_path()),
         None => tokio::process::Command::new(cmd),
     };
-    child.args(args).envs(child_env.into_envs()).env(env_vars::VP_NODE_VERSION, &resolved_node);
+    child.args(args).envs(child_env.into_envs());
+    if let Some(version) = &resolved_node {
+        child.env(env_vars::VP_NODE_VERSION, version);
+    }
     if let Some(package_manager) = resolved_package_manager {
         if explicit_package_manager {
             // Preserve explicit versions when a child removes the injected tool directory from PATH.

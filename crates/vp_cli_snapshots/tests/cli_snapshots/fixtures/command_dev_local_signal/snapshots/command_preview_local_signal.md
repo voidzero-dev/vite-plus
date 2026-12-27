@@ -1,10 +1,12 @@
 # command_preview_local_signal
 
-SIGTERM or SIGINT to the PID of project-local vp preview stops the server and leaves no process.
+A signal to the PID of project-local vp preview stops the server.
 
-## `node probe-preview.mjs`
+## `node probe-signals.mjs preview`
 
 ```
-SIGTERM to the launch PID closed the port and left no Vite process
-SIGINT to the launch PID closed the port and left no Vite process
+vp preview: SIGTERM to the launch PID stopped the server
+vp preview: SIGINT to the launch PID stopped the server
+vp preview: SIGHUP to the launch PID stopped the server
+vp preview: SIGKILL to the launch PID stopped the server
 ```

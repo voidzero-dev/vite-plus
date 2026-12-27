@@ -77,7 +77,7 @@ vp migrate my-app
 - `--no-agent` skips agent instruction setup
 - `--editor <name>` writes editor config files into the project for `vscode`, `zed`, or `jetbrains`
 - `--no-editor` skips editor config setup
-- `--hooks` sets up pre-commit hooks
+- `--hooks` sets up pre-commit hooks, also when they [replace existing hooks](#git-hook-tools) in `.git/hooks`
 - `--no-hooks` skips hook setup
 - `--no-interactive` runs the migration without prompts
 - `--strict` changes a successful exit code from `0` to `1` if the migration report contains warnings. The command prints the report first and keeps all changes.
@@ -297,7 +297,7 @@ See the [Lint guide](/guide/lint) for configuration details and JS plugin suppor
 
 ### Prettier
 
-`vp migrate` (or `vp migrate --full` on an existing Vite+ project) handles the full Prettier migration: it runs `vp fmt --migrate=prettier`, deletes old Prettier config files (`.prettierrc*`, `prettier.config.*`), removes `prettier` and `prettier-plugin-*` from `devDependencies` unless project files import them, and rewrites `prettier` scripts in `package.json` to `vp fmt`. It preserves Prettier when the config format is unsupported or a custom `fmt` block already exists. It also removes `eslint-plugin-prettier` and its `prettier/prettier` rule from the converted lint config. If ESLint stays in the project and that plugin is installed, `prettier` and its config files stay too.
+`vp migrate` (or `vp migrate --full` on an existing Vite+ project) handles the full Prettier migration: it runs `vp fmt --migrate=prettier`, deletes old Prettier config files (`.prettierrc*`, `prettier.config.*`), removes `prettier`, its plugins, and its shareable configs from `devDependencies` unless project files [still use them](./migrate-rules.md#dependency-rules), and rewrites `prettier` scripts in `package.json` to `vp fmt`. It preserves Prettier when the config format is unsupported, a custom `fmt` block already exists, or `vite.config.ts` has a form that the migration cannot edit, such as `export default createConfig()`. It also removes `eslint-plugin-prettier` and its `prettier/prettier` rule from the converted lint config. If ESLint stays in the project and that plugin is installed, `prettier` and its config files stay too.
 
 Standalone `vp fmt --migrate=prettier` only converts the Prettier config and merges it into the `fmt` block in `vite.config.ts` (and skips conversion if a `fmt` block already exists). Verify that your settings were merged into `fmt` (merging them manually if skipped) before deleting the old Prettier config files, removing `prettier` dependencies, and rewriting `package.json` scripts.
 
@@ -305,7 +305,7 @@ When migrating manually:
 
 - **Options and defaults:** Move Prettier options into `fmt` in `vite.config.ts` and delete the standalone config file. Oxfmt defaults to `printWidth: 100` (Prettier: `80`) and `sortPackageJson: true` (Prettier: `false`), so set them explicitly if you want to preserve Prettier's defaults.
 - **Ignore patterns:** Oxfmt loads `.prettierignore` from the current working directory by default (unless `--ignore-path` is passed), so copying its entries into `fmt.ignorePatterns` in root `vite.config.ts` and removing `.prettierignore` is recommended when running `vp fmt` from subdirectories.
-- **Dependencies and scripts:** Remove `prettier` and `prettier-plugin-*` from `devDependencies`. If `lint.jsPlugins` contains `eslint-plugin-prettier`, remove that entry, the `prettier/prettier` rule, and the package too. Rewrite `prettier --write` to `vp fmt` and `prettier --check` to `vp fmt --check`.
+- **Dependencies and scripts:** Remove `prettier`, its plugins (such as `prettier-plugin-tailwindcss` and `@prettier/plugin-xml`), and its shareable configs (such as `@acme/prettier-config`) from `devDependencies`. If `lint.jsPlugins` contains `eslint-plugin-prettier`, remove that entry, the `prettier/prettier` rule, and the package too. Rewrite `prettier --write` to `vp fmt` and `prettier --check` to `vp fmt --check`.
 
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';
@@ -431,7 +431,7 @@ export default defineConfig({
 });
 ```
 
-When no existing hook policy owns the workflow, `vp migrate` can move supported lint-staged rules and remove the old configuration and dependency. If an existing hook tool is preserved, keep lint-staged in place until you convert that hook policy manually. See the [Commit Hooks](/guide/commit-hooks) and [Staged Config](/config/staged) for details.
+When no existing hook policy owns the workflow, `vp migrate` can move supported lint-staged rules and remove the old configuration and dependency. If `vite.config.ts` already has a `staged` block, it keeps the `lint-staged` rules in `package.json` and skips the hook setup. Merge those rules manually. If an existing hook tool is preserved, keep lint-staged in place until you convert that hook policy manually. See the [Commit Hooks](/guide/commit-hooks) and [Staged Config](/config/staged) for details.
 
 ### Git hook tools
 
@@ -439,7 +439,16 @@ The `vp migrate` command does not automatically convert Husky setups. When Husky
 
 Existing project-owned Vite+ hooks are also preserved. The default staged workflow is introduced only when no existing hook policy is found. If the project still formats with Prettier, its command is `vp check --fix --no-fmt`, so commits don't reformat files with Oxfmt. The command stays `vp check --fix` if a script or a task in `vite.config.ts` runs `vp fmt`, or `vp check` without `--no-fmt`. It also stays if `vite.config.ts` has its own `fmt` or `check` settings, or if migration can't tell without running that file, for example because it imports its settings.
 
-If your project currently uses `lefthook`, `simple-git-hooks`, or `yorkie`, `vp migrate` will leave your existing configuration alone and show a warning. This happens even if you choose to set up hooks during the prompt or include the `--hooks` flag.
+If your project uses another hook tool, `vp migrate` leaves your existing configuration alone and shows a warning. This happens even if you choose to set up hooks during the prompt or include the `--hooks` flag. Vite+ finds these tools in two ways:
+
+- `package.json` has a dependency or a top-level field named `lefthook`, `simple-git-hooks`, or `yorkie`.
+- The project has a config file of `lefthook`, `pre-commit`, or `prek`, such as `lefthook.yml`, `.pre-commit-config.yaml`, or `prek.toml`. For `pre-commit` and `prek`, Vite+ checks only the config file, not `package.json`.
+
+`vp migrate` also skips hook setup with a warning when Git already runs hooks from `.git/hooks`, such as hooks that you wrote yourself or that `git lfs install` added. Git ignores that directory once Vite+ sets `core.hooksPath`. To keep these hooks, copy them into `.vite-hooks/`, then run `vp migrate --hooks`. Vite+ runs them with `sh` and ignores the shebang, so call a script in another language from a small `sh` hook, such as `bash scripts/pre-commit.sh`. Vite+ supports [these hook names](/guide/commit-hooks#vp-hooks). Without the copy, `--hooks` replaces the hooks.
+
+If `.vite-hooks/` already has a hook with a supported name, the project already uses Vite+ hooks. `vp migrate` then ignores hook tool config files and the hooks in `.git/hooks`, but it still checks `package.json`.
+
+While your existing hooks stay active, `vp migrate` keeps the `oxlint`, `oxfmt`, and `vitest` dependencies that they run, and the [Oxlint and Oxfmt configs](/guide/migrate-rules#references-to-oxlint-and-oxfmt-configs) that they read. This includes the commands in the lint-staged and nano-staged configs that the hooks use, in any directory or behind `--config`, and in the local scripts and `package.json` scripts that the hooks start. It does not keep other tools that it replaces, such as ESLint, but the migration report lists the hooks that still run them.
 
 To migrate from Husky (or another hook tool) manually, follow these steps in order:
 

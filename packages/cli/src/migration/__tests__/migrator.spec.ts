@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { build as buildPack } from '#tsdown';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
-import { build as buildPack } from 'vite/pack';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseAllDocuments, parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
@@ -13051,6 +13051,33 @@ describe('Git hook setup policy', () => {
     expect(preflightGitHooksSetup(tmpDir)).toContain('Detected Husky');
   });
 
+  it.each([
+    ['lefthook.yml', 'lefthook'],
+    ['.lefthook.toml', 'lefthook'],
+    ['.config/lefthook.json', 'lefthook'],
+    ['lefthook-local.yaml', 'lefthook'],
+    ['.pre-commit-config.yaml', 'pre-commit'],
+    ['prek.toml', 'prek'],
+  ])('preserves a hook tool that only %s configures', (file, tool) => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
+    fs.mkdirSync(path.dirname(path.join(tmpDir, file)), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, file), '');
+
+    expect(preflightGitHooksSetup(tmpDir)).toContain(`Detected ${tool} (${file})`);
+    expect(installGitHooks(tmpDir, true)).toBe(false);
+    expect(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8')).toBe('{}');
+    expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
+  });
+
+  it('completes setup for project-owned Vite+ hooks next to a hook tool config', () => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
+    fs.writeFileSync(path.join(tmpDir, '.pre-commit-config.yaml'), 'repos: []\n');
+    fs.mkdirSync(path.join(tmpDir, '.vite-hooks'));
+    fs.writeFileSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'), 'npm test\n');
+
+    expect(preflightGitHooksSetup(tmpDir)).toBeNull();
+  });
+
   it('does not mutate a detected Husky setup', () => {
     const packageJson = JSON.stringify({
       scripts: { prepare: 'husky' },
@@ -13175,6 +13202,27 @@ export default { define: { RULES: JSON.stringify(rules) } };
       );
     },
   );
+
+  it.each([
+    ['object', `export default { staged: { '*.md': 'vp fmt' } };\n`],
+    ['function', `export default () => ({ staged: { '*.md': 'vp fmt' } });\n`],
+  ])('keeps package.json rules when an exported %s already has staged rules', (_, viteConfig) => {
+    const pkg = {
+      scripts: { 'check-staged': 'lint-staged' },
+      devDependencies: { 'lint-staged': '^16.2.7', 'vite-plus': 'latest' },
+      'lint-staged': { '*.ts': 'vp check --fix' },
+    };
+    const pkgPath = writePkgAt(tmpDir, pkg);
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    const report = createMigrationReport();
+
+    expect(installGitHooks(tmpDir, true, report)).toBe(false);
+    expect(report.warnings).toEqual([expect.stringContaining('Merge the rules manually')]);
+    expect(readJson(pkgPath)).toEqual(pkg);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
+  });
 
   it.each([
     'lint-staged --config docs.json',
@@ -15719,17 +15767,20 @@ export default { ...options };
       expect(hasStandaloneOxcConfigs(workspaceInfo)).toBe(true);
       expect(hasStandaloneOxcConfigs(workspaceInfo, { includeConflicts: true })).toBe(true);
 
+      const report = createMigrationReport();
       const result = finalizeExistingVitePlusFullConfigs(workspaceInfo, {
         eslintMigrated: false,
         prettierMigrated: false,
         tsupMigrated: false,
         mergeStandaloneOxc: true,
-        report: createMigrationReport(),
+        report,
       });
 
       expect(result).toEqual({ changed: true, needsInstall: false });
-      expect(fs.existsSync(oxlintPath)).toBe(false);
       expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain('"no-console": "warn"');
+      // As in a first migration, any mention of the file keeps it on disk after the merge.
+      expect(report.warnings).toEqual([expect.stringContaining('Kept .oxlintrc.json')]);
+      expect(fs.readFileSync(oxlintPath, 'utf8')).toBe(oxlintContent);
     }
   });
 

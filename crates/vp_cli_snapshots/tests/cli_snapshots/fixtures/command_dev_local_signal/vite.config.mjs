@@ -1,5 +1,6 @@
 function reportListening(server) {
-  server.httpServer.once('listening', () => {
+  // Vitest runs its Vite server without an HTTP server.
+  server.httpServer?.once('listening', () => {
     const { port } = server.httpServer.address();
     console.log(`listening ${port} ${process.pid}`);
     // A caller that forks the launcher keeps its IPC channel.

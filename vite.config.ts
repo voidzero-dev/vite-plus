@@ -111,6 +111,7 @@ export default defineConfig({
           'ecosystem-ci/**/*',
           'evals/**/*.ts',
           'packages/*/build.ts',
+          'packages/cli/build/**/*.ts',
           'packages/tools/**/*.ts',
         ],
         rules: {

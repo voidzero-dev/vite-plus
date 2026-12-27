@@ -13,6 +13,7 @@ import {
   HELPER_MODULE_NAME,
   loadOxcNode,
   rejectLostFieldName,
+  reportLoads,
   resolveWithOxcNode,
   withFlush,
 } from './script-hooks.ts';
@@ -46,14 +47,22 @@ export const initialize: InitializeHook<{
   // environment snapshot in the hooks thread.
   oxcNode.initializeLoader(data.tsconfig.path, data.tsconfig.source);
   oxcNode.setTransformDeps(data.transformDeps);
+  // The switch is per thread, as in `script-preload.ts`.
+  oxcNode.setImportGlob(true);
   const port = data.watchPort;
   if (port) {
     port.unref();
     const sink = (message: unknown) => port.postMessage(message);
     watchHooks = {
       resolve: withFlush(resolveHook, sink, oxcNode.takeWatchDependencies),
-      // Only a load expands globs.
-      load: withFlush(loadHook, sink, oxcNode.takeWatchDependencies, oxcNode.takeWatchGlobs),
+      // Only a load expands globs. It also reports the file before it loads it, as in
+      // `script-preload.ts`.
+      load: withFlush(
+        reportLoads(loadHook, sink),
+        sink,
+        oxcNode.takeWatchDependencies,
+        oxcNode.takeWatchGlobs,
+      ),
     };
     oxcNode.enableWatchReport();
   }

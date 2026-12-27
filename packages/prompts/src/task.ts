@@ -28,7 +28,16 @@ export const tasks = async (tasks: Array<Task>, opts?: CommonOptions) => {
 
     const s = spinner(opts);
     s.start(task.title);
-    const result = await task.task(s.message.bind(s));
-    s.stop(result || task.title);
+    try {
+      const result = await task.task(s.message.bind(s));
+      s.stop(result || task.title);
+    } catch (error) {
+      try {
+        s.error(task.title);
+      } catch {
+        // The output failed as well. The caller needs the error of the task.
+      }
+      throw error;
+    }
   }
 };

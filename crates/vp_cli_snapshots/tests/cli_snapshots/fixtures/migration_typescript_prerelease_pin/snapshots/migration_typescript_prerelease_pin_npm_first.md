@@ -1,6 +1,6 @@
 # migration_typescript_prerelease_pin_npm_first
 
-A first migration replaces the direct vite dependency with the core alias, so it must also upgrade the typescript@7.1.1-rc pin that core rejects. The workspace member has its own typescript@7.1.0-beta install, which a clean install must replace with the upgraded compiler. A second migration then changes nothing.
+A first migration replaces the direct vite dependency with the core alias, so it must also upgrade the typescript@7.1.1-rc pin that the core of Vite+ 1.12.0 rejected. The workspace member has its own typescript@7.1.0-beta install, which a clean install must replace with the upgraded compiler. A second migration then changes nothing.
 
 ## `npm install --ignore-scripts`
 
@@ -63,7 +63,7 @@ migration-typescript-prerelease-pin-npm@ <workspace>
 -- lib@ -> ./packages/lib
 | `-- typescript@7.1.2 deduped
 -- typescript@7.1.2
-`-- vite@npm:@voidzero-dev/vite-plus-core@<version>
+`-- vite-plus@<version>
   `-- typescript@7.1.2 deduped
 ```
 
