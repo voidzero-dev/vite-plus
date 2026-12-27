@@ -78,22 +78,6 @@ export const VITE_PLUS_OVERRIDE_PACKAGES: Record<string, string> = process.env.V
     };
 
 /**
- * Package-name patterns the migrator exempts from a package manager's
- * "minimum release age" gate (pnpm `minimumReleaseAgeExclude` / Yarn
- * `npmPreapprovedPackages`).
- *
- * Vite+ pins `vitest` to an exact, sometimes freshly published version, and the
- * in-tree `@vitest/*` siblings install transitively at that same version, so an
- * age gate would otherwise quarantine the Vite+-managed family and break
- * `vp install`. The `@vitest/*` glob also covers the optional `@vitest/browser-*`
- * peers the migrator pins for browser projects. This does NOT pin or manage any
- * package — it only lets the chosen versions through the user's gate, including
- * the `@vitest/coverage-*` version the coverage guard asks the user to align to
- * the bundled vitest.
- */
-export const VITEST_AGE_GATE_EXEMPT_PACKAGES = ['vitest', '@vitest/*'] as const;
-
-/**
  * When VP_FORCE_MIGRATE is set, force full dependency rewriting
  * even for projects already using vite-plus. Used by ecosystem CI to
  * override dependencies with locally built tgz packages.
@@ -141,9 +125,8 @@ export const DEFAULT_ENVS = {
   NODE_PACKAGE_MANAGER: 'vite-plus',
 } as const;
 
-// Env var set while `vite.config.ts` is loaded only to read a config block, not
-// to run the Vite pipeline. `lazyPlugins` skips the user's plugin factory while
-// it is `'1'`. Single source of truth shared by `withConfigMetadataResolution`
-// (in-process) and the oxlint/oxfmt resolvers (which load the config in
-// a subprocess).
+// Env var that the oxlint/oxfmt resolvers set for their subprocess, which loads
+// `vite.config.ts` only to read a config block, not to run the Vite pipeline.
+// `lazyPlugins` skips the user's plugin factory while it is `'1'`. In-process
+// reads use `withConfigMetadataResolution` instead, which does not set it.
 export const CONFIG_METADATA_ENV = 'VP_RESOLVING_CONFIG_METADATA';

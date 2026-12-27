@@ -18,12 +18,15 @@ pub struct ScriptRewriteConfig {
     pub(crate) source_command: &'static str,
     /// The `vp` subcommand to emit (e.g. `"fmt"`, `"lint"`).
     pub(crate) target_subcommand: &'static str,
-    /// Boolean flags to strip (consumed alone, e.g. `"--cache"`).
+    /// Boolean flags to strip (consumed alone, e.g. `"--cache"`), also in their
+    /// `--flag=true` and `--flag=false` forms.
     pub(crate) boolean_flags: &'static [&'static str],
     /// Value flags to strip (consume the next token, e.g. `"--config"`).
     pub(crate) value_flags: &'static [&'static str],
     /// Flags to convert to a different flag.
     pub(crate) flag_conversions: &'static [FlagConversion],
+    /// Whether to leave a command unchanged, given whether it is part of a pipe.
+    pub(crate) keeps_command: fn(&mut ast::SimpleCommand, bool) -> bool,
 }
 
 // Shell keywords after which a newline is cosmetic (not a statement terminator).
@@ -32,8 +35,12 @@ const SHELL_CONTINUATION_KEYWORDS: &[&str] = &["then", "do", "else", "elif", "in
 /// Rewrite a shell script: find `source_command`, rename to `vp <subcommand>`,
 /// strip tool-specific flags, and normalize the output.
 pub fn rewrite_script(script: &str, config: &ScriptRewriteConfig) -> String {
-    let rewritten_bunx =
-        rewrite_bunx_commands(script, |inner| rewrite_direct_script(inner, config));
+    let rewritten_bunx = rewrite_simple_commands(script, |cmd, is_piped| {
+        !(config.keeps_command)(cmd, is_piped)
+            && rewrite_bunx_in_simple_command(cmd, &mut |inner| {
+                rewrite_direct_script(inner, config)
+            })
+    });
     rewrite_direct_script(&rewritten_bunx, config)
 }
 
@@ -45,7 +52,7 @@ pub(crate) fn rewrite_pack_flags(script: &str) -> String {
 }
 
 fn rewrite_direct_pack_flags(script: &str) -> String {
-    rewrite_simple_commands(script, |cmd| {
+    rewrite_simple_commands(script, |cmd, _| {
         let words = collect_launched_command_words(cmd);
         let [command, subcommand, args @ ..] = words.as_slice() else {
             return false;
@@ -78,10 +85,12 @@ fn rewrite_direct_pack_flags(script: &str) -> String {
 }
 
 fn rewrite_direct_script(script: &str, config: &ScriptRewriteConfig) -> String {
-    rewrite_simple_commands(script, |cmd| rewrite_in_simple_command(cmd, config))
+    rewrite_simple_commands(script, |cmd, is_piped| {
+        !(config.keeps_command)(cmd, is_piped) && rewrite_in_simple_command(cmd, config)
+    })
 }
 
-fn parse_program(script: &str) -> Option<ast::Program> {
+pub(crate) fn parse_program(script: &str) -> Option<ast::Program> {
     brush_parser::Parser::new(script.as_bytes(), &brush_parser::ParserOptions::default())
         .parse_program()
         .ok()
@@ -91,7 +100,7 @@ fn parse_program(script: &str) -> Option<ast::Program> {
 /// same command traversal and formatting repairs for brush-parser's output.
 fn rewrite_simple_commands(
     script: &str,
-    mut visitor: impl FnMut(&mut ast::SimpleCommand) -> bool,
+    mut visitor: impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> String {
     let Some(mut program) = parse_program(script) else {
         return script.to_owned();
@@ -102,9 +111,10 @@ fn rewrite_simple_commands(
     collapse_newlines(&normalize_pipe_spacing(&program.to_string()))
 }
 
-fn visit_simple_commands(
+/// Call `visitor` with each command and whether it is part of a pipe.
+pub(crate) fn visit_simple_commands(
     program: &mut ast::Program,
-    visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
+    visitor: &mut impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> bool {
     let mut changed = false;
     for command in &mut program.complete_commands {
@@ -115,7 +125,7 @@ fn visit_simple_commands(
 
 fn visit_compound_list(
     list: &mut ast::CompoundList,
-    visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
+    visitor: &mut impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> bool {
     let mut changed = false;
     for item in &mut list.0 {
@@ -126,7 +136,7 @@ fn visit_compound_list(
 
 fn visit_and_or_list(
     list: &mut ast::AndOrList,
-    visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
+    visitor: &mut impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> bool {
     let mut changed = visit_pipeline(&mut list.first, visitor);
     for and_or in &mut list.additional {
@@ -141,21 +151,23 @@ fn visit_and_or_list(
 
 fn visit_pipeline(
     pipeline: &mut ast::Pipeline,
-    visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
+    visitor: &mut impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> bool {
+    let is_piped = pipeline.seq.len() > 1;
     let mut changed = false;
     for cmd in &mut pipeline.seq {
-        changed |= visit_command(cmd, visitor);
+        changed |= visit_command(cmd, is_piped, visitor);
     }
     changed
 }
 
 fn visit_command(
     cmd: &mut ast::Command,
-    visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
+    is_piped: bool,
+    visitor: &mut impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> bool {
     match cmd {
-        ast::Command::Simple(simple) => visitor(simple),
+        ast::Command::Simple(simple) => visitor(simple, is_piped),
         ast::Command::Compound(ast::CompoundCommand::ExtendedTest(test), Some(redirects)) => {
             // brush-parser joins `]]` and its redirects without spaces.
             // Use SimpleCommand's formatter for this parsed node so it inserts
@@ -180,12 +192,12 @@ fn visit_command(
 
 fn visit_compound_command(
     cmd: &mut ast::CompoundCommand,
-    visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
+    visitor: &mut impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> bool {
     match cmd {
         ast::CompoundCommand::BraceGroup(bg) => visit_compound_list(&mut bg.list, visitor),
         ast::CompoundCommand::Subshell(sub) => visit_compound_list(&mut sub.list, visitor),
-        ast::CompoundCommand::Coprocess(coproc) => visit_command(&mut coproc.body, visitor),
+        ast::CompoundCommand::Coprocess(coproc) => visit_command(&mut coproc.body, false, visitor),
         ast::CompoundCommand::IfClause(if_cmd) => {
             let mut changed = visit_compound_list(&mut if_cmd.condition, visitor);
             changed |= visit_compound_list(&mut if_cmd.then, visitor);
@@ -361,6 +373,19 @@ fn parse_single_simple_command(script: &str) -> Option<ast::SimpleCommand> {
     }
 }
 
+/// The words of a command that runs `program`, also through `cross-env` or `bunx`.
+pub(crate) fn words_of_command(cmd: &ast::SimpleCommand, program: &str) -> Option<Vec<String>> {
+    let words = collect_launched_command_words(cmd);
+    let runs_program = words.first().is_some_and(|word| word.value == program)
+        || find_bunx_invocations(cmd).iter().any(|invocation| {
+            words.iter().any(|word| {
+                matches!(word.position, CommandWordPosition::Suffix(index) if index == invocation.target_suffix_index)
+                    && word.value == program
+            })
+        });
+    runs_program.then(|| words.into_iter().map(|word| word.value).collect())
+}
+
 fn rewrite_bunx_in_simple_command(
     cmd: &mut ast::SimpleCommand,
     rewrite_inner: &mut impl FnMut(&str) -> String,
@@ -412,7 +437,9 @@ pub(crate) fn rewrite_bunx_commands(
     script: &str,
     mut rewrite_inner: impl FnMut(&str) -> String,
 ) -> String {
-    rewrite_simple_commands(script, |cmd| rewrite_bunx_in_simple_command(cmd, &mut rewrite_inner))
+    rewrite_simple_commands(script, |cmd, _| {
+        rewrite_bunx_in_simple_command(cmd, &mut rewrite_inner)
+    })
 }
 
 fn make_suffix_word(value: &str) -> ast::CommandPrefixOrSuffixItem {
@@ -467,6 +494,12 @@ fn rewrite_in_cross_env(cmd: &mut ast::SimpleCommand, config: &ScriptRewriteConf
     true
 }
 
+/// Whether `val` is a boolean flag, alone or with an explicit `=true`/`=false`.
+fn is_boolean_flag(val: &str, config: &ScriptRewriteConfig) -> bool {
+    let name = val.strip_suffix("=true").or_else(|| val.strip_suffix("=false")).unwrap_or(val);
+    config.boolean_flags.contains(&name)
+}
+
 /// Strip tool-specific flags from the suffix, starting at `start_idx`.
 /// Items before `start_idx` are kept unconditionally.
 /// Also applies flag conversions defined in the config.
@@ -500,7 +533,7 @@ fn strip_flags_from_suffix(
             let val = w.value.as_str();
 
             // Boolean flags: strip just this token
-            if config.boolean_flags.contains(&val) {
+            if is_boolean_flag(val, config) {
                 continue;
             }
 
@@ -640,6 +673,7 @@ mod tests {
             boolean_flags: &["--cache"],
             value_flags: &[],
             flag_conversions: &[],
+            keeps_command: |_, _| false,
         };
         for (input, expected) in [
             ("coproc eslint --cache .", "coproc vp lint ."),

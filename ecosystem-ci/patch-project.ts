@@ -152,6 +152,17 @@ if (project === 'vinext') {
     }
     await writeFile(testPath, updated, 'utf8');
   }
+
+  // Oxc 0.164 removes object properties that the code never reads. This test
+  // logs only `image.src` and then looks for the image dimensions in the output.
+  // Log the whole object. Remove this patch once vinext does the same.
+  const imageTestPath = join(repoRoot, 'tests', 'static-image-emission.test.ts');
+  const imageTest = await readFile(imageTestPath, 'utf8');
+  const patchedImageTest = imageTest.replace('console.log(image.src)', 'console.log(image)');
+  if (patchedImageTest === imageTest) {
+    throw new Error(`vinext patch: \`console.log(image.src)\` not found in ${imageTestPath}`);
+  }
+  await writeFile(imageTestPath, patchedImageTest, 'utf8');
 }
 
 if (project === 'dify') {
@@ -226,11 +237,11 @@ const vitestOverrides = {
   '@vitest/coverage-istanbul': VITEST_VERSION,
 };
 
-// E2E intentionally installs just-published toolchain packages (e.g.
-// @oxlint/migrate during `vp migrate`, freshly bumped @oxc-project/runtime
-// during `vp install`). Disable pnpm's minimumReleaseAge gate so a same-day
-// publish does not fail with ERR_PNPM_NO_MATURE_MATCHING_VERSION. pnpm >= 10.6
-// only reads the PNPM_CONFIG_* spelling; older pnpm reads the lowercase form.
+// E2E intentionally installs just-published toolchain packages (e.g. a freshly
+// bumped @oxc-project/runtime during `vp install`). Disable pnpm's
+// minimumReleaseAge gate so a same-day publish does not fail with
+// ERR_PNPM_NO_MATURE_MATCHING_VERSION. pnpm >= 10.6 only reads the
+// PNPM_CONFIG_* spelling; older pnpm reads the lowercase form.
 //
 // Projects that retain `resolutionMode: time-based` are the exception: defining
 // a minimumReleaseAge (even 0, via any env spelling) activates pnpm's

@@ -8,6 +8,7 @@ use crate::{
     eslint::rewrite_eslint_script,
     prettier::rewrite_prettier_script,
     script_rewrite::{rewrite_bunx_commands, rewrite_pack_flags},
+    vite_command::move_vite_command,
 };
 
 // Marker to replace "cross-env " before ast-grep processing
@@ -29,9 +30,16 @@ fn rewrite_script(script: &str, rules: &[RuleConfig<SupportLang>]) -> String {
 
     // Step 2: Rewrite commands behind bunx only when their inner command
     // matches an active rule, then process ordinary commands.
-    let rewritten_bunx =
-        rewrite_bunx_commands(&preprocessed, |inner| ast_grep::apply_loaded_rules(inner, rules));
-    let result = rewrite_pack_flags(&ast_grep::apply_loaded_rules(&rewritten_bunx, rules));
+    let rewrites_vite = rules.iter().any(|rule| rule.id == "replace-vite-subcommand");
+    let apply_rules = |script: &str| {
+        if rewrites_vite {
+            ast_grep::apply_loaded_rules(&move_vite_command(script), rules)
+        } else {
+            ast_grep::apply_loaded_rules(script, rules)
+        }
+    };
+    let rewritten_bunx = rewrite_bunx_commands(&preprocessed, apply_rules);
+    let result = rewrite_pack_flags(&apply_rules(&rewritten_bunx));
 
     // Step 3: Replace cross-env marker back with "cross-env " (only if we replaced it)
 
@@ -263,6 +271,46 @@ mod tests {
             ("vite --version", "vp --version"),
             ("vite build && serve dist", "vp build && serve dist"),
             ("npx vite serve", "npx vite serve"),
+            // Vite also accepts the command after its options
+            ("vite --mode production build", "vp build --mode production"),
+            (
+                "vue-tsc && NODE_ENV=x vite -c \"my config.ts\" --emptyOutDir build --outDir out && serve",
+                "vue-tsc && NODE_ENV=x vp build -c \"my config.ts\" --emptyOutDir --outDir out && serve",
+            ),
+            ("vite --base=/app/ -m=x 'build' ./site", "vp build --base=/app/ -m=x ./site"),
+            (
+                "vite --base \"/my app/\" --mode $(node mode.js) build",
+                "vp build --base \"/my app/\" --mode $(node mode.js)",
+            ),
+            ("vite --port 4173 preview", "vp preview --port 4173"),
+            ("vite --host --port 3000 serve", "vp dev --host --port 3000"),
+            ("vite --force dev", "vp dev --force"),
+            ("vite --watch build dev", "vp build --watch dev"),
+            ("vite --watch true --mode 0 build>log", "vp build --watch true --mode 0 >log"),
+            ("vite --mode x build; vite --mode y build", "vp build --mode x; vp build --mode y"),
+            ("vite --mode x \\\n  build", "vp build --mode x \\\n "),
+            ("vite >log build", "vp build >log"),
+            ("vite --base= --clearScreen=false build", "vp build --base= --clearScreen=false"),
+            ("vite --bypassLock build", "vp build --bypassLock"),
+            ("vite -m=测试 --version build", "vp build -m=测试 --version"),
+            ("cross-env A=1 vite --mode x build", "cross-env A=1 vp build --mode x"),
+            ("bunx --bun vite --mode x build", "bunx --bun vp build --mode x"),
+            // Here `build` is the value of an option, a folder, or another command's argument
+            ("vite --mode build", "vp dev --mode build"),
+            ("vite --mode x --open build", "vp dev --mode x --open build"),
+            ("vite --strictPort build", "vp dev --strictPort build"),
+            ("vite --mode x ./build", "vp dev --mode x ./build"),
+            ("vite --mode x ./site build", "vp dev --mode x ./site build"),
+            ("vite --mode x -- build", "vp dev --mode x -- build"),
+            ("vite --mode x '\"build\"'", "vp dev --mode x '\"build\"'"),
+            ("vite -m=w false build", "vp dev -m=w false build"),
+            ("vite --mode= build", "vp dev --mode= build"),
+            ("vite --base='' build", "vp dev --base='' build"),
+            ("vite --clearScreen=0 build", "vp dev --clearScreen=0 build"),
+            ("vite --strictPort=preview build", "vp dev --strictPort=preview build"),
+            ("vite --mode x optimize", "vp dev --mode x optimize"),
+            ("vite --port $(node port.js preview 1)", "vp dev --port $(node port.js preview 1)"),
+            ("echo vite --mode x build", "echo vite --mode x build"),
         ] {
             let actual = rewrite_script(input, &rules);
             assert_eq!(actual, expected, "{input}");

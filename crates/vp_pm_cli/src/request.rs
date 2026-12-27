@@ -204,7 +204,10 @@ impl HttpClient {
         .retry(
             ExponentialBuilder::default()
                 .with_jitter()
-                .with_min_delay(Duration::from_millis(self.min_delay))
+                .with_min_delay(vp_shared::retry_min_delay(
+                    url,
+                    Duration::from_millis(self.min_delay),
+                ))
                 .with_max_times(self.max_times),
         )
         .await
@@ -265,7 +268,10 @@ impl HttpClient {
         .retry(
             ExponentialBuilder::default()
                 .with_jitter()
-                .with_min_delay(Duration::from_millis(self.min_delay))
+                .with_min_delay(vp_shared::retry_min_delay(
+                    url,
+                    Duration::from_millis(self.min_delay),
+                ))
                 .with_max_times(self.max_times),
         )
         .when(|error| !is_not_found(error))
@@ -333,7 +339,10 @@ impl HttpClient {
         .retry(
             ExponentialBuilder::default()
                 .with_jitter()
-                .with_min_delay(Duration::from_millis(self.min_delay))
+                .with_min_delay(vp_shared::retry_min_delay(
+                    url,
+                    Duration::from_millis(self.min_delay),
+                ))
                 .with_max_times(self.max_times),
         )
         .await;
@@ -547,7 +556,10 @@ pub(crate) async fn download_and_extract_tgz(
         .retry(
             ExponentialBuilder::default()
                 .with_jitter()
-                .with_min_delay(Duration::from_millis(500))
+                .with_min_delay(vp_shared::retry_min_delay(
+                    download.url,
+                    Duration::from_millis(500),
+                ))
                 .with_max_times(3),
         )
         .when(is_retryable_download_error)

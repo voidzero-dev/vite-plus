@@ -131,13 +131,12 @@ Finished in <duration> on 1 file with <n> rules using <n> threads.
 VITE+ - The Unified Toolchain for the Web
 
 ▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
-◆ ✔ Merged .oxlintrc.json into vite.config.mjs
 ● Formatting code...
 ● Code formatted
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
 ✓ Dependencies installed in <duration>
-• 2 config updates applied
+• 3 config updates applied
 ```
 
 ## `vpt print-file vite.config.mjs`
@@ -145,7 +144,6 @@ VITE+ - The Unified Toolchain for the Web
 The owner references its fields at the top level
 
 ```
-// vp migrate: merged .oxlintrc.json (776c7037d8d471e35fd2209aa88a3a33).
 import oxlintConfig1 from "./.oxlintrc.js";
 export default {
   fmt: {},

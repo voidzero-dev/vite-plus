@@ -13,13 +13,14 @@ import type {
   ScriptRunnerCommandRewrite,
   ScriptRunnerDetectionOptions,
   ScriptRunnerMigration,
+  ScriptRunnerMigrationOptions,
 } from '../migrator.ts';
 import {
   detectScriptRunnerProject,
   migrateScriptRunnerToVpx,
   prepareTsNodeRun,
   rewriteScriptRunnerCommand,
-  typescriptScriptKeepReason,
+  typescriptScriptProblems,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 
@@ -165,10 +166,10 @@ const TS_NODE_RUNNER: ScriptRunnerMigration = {
     return undefined;
   },
   prepareRun: (args, context) => prepareTsNodeRun(args, context),
-  scriptKeepReason(cwd, script) {
-    const reason = typescriptScriptKeepReason(cwd, script, 'ts-node');
-    if (reason) {
-      return reason;
+  scriptKeepReason(cwd, script, load) {
+    const problems = typescriptScriptProblems(cwd, script, load);
+    if (problems.format) {
+      return problems.format;
     }
     if (cwd !== undefined && !/[*?[{]/.test(script)) {
       try {
@@ -187,7 +188,7 @@ const TS_NODE_RUNNER: ScriptRunnerMigration = {
         return `\`${script}\` cannot be read or parsed, so vp migrate cannot check its CommonJS interop`;
       }
     }
-    return undefined;
+    return problems.names;
   },
   detectKeptUses: true,
 };
@@ -208,8 +209,9 @@ export function migrateTsNodeToVpx(
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
   report?: MigrationReport,
+  options?: ScriptRunnerMigrationOptions,
 ) {
-  const result = migrateScriptRunnerToVpx(TS_NODE_RUNNER, rootDir, packages, report);
+  const result = migrateScriptRunnerToVpx(TS_NODE_RUNNER, rootDir, packages, report, options);
   if (report && result.scriptsChanged) {
     report.tsNodeMigrated = true;
   }

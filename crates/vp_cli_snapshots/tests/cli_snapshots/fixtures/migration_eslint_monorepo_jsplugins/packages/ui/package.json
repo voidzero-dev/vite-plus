@@ -1,0 +1,8 @@
+{
+  "name": "@test/ui",
+  "devDependencies": {
+    "eslint": "^9.0.0",
+    "eslint-plugin-kumo": "^1.0.0",
+    "eslint-plugin-vue": "^10.0.0"
+  }
+}

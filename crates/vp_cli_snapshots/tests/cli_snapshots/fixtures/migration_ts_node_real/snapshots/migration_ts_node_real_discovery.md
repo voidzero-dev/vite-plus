@@ -45,6 +45,9 @@ VITE+ - The Unified Toolchain for the Web
 ! Warnings:
   - Kept ts-node in package.json scripts "register": the Node.js preload needs the ts-node config pinned explicitly; set TS_NODE_PROJECT to its file path before migrating.
   - Kept the ts-node devDependency in package.json: `scripts` in package.json still uses ts-node.
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json`

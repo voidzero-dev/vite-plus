@@ -30,6 +30,11 @@ package c is built with the entry and outDir from its own pack block
 package d is built with the entry of its esm format
 
 
+## `vpt stat-file packages/e/dist/main.mjs --assert file`
+
+package e is built with the entry from its config function
+
+
 ## `vpt stat-file dist --assert missing`
 
 the entry-less root is not built

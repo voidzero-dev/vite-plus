@@ -1,0 +1,16 @@
+{
+  "name": "system-npm-launcher",
+  "private": true,
+  "scripts": {
+    "runtime": "node runtime.mjs",
+    "nested": "npm run --silent runtime",
+    "nested-vp": "vp exec npm run --silent runtime",
+    "prepare": "node runtime.mjs"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "22.23.4"
+    }
+  }
+}

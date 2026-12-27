@@ -14,3 +14,11 @@ steps = [
   { argv = ["vpt", "print-file", "packages/only-oxlint/vite.config.ts"], comment = "check only-oxlint vite.config.ts", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "packages/only-oxlint/.oxlintrc.json", "--assert-not", "file"], comment = "check only-oxlint .oxlintrc.json is removed", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_monorepo_root_warning_strict"
+vp = "global"
+steps = [
+  { argv = ["vpt", "json-edit", ".oxlintrc.json", "rules.camelcase", '"error"'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--strict"], comment = "the summary lists the warning about the workspace root, and strict mode exits with code 1" },
+]

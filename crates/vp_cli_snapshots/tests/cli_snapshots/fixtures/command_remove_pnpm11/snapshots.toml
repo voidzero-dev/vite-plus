@@ -3,7 +3,6 @@ name = "command_remove_pnpm11"
 vp = "global"
 skip-platforms = ["windows"]
 steps = [
-  { argv = ["vp", "remove", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "remove"], comment = "should error because no packages specified", continue-on-failure = true },
   { argv = ["vp", "remove", "testnpm2", "-D"], comment = "should error when remove not exists package from dev dependencies" },
   { argv = ["vpt", "print-file", "package.json"], continue-on-failure = true },

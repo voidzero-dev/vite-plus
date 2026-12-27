@@ -1,0 +1,17 @@
+[[case]]
+name = "vp_pack_auto_tracked_env"
+vp = "local"
+comment = """
+A cached `vp pack` script gets the variables that match its env prefixes from
+the task runner, and the runner adds them to the cache key. As in a direct run,
+a variable takes precedence over the same variable in `envFile`.
+"""
+steps = [
+  { argv = ["vp", "run", "build"], comment = "first build", envs = [["VITE_PACK_FOO", "pack-1"], ["APP_FOO", "app-1"], ["CJS_FOO", "cjs-1"]] },
+  { argv = ["vpt", "print-file", "dist/default/index.mjs"], comment = "the default prefixes" },
+  { argv = ["vpt", "print-file", "dist/custom/index.mjs"], comment = "pack.envPrefix" },
+  { argv = ["vpt", "print-file", "dist/custom/index.cjs"], comment = "the envPrefix of one format" },
+  { argv = ["vp", "run", "build"], comment = "same env, cache hit", envs = [["VITE_PACK_FOO", "pack-1"], ["APP_FOO", "app-1"], ["CJS_FOO", "cjs-1"]] },
+  { argv = ["vp", "run", "build"], comment = "an env under a custom prefix changed, cache miss", envs = [["VITE_PACK_FOO", "pack-1"], ["APP_FOO", "app-2"], ["CJS_FOO", "cjs-1"]] },
+  { argv = ["vpt", "print-file", "dist/custom/index.mjs"], comment = "the new value is in the bundle" },
+]

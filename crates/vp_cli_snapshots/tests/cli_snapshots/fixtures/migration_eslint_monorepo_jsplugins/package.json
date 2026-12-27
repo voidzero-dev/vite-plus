@@ -1,0 +1,8 @@
+{
+  "name": "migration-eslint-monorepo-jsplugins",
+  "devDependencies": {
+    "eslint": "^9.0.0",
+    "vite": "^7.0.0"
+  },
+  "packageManager": "pnpm@10.18.0"
+}

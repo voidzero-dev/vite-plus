@@ -85,7 +85,7 @@ a failed install exits with 1 and keeps the changes
 ■
 ● You may need to run "vp install" manually in <workspace>
 ◇ Re-applied ./generators/add-missing-workspace-dep to .
-✗ Dependencies were not installed
+✗ Dependencies were not installed (exit code 1)
 → Review: git status --short && git diff
 → Undo: git stash --include-untracked
 ```

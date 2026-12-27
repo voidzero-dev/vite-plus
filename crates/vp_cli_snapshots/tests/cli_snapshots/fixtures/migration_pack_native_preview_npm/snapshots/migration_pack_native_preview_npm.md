@@ -1,6 +1,6 @@
 # migration_pack_native_preview_npm
 
-The library inherits the root CLI. After `npm ci`, core must load the upgraded compiler while a tool keeps its own TypeScript 5 dependency.
+The library inherits the root CLI. After `npm ci`, `vp pack` must load the upgraded compiler while a tool keeps its own TypeScript 5 dependency.
 
 ## `npm pack ./compiler-tool --ignore-scripts`
 
@@ -22,6 +22,9 @@ VITE+ - The Unified Toolchain for the Web
     typescript         → 7.1.2
 ✓ Dependencies installed in <duration>
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `npm ci --ignore-scripts`

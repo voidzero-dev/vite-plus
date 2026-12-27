@@ -1,0 +1,21 @@
+{
+  "degit": {
+    "name": "degit",
+    "dist-tags": {
+      "latest": "0.0.0"
+    },
+    "versions": {
+      "0.0.0": {
+        "name": "degit",
+        "version": "0.0.0",
+        "bin": {
+          "degit": "index.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/degit/-/degit-0.0.0.tgz",
+          "integrity": "sha512-ljNOrW3k4WyKD+Rh/STS2EIf0U3v3V5CrxrtcC9Oii+npDurroOA4fyzYySMDGoeqQR28wfpbrHWtorV5yc+ww=="
+        }
+      }
+    }
+  }
+}

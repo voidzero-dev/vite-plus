@@ -1,0 +1,6 @@
+#!/bin/sh
+if [ "${1-}" = "--version" ]; then
+  echo 10.18.0
+else
+  echo "system pnpm, running on: $(node)"
+fi

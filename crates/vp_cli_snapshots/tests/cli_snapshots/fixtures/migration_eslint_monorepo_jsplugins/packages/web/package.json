@@ -1,0 +1,8 @@
+{
+  "name": "@test/web",
+  "devDependencies": {
+    "eslint": "^9.0.0",
+    "eslint-plugin-acme": "^1.0.0",
+    "vite": "^7.0.0"
+  }
+}

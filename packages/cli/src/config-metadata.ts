@@ -1,47 +1,19 @@
 // Kept apart from define-config.ts, which imports Vite at the top level, so a
 // command that imports resolve-vite-config.ts but only looks up config files
 // (for example `vp create`) does not load Vite at startup.
-import { CONFIG_METADATA_ENV } from './utils/constants.ts';
-
-// Number of in-flight `withConfigMetadataResolution` calls, and the marker
-// value captured before the first one set it. The marker stays set until the
-// LAST overlapping resolution finishes (e.g. several package configs resolved
-// concurrently in a monorepo), so an async config that reaches `lazyPlugins`
-// while any metadata resolution is still pending is not mistaken for a build.
-let configMetadataDepth = 0;
-let configMetadataSavedValue: string | undefined;
+import { rawConfigScope } from './raw-config-scope.ts';
 
 /**
  * Run a config-metadata resolution (a `resolveConfig` call that loads the
- * user's config purely to read a non-plugin block) with the metadata marker
- * set, so any `lazyPlugins` evaluated during it skips the plugin factory.
+ * user's config purely to read a non-plugin block) in the metadata scope, so
+ * any `lazyPlugins` evaluated during it skips the plugin factory.
  *
- * The marker is scoped in time, not by command name: it is set only while at
- * least one resolution is in flight (ref-counted so overlapping/nested
- * resolutions compose) and the prior value is restored afterwards. By the time
- * the task runner spawns a child (a verbatim `vp run` build, a `vp exec`
- * child), the marker is already gone, so those builds correctly load plugins.
- * Keying on the resolution itself — rather than guessing from the command
- * name — also means command aliases (`vp format`) and not-yet-known commands
- * all load plugins.
+ * The scope follows the async calls that `fn` starts and is shared by the ESM
+ * and CommonJS copies of vite-plus. A build that runs in the same process at
+ * the same time stays outside it and loads its plugins. The scope does not
+ * reach child processes: resolvers for tools that load the config in their own
+ * process set `CONFIG_METADATA_ENV` instead.
  */
-export async function withConfigMetadataResolution<T>(fn: () => Promise<T>): Promise<T> {
-  if (configMetadataDepth === 0) {
-    configMetadataSavedValue = process.env[CONFIG_METADATA_ENV];
-    process.env[CONFIG_METADATA_ENV] = '1';
-  }
-  configMetadataDepth++;
-  try {
-    return await fn();
-  } finally {
-    configMetadataDepth--;
-    if (configMetadataDepth === 0) {
-      if (configMetadataSavedValue === undefined) {
-        delete process.env[CONFIG_METADATA_ENV];
-      } else {
-        process.env[CONFIG_METADATA_ENV] = configMetadataSavedValue;
-      }
-      configMetadataSavedValue = undefined;
-    }
-  }
+export function withConfigMetadataResolution<T>(fn: () => Promise<T>): Promise<T> {
+  return rawConfigScope.run('metadata', fn);
 }

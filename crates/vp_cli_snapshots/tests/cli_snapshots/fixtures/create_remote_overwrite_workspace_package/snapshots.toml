@@ -1,0 +1,16 @@
+# The fake `degit` CLI writes a small project, so the case needs no Git host.
+[[case]]
+name = "create_remote_overwrite_workspace_package"
+vp = "local"
+comment = "Vite+ sets up the new project also when the user removes the files of an existing package first."
+steps = [
+  { argv = ["vp", "create", "github:vp-test/template", "--interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "old"], interactions = [
+    { "expect-milestone" = "select:select:0" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "select:select:0" },
+    { "write-key" = "down" },
+    { "expect-milestone" = "select:select:1" },
+    { "write-key" = "enter" },
+  ] },
+  { argv = ["vpt", "print-file", "packages/old/package.json"], comment = "the migration changes the project of the template" },
+]

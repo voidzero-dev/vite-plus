@@ -47,7 +47,7 @@ Build:
 Manage Dependencies:
   add                        Add packages to dependencies
   remove, rm, un, uninstall  Remove packages from dependencies
-  update, up                 Update packages to their latest versions
+  update, up                 Update packages
   dedupe                     Deduplicate dependencies by removing older versions
   outdated                   Check for outdated packages
   list, ls                   List installed packages

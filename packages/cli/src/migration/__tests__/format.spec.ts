@@ -10,6 +10,12 @@ import type { FormatRunner } from '../format.ts';
 import { canFormatWithOxfmt, collectChangedFormatPaths, formatMigratedProject } from '../format.ts';
 import { createMigrationReport } from '../report.ts';
 
+const runOxfmt: FormatRunner = async (cwd, _interactive, paths) => {
+  const oxfmt = fileURLToPath(new URL('./bin/oxfmt', import.meta.resolve('oxfmt/package.json')));
+  execFileSync(process.execPath, [oxfmt, ...(paths ?? [])], { cwd, stdio: 'pipe' });
+  return { status: 'formatted', exitCode: 0, durationMs: 0 };
+};
+
 describe('formatMigratedProject', () => {
   it('formats the project root', async () => {
     const format = vi.fn<FormatRunner>().mockResolvedValue({
@@ -31,11 +37,16 @@ describe('formatMigratedProject', () => {
       }),
     ).resolves.toBe(true);
     expect(collectPaths).toHaveBeenCalledWith('/project', excludedPaths);
-    expect(format).toHaveBeenCalledWith('/project', false, ['package.json', 'vite.config.ts'], {
-      silent: false,
-      command: process.execPath,
-      commandArgs: [...process.execArgv, path.resolve(process.cwd(), process.argv[1])],
-    });
+    expect(format).toHaveBeenCalledWith(
+      '/project',
+      false,
+      ['--no-error-on-unmatched-pattern', 'package.json', 'vite.config.ts'],
+      {
+        silent: false,
+        command: process.execPath,
+        commandArgs: [...process.execArgv, path.resolve(process.cwd(), process.argv[1])],
+      },
+    );
     expect(report.warnings).toEqual([]);
   });
 
@@ -58,14 +69,19 @@ describe('formatMigratedProject', () => {
             .mockResolvedValue(['package.json']),
         }),
       ).resolves.toBe(true);
-      expect(format).toHaveBeenCalledWith('/different/project', false, ['package.json'], {
-        silent: false,
-        command: process.execPath,
-        commandArgs: [
-          ...process.execArgv,
-          path.resolve(process.cwd(), './packages/cli/src/migration/bin.ts'),
-        ],
-      });
+      expect(format).toHaveBeenCalledWith(
+        '/different/project',
+        false,
+        ['--no-error-on-unmatched-pattern', 'package.json'],
+        {
+          silent: false,
+          command: process.execPath,
+          commandArgs: [
+            ...process.execArgv,
+            path.resolve(process.cwd(), './packages/cli/src/migration/bin.ts'),
+          ],
+        },
+      );
     } finally {
       process.argv[1] = originalCliEntry;
     }
@@ -88,7 +104,7 @@ describe('formatMigratedProject', () => {
     // A single spawn with all 5000 paths would risk E2BIG; it must be batched.
     expect(format.mock.calls.length).toBeGreaterThan(1);
     // Every path is still formatted exactly once across the batches.
-    expect(format.mock.calls.flatMap((call) => call[2])).toEqual(paths);
+    expect(format.mock.calls.flatMap((call) => call[2]?.slice(1))).toEqual(paths);
     expect(report.warnings).toEqual([]);
   });
 
@@ -102,6 +118,21 @@ describe('formatMigratedProject', () => {
     ).resolves.toBe(true);
     expect(format).not.toHaveBeenCalled();
     expect(report.warnings).toEqual([]);
+  });
+
+  it('succeeds when Oxfmt supports none of the changed files', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-migrate-format-npmrc-'));
+    try {
+      fs.writeFileSync(path.join(root, '.npmrc'), 'min-release-age=7\n');
+      await expect(
+        formatMigratedProject(root, false, createMigrationReport(), {
+          format: runOxfmt,
+          collectPaths: () => Promise.resolve(['.npmrc']),
+        }),
+      ).resolves.toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.each(['git', 'no-git'])('preserves standalone Renovate configs (%s)', async (mode) => {
@@ -119,14 +150,8 @@ describe('formatMigratedProject', () => {
       }
       fs.writeFileSync(path.join(root, 'package.json'), '{"name":"demo"}');
 
-      const oxfmt = fileURLToPath(
-        new URL('./bin/oxfmt', import.meta.resolve('oxfmt/package.json')),
-      );
       const formatted = await formatMigratedProject(root, false, createMigrationReport(), {
-        format: async (cwd, _interactive, paths) => {
-          execFileSync(process.execPath, [oxfmt, ...(paths ?? [])], { cwd, stdio: 'pipe' });
-          return { status: 'formatted', exitCode: 0, durationMs: 0 };
-        },
+        format: runOxfmt,
       });
       expect(formatted).toBe(true);
       for (const file of configs) {

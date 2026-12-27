@@ -1,6 +1,6 @@
 use vp_shared::EnvConfig;
 
-use crate::{Error, PackageManagerType};
+use crate::{Error, PackageManagerType, load_config};
 
 pub type PackageManagerSpec = (PackageManagerType, String, Option<String>);
 
@@ -27,6 +27,22 @@ pub fn package_manager_override() -> Result<Option<PackageManagerSpec>, Error> {
         .filter(|spec| !spec.is_empty())
         .map(parse_package_manager_spec)
         .transpose()
+}
+
+/// The version for a package manager that only a lockfile or its config file selected: the one
+/// in `VP_PACKAGE_MANAGER`, or else the one set with `vp env default`.
+pub async fn version_for_lockfile(
+    kind: PackageManagerType,
+) -> Result<Option<(String, Option<String>)>, Error> {
+    let spec = match package_manager_override()? {
+        Some(spec) if spec.0 == kind => Some(spec),
+        _ => load_config()
+            .await?
+            .default_package_manager_version_for(kind)
+            .map(|version| parse_package_manager_spec(&vt_str::format!("{kind}@{version}")))
+            .transpose()?,
+    };
+    Ok(spec.map(|(_, version, hash)| (version, hash)))
 }
 
 #[cfg(test)]

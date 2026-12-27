@@ -1,0 +1,9 @@
+[[case]]
+name = "pack_workspace_config_function"
+vp = "local"
+comment = "Config functions of the root and of a package read `rootConfig` in a workspace build, as in tsdown."
+steps = [
+  { argv = ["vp", "pack"], snapshot = false },
+  { argv = ["vpt", "list-dir", "dist"], comment = "the root builds as a package of its own workspace" },
+  { argv = ["vpt", "list-dir", "packages/a/dist"], comment = "package a builds the entry of the root config" },
+]

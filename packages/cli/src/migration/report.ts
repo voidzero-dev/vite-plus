@@ -12,6 +12,13 @@ export interface DependencyVersionChange {
   to: string;
 }
 
+/** A devDependency `name` in the package at `dir` that these JS plugins need as a peer. */
+export interface EslintPeer {
+  dir: string;
+  name: string;
+  plugins: Array<string>;
+}
+
 export interface MigrationReport {
   createdViteConfigCount: number;
   mergedConfigCount: number;
@@ -29,6 +36,8 @@ export interface MigrationReport {
   preservedUpstreamVitestImportFileCount: number;
   rewrittenImportErrors: Array<{ path: string; message: string }>;
   eslintMigrated: boolean;
+  /** ESLint packages that stay because Oxlint JS plugins need them as peers. */
+  eslintPeers: Array<EslintPeer>;
   prettierMigrated: boolean;
   tsupMigrated: boolean;
   tsxMigrated: boolean;
@@ -68,6 +77,7 @@ export function createMigrationReport(): MigrationReport {
     preservedUpstreamVitestImportFileCount: 0,
     rewrittenImportErrors: [],
     eslintMigrated: false,
+    eslintPeers: [],
     tsupMigrated: false,
     tsxMigrated: false,
     oxnodeMigrated: false,
@@ -85,6 +95,16 @@ export function createMigrationReport(): MigrationReport {
     warnings: [],
     manualSteps: [],
   };
+}
+
+export function hasMigrationWarnings(report: MigrationReport): boolean {
+  return report.warnings.length > 0 || report.pendingBuilds.length > 0;
+}
+
+export function applyMigrationExitCode(report: MigrationReport, strict = false): void {
+  if (strict && hasMigrationWarnings(report)) {
+    process.exitCode ||= 1;
+  }
 }
 
 export function addMigrationWarning(report: MigrationReport | undefined, warning: string) {

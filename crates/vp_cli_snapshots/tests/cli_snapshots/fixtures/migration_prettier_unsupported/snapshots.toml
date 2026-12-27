@@ -22,3 +22,31 @@ steps = [
   ["vpt", "print-file", "index.js"],
   ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "missing"],
 ]
+
+[[case]]
+name = "migration_prettier_kept_fmt_settings"
+vp = "global"
+comment = "Prettier options that need a manual merge into the `fmt` settings. The suggested command must not format with Oxfmt."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  ["vpt", "rm", ".prettierrc.yml"],
+  { argv = ["vpt", "write-file", ".prettierrc.json", '{ "semi": false }'], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { fmt: { singleQuote: true } }"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "latest"], snapshot = false },
+  ["vp", "migrate", "--full", "--no-interactive", "--no-agent"],
+  { argv = ["vp", "check", "--fix", "--no-fmt"], comment = "the suggested command" },
+  ["vpt", "print-file", "index.js"],
+]
+
+[[case]]
+name = "migration_prettier_unsupported_hook"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent"], snapshot = false },
+  { argv = ["git", "add", "index.js"], snapshot = false },
+  { argv = ["vp", "staged"], comment = "the hook leaves formatting to the Prettier that stays" },
+  ["vpt", "print-file", "index.js"],
+]

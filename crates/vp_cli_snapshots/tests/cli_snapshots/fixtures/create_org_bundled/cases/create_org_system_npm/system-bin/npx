@@ -1,0 +1,2 @@
+#!/bin/sh
+exec node "$VP_HOME/js_runtime/node/24.22.1/lib/node_modules/npm/bin/npx-cli.js" "$@"

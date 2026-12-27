@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "npm bundled with the selected node"

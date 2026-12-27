@@ -5,6 +5,7 @@ pub use vp_cli_help::{
     HelpDoc, HelpRow, HelpSection, accent, accent_command, print_help_doc, render_heading,
     render_help_doc,
 };
+use vp_shared::env_vars;
 
 fn row(label: &'static str, description: &'static str) -> HelpRow {
     HelpRow { label: label.into(), description: vec![description.into()] }
@@ -187,7 +188,8 @@ fn strip_ansi(value: &str) -> String {
 }
 
 fn parse_clap_help_to_doc(raw_help: &str) -> Option<HelpDoc> {
-    let normalized = raw_help.replace("\r\n", "\n");
+    // Clap adds this hint to long help, but vp renders the same help for `-h` and `--help`.
+    let normalized = raw_help.replace("\r\n", "\n").replace(" (see a summary with '-h')", "");
     let lines: Vec<String> = normalized.lines().map(strip_ansi).collect();
     let usage_index = lines.iter().position(|line| line.starts_with("Usage: "))?;
     let usage = lines[usage_index].trim_start_matches("Usage: ").trim().to_string();
@@ -231,8 +233,10 @@ fn parse_clap_help_to_doc(raw_help: &str) -> Option<HelpDoc> {
             _ => vec![],
         };
 
-        let row_sections =
-            matches!(title.as_str(), "Arguments" | "Options" | "Commands" | "Subcommands");
+        let row_sections = matches!(
+            title.as_str(),
+            "Arguments" | "Options" | "Commands" | "Subcommands" | "Environment"
+        );
         if row_sections {
             let rows = if matches!(title.as_str(), "Commands" | "Subcommands") {
                 parse_command_rows(&body)
@@ -324,7 +328,7 @@ pub fn top_level_help_doc() -> HelpDoc {
                 vec![
                     row("add", "Add packages to dependencies"),
                     row("remove, rm, un, uninstall", "Remove packages from dependencies"),
-                    row("update, up", "Update packages to their latest versions"),
+                    row("update, up", "Update packages"),
                     row("dedupe", "Deduplicate dependencies by removing older versions"),
                     row("outdated", "Check for outdated packages"),
                     row("list, ls", "List installed packages"),
@@ -386,6 +390,20 @@ fn env_help_doc() -> HelpDoc {
                     row(
                         "list-remote, ls-remote",
                         "List available versions from component registries",
+                    ),
+                ],
+            ),
+            section_rows(
+                "Environment",
+                vec![
+                    row(env_vars::VP_NODE_VERSION, "Override the Node.js version (e.g. 22)"),
+                    row(
+                        env_vars::VP_PACKAGE_MANAGER,
+                        "Select the package manager for vp commands (e.g. pnpm@10)",
+                    ),
+                    row(
+                        "VP_ENV_FORBIDDEN=1",
+                        "Disable Vite+ management of Node.js and package managers",
                     ),
                 ],
             ),
@@ -622,6 +640,19 @@ mod tests {
             ["Possible values:", "- nvmrc:        .nvmrc", "- node-version: .node-version"]
         );
         assert_eq!(rows[1].label, "--force");
+    }
+
+    #[test]
+    fn long_help_does_not_advertise_a_shorter_summary() {
+        let raw_help =
+            crate::cli::try_parse_args_from(["vp", "env", "use", "--help"].map(String::from))
+                .unwrap_err()
+                .to_string();
+
+        let doc = parse_clap_help_to_doc(&raw_help).unwrap();
+        let output = render_help_doc(&doc);
+        assert!(output.contains("Print help"));
+        assert!(!output.contains("see a summary"), "{output}");
     }
 
     #[test]

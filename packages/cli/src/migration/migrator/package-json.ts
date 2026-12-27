@@ -20,6 +20,7 @@ import {
   pruneLegacyWrapperAliases,
   removeManagedVitestEntry,
   scriptRulesYamlForPackage,
+  scriptsNeedTsdown,
   setDirectViteEdge,
 } from '../migrator.ts';
 import type { DependencyBag, PackageJsonDependencyField } from './shared.ts';
@@ -31,7 +32,6 @@ import {
   OPT_IN_BROWSER_PROVIDERS,
   OXLINT_PLUGINS_PACKAGE,
   packageOwnsOxlintApi,
-  bundledPackagesToRemove,
   removeBundledDevDependencies,
   VITEST_BROWSER_DEP_NAMES,
   VITEST_IS_MANAGED_OVERRIDE,
@@ -51,7 +51,9 @@ interface PackageJsonRewriteOptions {
   requiredVitestPeer?: boolean;
   // Includes catalog entries added for sibling packages.
   catalogAdditions?: ReadonlySet<string>;
-  retainedBrowserPackages?: ReadonlySet<string>;
+  retainedBundledPackages?: ReadonlySet<string>;
+  // A workspace package without its own tsdown runs the one in the root.
+  keepTsdown?: boolean;
 }
 
 export function rewritePackageJson(
@@ -71,7 +73,8 @@ export function rewritePackageJson(
     retainedVitestModule = false,
     requiredVitestPeer = false,
     catalogAdditions = new Set(),
-    retainedBrowserPackages,
+    retainedBundledPackages,
+    keepTsdown = false,
   }: PackageJsonRewriteOptions = {},
 ): Record<string, string | Array<string>> | null {
   if (pkg.scripts) {
@@ -194,7 +197,9 @@ export function rewritePackageJson(
   if (pkg.devDependencies?.[OXLINT_PLUGINS_PACKAGE] !== undefined && !packageOwnsOxlintApi(pkg)) {
     needVitePlus = true;
   }
-  if (removeBundledDevDependencies(pkg, bundledPackagesToRemove(retainedBrowserPackages))) {
+  if (
+    removeBundledDevDependencies(pkg, retainedBundledPackages, keepTsdown || scriptsNeedTsdown(pkg))
+  ) {
     needVitePlus = true;
   }
   // Official opt-in providers remain project dependencies. Align their versions

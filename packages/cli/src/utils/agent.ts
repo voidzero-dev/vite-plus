@@ -134,14 +134,9 @@ export async function selectAgentTargets({
     const selectedAgentIds = await multiselect({
       message: 'Which coding agent instruction files should Vite+ create?',
       // Keep CLAUDE.md available for explicit --agent values and existing projects.
-      options: AGENTS.values()
-        .filter((option) => option.id !== 'claude')
-        .map((option) => ({
-          label: option.label,
-          value: option.id,
-          hint: option.hint,
-        }))
-        .toArray(),
+      options: AGENTS.flatMap(({ id, label, hint }) =>
+        id === 'claude' ? [] : [{ label, value: id, hint }],
+      ),
       initialValues: [AGENT_DEFAULT_ID],
       required: false,
     });

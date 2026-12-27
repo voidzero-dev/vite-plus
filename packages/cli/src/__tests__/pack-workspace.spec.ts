@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { InlineConfig, UserConfig } from 'vite/pack';
+import type { InlineConfig, UserConfig } from '#tsdown';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { expandWorkspaceConfigs } from '../pack-workspace.js';
@@ -231,6 +231,28 @@ describe('expandWorkspaceConfigs', () => {
     const [a, b] = configs.toSorted((x, y) => (x.cwd ?? '').localeCompare(y.cwd ?? ''));
     expect(a).toMatchObject({ outDir: 'dist', dts: false });
     expect(b).toMatchObject({ entry: ['src/main.ts'], outDir: 'lib', dts: false });
+  });
+
+  it('passes the resolved root config to the package config loader', async () => {
+    const root = createProject({
+      'package.json': packageJson('root'),
+      'packages/a/package.json': packageJson('a'),
+      'packages/a/src/index.ts': 'export const a = 1;',
+    });
+    const rootConfigs: Array<UserConfig | undefined> = [];
+
+    await expandWorkspaceConfigs(
+      { cwd: path.relative(process.cwd(), root), workspace: ['packages/*'], format: 'esm' },
+      {
+        flags: { format: 'cjs' },
+        loadPackageConfigs: async (_dir, rootConfig) => {
+          rootConfigs.push(rootConfig);
+          return [];
+        },
+      },
+    );
+
+    expect(rootConfigs).toEqual([expect.objectContaining({ cwd: root, format: 'cjs' })]);
   });
 
   it('lets CLI flags win over the package pack block', async () => {

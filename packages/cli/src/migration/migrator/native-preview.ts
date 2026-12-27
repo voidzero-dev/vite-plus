@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { getMajor, isRangeSubset, normalizeRange, satisfies } from 'verkit';
+import { coerce, getMajor, isRangeSubset, normalizeRange, satisfies } from 'verkit';
 
 import {
   classifyNativePreviewPackConfig,
@@ -32,11 +32,10 @@ const PREVIEW = '@typescript/native-preview';
 const INSTALL_FIELDS = ['devDependencies', 'dependencies', 'optionalDependencies'] as const;
 type Project = { dir: string; file: string; pkg: DependencyBag };
 
-// A pnpm workspace can list the root itself as a member (`packages: ['.']`).
 function readProjects(
   workspace: Pick<WorkspaceInfoOptional, 'rootDir' | 'packages'>,
 ): Array<Project> {
-  return [...new Set(getWorkspaceProjectPaths(workspace))].flatMap((dir) => {
+  return getWorkspaceProjectPaths(workspace).flatMap((dir) => {
     const file = path.join(dir, 'package.json');
     const pkg = readPackageJsonIfExists(file);
     return pkg ? [{ dir, file, pkg }] : [];
@@ -207,7 +206,7 @@ function realpath(dir: string): string {
   }
 }
 
-// The TypeScript that the installed core loads. `fromRoot` means that core finds
+// The TypeScript that the installed CLI loads. `fromRoot` means that it finds
 // TypeScript in the root `node_modules`, where a root dependency selects it.
 type InstalledCompiler = { fromRoot: boolean; path?: string; version?: string };
 
@@ -248,25 +247,32 @@ function findInstalled(
   }
 }
 
-// Returns nothing until the CLI and core are installed for the package in `dir`.
+// The package that contains tsdown resolves the compiler. Older CLIs loaded tsdown
+// from core, through the `vite` alias or through the package name of core.
+function findPackerDir(vitePlus: { path: string; pkg: JsonObject }): string | undefined {
+  if (isObjectValue(vitePlus.pkg.imports) && '#tsdown' in vitePlus.pkg.imports) {
+    return vitePlus.path;
+  }
+  const vite = findInstalled(vitePlus.path, 'vite');
+  return vite?.pkg.name === VITE_PLUS_CORE_NAME
+    ? vite.path
+    : findInstalled(vitePlus.path, VITE_PLUS_CORE_NAME)?.path;
+}
+
+// Returns nothing until the package that loads the compiler is installed for `dir`.
 function installedCompiler(dir: string, root: Project): InstalledCompiler | undefined {
   const vitePlus = findInstalled(dir, 'vite-plus');
   if (!vitePlus) {
     return undefined;
   }
-  // Follow the `vite/pack` import. Older CLIs depended on core by its package name.
-  const vite = findInstalled(vitePlus.path, 'vite');
-  const core =
-    vite?.pkg.name === VITE_PLUS_CORE_NAME
-      ? vite
-      : findInstalled(vitePlus.path, VITE_PLUS_CORE_NAME);
-  if (!core) {
+  const packer = findPackerDir(vitePlus);
+  if (!packer) {
     return undefined;
   }
-  const typescript = findInstalled(core.path, 'typescript');
+  const typescript = findInstalled(packer, 'typescript');
   const version = typescript?.pkg.version;
   return {
-    // Without a TypeScript, core would also find one that the root installs.
+    // Without a TypeScript, the packer would also find one that the root installs.
     fromRoot: !typescript || typescript.modules === path.join(realpath(root.dir), 'node_modules'),
     path: typescript?.path,
     version: typeof version === 'string' ? version : undefined,
@@ -345,7 +351,7 @@ function classicCompilerReason(
     };
   }
   let unchecked = false;
-  // Each package that resolves the root TypeScript shares it with core.
+  // Each package that resolves the root TypeScript shares it with the CLI.
   const target = installed?.fromRoot ? installed.path : undefined;
   for (const project of projects) {
     const { dir, file, pkg } = project;
@@ -369,7 +375,7 @@ function classicCompilerReason(
     } else if (!target) {
       continue;
     }
-    // A hoisted tool can load core's TypeScript even if the package that
+    // A hoisted tool can load the CLI's TypeScript even if the package that
     // declares the tool has a private compiler.
     const check = classicCompilerTool(project, installed?.path);
     unchecked ||= sharesCompiler && check.unchecked;
@@ -385,14 +391,14 @@ function classicCompilerReason(
 
 // `vp migrate` in Vite+ 1.10 and 1.11 pinned these TypeScript prereleases and
 // removed the preview dependency, so `migrateNativePreviewPack` skips the package.
-// A project that adopts Vite+ can also pin them. Core no longer accepts them as
-// peers: with a direct `vite` alias to core, npm rejects every later install that
-// runs without `--force`. The target version is the stable release of the same
+// A project that adopts Vite+ can also pin them. The core of Vite+ 1.12.0 did not
+// accept them as peers: with a direct `vite` alias to core, npm rejected every later
+// install without `--force`. The target version is the stable release of the same
 // TypeScript 7.1 line.
 const TYPESCRIPT_PRERELEASE_PINS: ReadonlySet<string> = new Set(['7.1.0-beta', '7.1.1-rc']);
 
 /**
- * Upgrade the exact TypeScript prereleases that core no longer accepts as peers.
+ * Upgrade the exact TypeScript prereleases that older migrations pinned.
  * Returns the directories of the changed packages.
  */
 export function upgradeTypeScriptPrereleasePins(
@@ -457,16 +463,20 @@ export function migrateNativePreviewPack(
     const owner = declaresPreview(project) ? project : rootProvider;
     return pack ? [{ project, pack, owner }] : [];
   });
-  // A member can declare TypeScript 7 while its hoisted core loads TypeScript 6.
+  // A member can declare TypeScript 7 while its hoisted CLI loads TypeScript 6.
   // Check for preview use before relying on the pre-install compiler guess.
   if (!packs.some(({ pack, owner }) => owner && pack.kind !== 'classic')) {
     return { changed, warnings };
   }
-  // The new node_modules layout can hoist core to a different compiler.
+  // The new node_modules layout can give the CLI a different compiler.
   if (options.convertYarnPnp) {
     return { changed, warnings, deferred: true };
   }
   const rootTypeScript = typeScriptSpec(root);
+  const suppliesDeclaredPeers =
+    workspace.packageManager === PackageManager.pnpm ||
+    (workspace.packageManager === PackageManager.yarn &&
+      coerce(workspace.packageManagerVersion)?.major !== 1);
   // Each compiler under review, and the first config that put it under review.
   const reviewCompiler = new Map<Project, string>();
   const retainPreview = new Set<Project>();
@@ -480,15 +490,15 @@ export function migrateNativePreviewPack(
   let unresolvedCompiler = false;
 
   for (const { project, pack, owner } of packs) {
-    // pnpm gives core the TypeScript of the package that declares `vite-plus`, with
-    // each of its linkers. With npm, Yarn and Bun, core loads the TypeScript that
-    // Node finds from core's directory: the root TypeScript, unless a nearer one
-    // exists. A member's core has no directory before the install, so that
-    // decision waits.
+    // pnpm and modern Yarn give the CLI the TypeScript of the package that declares
+    // `vite-plus`, with each of their linkers. An older CLI on disk does not show
+    // this, because it had no `typescript` peer. With npm, Bun and Yarn 1, the CLI
+    // loads the TypeScript that Node finds from its directory: the root TypeScript,
+    // unless a nearer one exists. A member's CLI has no directory before the install,
+    // so that decision waits.
     const cliProvider: Project = installField(project.pkg, 'vite-plus') ? project : root;
-    const pnpm = workspace.packageManager === PackageManager.pnpm;
-    const installed = pnpm ? undefined : installedCompiler(project.dir, root);
-    unresolvedCompiler ||= !installed && cliProvider !== root && !pnpm;
+    const installed = suppliesDeclaredPeers ? undefined : installedCompiler(project.dir, root);
+    unresolvedCompiler ||= !installed && cliProvider !== root && !suppliesDeclaredPeers;
     const compiler: Project = installed?.fromRoot ? root : cliProvider;
     if (pack.kind === 'classic') {
       if (!classicPacks.has(compiler)) {
@@ -548,7 +558,7 @@ export function migrateNativePreviewPack(
     }
   }
   // An upgrade could break a tool whose manifest is not installed yet, or change
-  // a compiler that core does not load.
+  // a compiler that the CLI does not load.
   if ((unchecked || unresolvedCompiler) && options.deferUnchecked) {
     return { changed: false, warnings: [], deferred: true };
   }

@@ -36,14 +36,17 @@ runs:
 
     # Compute the shared input hash before builds modify files
     # (packages/cli/package.json is modified by syncTestPackageExports during build-ts).
+    # Only the native cache steps read the hash and the key.
     - uses: ./.github/actions/compute-native-cache-input-hash
       id: native-cache-inputs
+      if: inputs.skip-native != 'true'
       with:
         profile: ${{ inputs.profile }}
 
     # Include the documentation origin so preview binaries cannot reuse release links.
     - name: Compute NAPI binding cache key
       id: cache-key
+      if: inputs.skip-native != 'true'
       shell: bash
       run: |
         DOCS_ORIGIN_HASH=$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(process.env.VITE_PLUS_DOCS_ORIGIN || "https://viteplus.dev").digest("hex").slice(0, 16))')
@@ -175,7 +178,14 @@ runs:
     - name: Build NAPI bindings (non-Linux targets)
       if: steps.native.outputs.build == 'true' && !contains(inputs.target, 'linux') && inputs.skip-binding != 'true'
       shell: bash
-      run: pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET"
+      run: |
+        args=(--profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET")
+        # Test builds use the committed types, which the Linux GNU job checks.
+        # Type generation makes Cargo rebuild the cached Rolldown crates.
+        if [[ "$INPUTS_PROFILE" == ci ]]; then
+          args+=(--binary-only)
+        fi
+        pnpm --filter=vite-plus build-native "${args[@]}"
       env:
         INPUTS_TARGET: ${{ inputs.target }}
         INPUTS_PROFILE: ${{ inputs.profile }}

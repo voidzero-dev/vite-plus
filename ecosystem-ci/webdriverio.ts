@@ -1,4 +1,4 @@
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -41,6 +41,18 @@ export async function prepareWebdriverioProject(
   }
 
   if (project === 'sqlocal') {
+    // One client deletes or overwrites the database while other clients are
+    // connected. sqlocal does not wait for them to close the OPFS file, which
+    // throws NoModificationAllowedError. Their queries also fail with "Driver
+    // not initialized" until they reconnect. The patch fixes both in sqlocal.
+    // It also replaces fixed sleeps in three tests with waits on the state that
+    // the tests check.
+    // Remove when upstream synchronizes connected clients.
+    execFileSync('git', ['apply', join(import.meta.dirname, 'sqlocal-connected-clients.patch')], {
+      cwd: root,
+      stdio: 'inherit',
+    });
+
     // This test creates and exports four databases sequentially. Its explicit
     // 1.5/3-second timeout can expire on CI and overrides --testTimeout.
     // Remove when upstream allows enough time for these browser operations.
@@ -83,36 +95,6 @@ export async function prepareWebdriverioProject(
 \t\t\t\t}
 
 \t\t\t\tawait client2.destroy();`,
-    );
-
-    // This case exports two databases and overwrites one three times. Allow
-    // enough time for OPFS I/O instead of using the one-second suite default.
-    await replaceOnce(
-      join(root, 'test', 'overwrite-database-file.test.ts'),
-      "it('should replace the contents of a database', async () => {",
-      "it('should replace the contents of a database', { timeout: type === 'opfs' ? 5000 : undefined }, async () => {",
-    );
-
-    // A peer query can arrive after the close broadcast but before reconnect.
-    // Wait for the peer's overwrite notification before checking its onInit state.
-    // Remove these patches when upstream synchronizes the peer query.
-    await replaceOnce(
-      join(root, 'test', 'overwrite-database-file.test.ts'),
-      'const db2 = new SQLocal({ databasePath, onInit });',
-      `const onConnect = vi.fn();
-\t\t\t\tconst db2 = new SQLocal({ databasePath, onInit, onConnect });`,
-    );
-    await replaceOnce(
-      join(root, 'test', 'overwrite-database-file.test.ts'),
-      `results.push(result3);
-\t\t\t\tconst [{ foreign_keys: result4 }] = await db2.sql\`PRAGMA foreign_keys\`;`,
-      `results.push(result3);
-\t\t\t\tif (type !== 'memory') {
-\t\t\t\t\tawait vi.waitFor(() => {
-\t\t\t\t\t\texpect(onConnect).toHaveBeenCalledWith('overwrite');
-\t\t\t\t\t});
-\t\t\t\t}
-\t\t\t\tconst [{ foreign_keys: result4 }] = await db2.sql\`PRAGMA foreign_keys\`;`,
     );
 
     // Vitest 5's browser server does not run the SQLocal plugin's middleware.

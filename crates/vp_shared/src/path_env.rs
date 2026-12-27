@@ -149,6 +149,17 @@ impl ToolPathEnv {
         Some(paths)
     }
 
+    /// Set these values for the current process.
+    ///
+    /// Only call before spawning threads or when no other threads access the
+    /// process environment.
+    pub fn apply_to_process(self) {
+        for (key, value) in self.into_envs() {
+            // SAFETY: Caller ensures exclusive environment access, as for PATH initialization.
+            unsafe { env::set_var(key, value) };
+        }
+    }
+
     pub fn into_envs(self) -> [(&'static str, OsString); 2] {
         [
             ("PATH", self.path),
@@ -172,10 +183,7 @@ pub fn prepend_tools_to_path_env(
 ) -> io::Result<()> {
     let mut env = ToolPathEnv::from_env();
     env.prepend(dir, tools, options)?;
-    for (key, value) in env.into_envs() {
-        // SAFETY: Caller ensures exclusive environment access, as for PATH initialization.
-        unsafe { std::env::set_var(key, value) };
-    }
+    env.apply_to_process();
     Ok(())
 }
 

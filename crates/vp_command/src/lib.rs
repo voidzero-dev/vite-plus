@@ -13,20 +13,28 @@ use std::{
     process::{ExitStatus, Stdio},
 };
 
+#[cfg(feature = "fspy")]
 use bitflags::bitflags;
 use tokio::process::Command;
 use vp_error::Error;
-use vt_path::{AbsolutePath, AbsolutePathBuf, RelativePathBuf};
+#[cfg(feature = "fspy")]
+use vt_path::RelativePathBuf;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 
+#[cfg(windows)]
+mod child_job;
 mod external_tool;
 mod ps1_shim;
 
+#[cfg(windows)]
+pub use child_job::run_in_place;
 pub use external_tool::{
     ExternalToolQuery, FirstPathMatch, classify_first_path_match, find_external_tool,
     is_global_package, is_managed_install,
 };
 pub use ps1_shim::{is_in_node_modules_bin, rewrite_cmd_to_powershell};
 
+#[cfg(feature = "fspy")]
 bitflags! {
     /// File-system operations observed for one path.
     ///
@@ -41,6 +49,7 @@ bitflags! {
 }
 
 /// Result of running a command with fspy tracking.
+#[cfg(feature = "fspy")]
 #[derive(Debug)]
 pub struct FspyCommandResult {
     /// The termination status of the command.
@@ -129,7 +138,8 @@ pub fn build_command(bin_path: &AbsolutePath, cwd: &AbsolutePath) -> Command {
 ///
 /// On Unix, saves the terminal state before spawning the child process and restores
 /// it after the child exits, and ignores SIGINT meanwhile. On Windows, Ctrl+C is ignored
-/// meanwhile (`ConsoleCtrlGuard`), so this process waits for the child's own cleanup.
+/// meanwhile (`ConsoleCtrlGuard`), so this process waits for the child's own cleanup, and
+/// the child ends when this process is terminated (`ChildJob`).
 pub async fn execute_with_terminal_guard(mut cmd: Command) -> Result<ExitStatus, Error> {
     // Save terminal state and ignore SIGINT (Unix) or Ctrl+C (Windows) until the child exits.
     #[cfg(unix)]
@@ -138,7 +148,49 @@ pub async fn execute_with_terminal_guard(mut cmd: Command) -> Result<ExitStatus,
     let _guard = ConsoleCtrlGuard::install();
 
     let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+    #[cfg(windows)]
+    let _job = child.raw_handle().and_then(child_job::ChildJob::assign);
     child.wait().await.map_err(|e| Error::Anyhow(e.into()))
+}
+
+/// Execute a command as [`execute_with_terminal_guard`] does, and forward SIGTERM to it.
+///
+/// For a process that is PID 1. The kernel discards a signal that PID 1 does not
+/// handle, so `docker stop` would wait for its timeout and then kill the container.
+#[cfg(unix)]
+pub async fn execute_forwarding_sigterm(mut cmd: Command) -> Result<ExitStatus, Error> {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let _guard = TerminalStateGuard::save(nix::libc::STDIN_FILENO);
+    // Listen before the spawn, so that no signal is lost.
+    let mut sigterm = signal(SignalKind::terminate()).map_err(|e| Error::Anyhow(e.into()))?;
+    let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+    loop {
+        tokio::select! {
+            status = child.wait() => return status.map_err(|e| Error::Anyhow(e.into())),
+            _ = sigterm.recv() => {
+                if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+                    // This fails only if the child is gone, and then `wait` returns.
+                    let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
+                }
+            }
+        }
+    }
+}
+
+/// Replace this process with the command, which keeps the process ID.
+///
+/// Returns only when the replacement fails. On success no destructor runs, and a
+/// child that this process started becomes a child of the new program.
+#[cfg(unix)]
+pub fn exec_in_place(mut cmd: Command) -> Error {
+    use std::os::unix::process::CommandExt;
+
+    Error::Anyhow(cmd.as_std_mut().exec().into())
 }
 
 /// Build a `tokio::process::Command` for shell execution.
@@ -228,6 +280,7 @@ where
 /// # Returns
 ///
 /// Returns a `FspyCommandResult` containing the exit status and path accesses.
+#[cfg(feature = "fspy")]
 pub async fn run_command_with_fspy<I, S>(
     bin_name: &str,
     args: I,
@@ -288,24 +341,16 @@ where
             fspy::PathAccess::RenameTarget(_) | fspy::PathAccess::Mkdir(_) => continue,
         };
         let path = tracked_path.to_path();
-        let Some(abs_path) = AbsolutePath::new(&path) else {
+        // The command has already run, so an invalid path must not make it fail.
+        let Some(Ok(Some(relative_path))) =
+            AbsolutePath::new(&path).map(|abs_path| abs_path.strip_prefix(cwd))
+        else {
             continue;
         };
-        let relative_path = match abs_path.strip_prefix(cwd) {
-            Ok(Some(relative_path)) if !relative_path.as_str().is_empty() => {
-                tracing::debug!("stripped_path: {:?}", relative_path);
-                relative_path
-            }
-            Ok(_) => continue,
-            Err(err) => {
-                return Err(Error::InvalidRelativePath {
-                    path: err.stripped_path.into(),
-                    reason: vt_path::relative::FromPathError::InvalidPathData(
-                        err.invalid_path_data_error,
-                    ),
-                });
-            }
-        };
+        if relative_path.as_str().is_empty() {
+            continue;
+        }
+        tracing::debug!("stripped_path: {:?}", relative_path);
         path_accesses.entry(relative_path).and_modify(|existing| *existing |= mode).or_insert(mode);
     }
 
@@ -477,6 +522,51 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_forwarding_sigterm_passes_the_signal_to_the_child() {
+        use std::time::Duration;
+
+        use nix::{
+            sys::signal::{Signal, kill},
+            unistd::getpid,
+        };
+
+        let temp_dir = create_temp_dir();
+        let ready = temp_dir.path().join("ready");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("trap 'exit 7' TERM; touch \"$0\"; while :; do sleep 0.05; done")
+            .arg(&ready)
+            .kill_on_drop(true);
+        let signal_when_ready = async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // The child exists, so this process already handles SIGTERM.
+            kill(getpid(), Signal::SIGTERM).unwrap();
+        };
+        let (status, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(execute_forwarding_sigterm(cmd), signal_when_ready)
+        })
+        .await
+        .expect("the child must end on the forwarded SIGTERM");
+        assert_eq!(vp_shared::exit_code_from_status(status.unwrap()), 7);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_in_place_returns_the_error_of_a_missing_program() {
+        let temp_dir = create_temp_dir();
+        let error = exec_in_place(Command::new(temp_dir.path().join("missing")));
+        assert!(matches!(
+            error,
+            Error::Anyhow(error)
+                if error.downcast_ref::<std::io::Error>().map(std::io::Error::kind)
+                    == Some(std::io::ErrorKind::NotFound)
+        ));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn test_resolve_bin_with_relative_path_entry() {
         use std::path::PathBuf;
@@ -637,6 +727,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "fspy")]
     mod run_command_with_fspy_tests {
         use vp_shared::EnvConfig;
 
@@ -735,6 +826,36 @@ mod tests {
                 .expect("package.json should be in path accesses");
             assert!(path_access.contains(AccessMode::WRITE));
             assert!(path_access.contains(AccessMode::READ));
+        }
+
+        /// Yarn on Windows looks up `<cwd>\C:\Temp/xfs-1/bin`. A backslash in a file name
+        /// is as invalid in a relative path, and lets this test run on each platform.
+        #[tokio::test]
+        async fn test_run_command_with_fspy_ignores_invalid_relative_paths() {
+            let temp_dir = create_temp_dir();
+            let temp_dir_path =
+                AbsolutePathBuf::new(temp_dir.path().canonicalize().unwrap().to_path_buf())
+                    .unwrap();
+            let envs = HashMap::from([(
+                "PATH".to_string(),
+                std::env::var_os("PATH").unwrap_or_default().into_string().unwrap(),
+            )]);
+            let script = r"
+                const name = process.platform === 'win32' ? 'C:\\Temp/xfs-1/bin' : 'back\\slash';
+                try { fs.readFileSync(process.cwd() + path.sep + name); } catch {}
+                fs.writeFileSync(path.join(process.cwd(), 'package.json'), '{}');
+            ";
+            let result = EnvConfig::with_path_tools_async(|| {
+                run_command_with_fspy("node", ["-e", script], &envs, &temp_dir_path)
+            })
+            .await
+            .unwrap();
+            assert!(result.status.success());
+            let path_access = result
+                .path_accesses
+                .get(&RelativePathBuf::new("package.json").unwrap())
+                .expect("package.json should be in path accesses");
+            assert!(path_access.contains(AccessMode::WRITE));
         }
 
         #[tokio::test]

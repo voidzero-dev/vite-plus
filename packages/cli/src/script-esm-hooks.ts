@@ -9,7 +9,14 @@ import type { MessagePort } from 'node:worker_threads';
 import { isMainThread, MessageChannel } from 'node:worker_threads';
 
 import type { FrozenTsconfig } from '../binding/index.js';
-import { HELPER_MODULE_NAME, loadOxcNode, resolveWithOxcNode, withFlush } from './script-hooks.ts';
+import {
+  HELPER_MODULE_NAME,
+  loadOxcNode,
+  rejectLostFieldName,
+  reportLoads,
+  resolveWithOxcNode,
+  withFlush,
+} from './script-hooks.ts';
 
 const oxcNode = loadOxcNode();
 
@@ -21,8 +28,11 @@ if (!isMainThread) {
 const resolveHook: ResolveHook = (specifier, context, nextResolve) =>
   resolveWithOxcNode(oxcNode, specifier, context, nextResolve);
 
-const loadHook: LoadHook = (url, context, nextLoad) =>
-  oxcNode.load(url, context, nextLoad, HELPER_MODULE_NAME);
+const loadHook: LoadHook = async (url, context, nextLoad) => {
+  const result = await oxcNode.load(url, context, nextLoad, HELPER_MODULE_NAME);
+  rejectLostFieldName(url, result.source);
+  return result;
+};
 
 /** Under watch mode, the hooks wrapped to report what each call read or looked for. */
 let watchHooks: { resolve: ResolveHook; load: LoadHook } | undefined;
@@ -37,13 +47,22 @@ export const initialize: InitializeHook<{
   // environment snapshot in the hooks thread.
   oxcNode.initializeLoader(data.tsconfig.path, data.tsconfig.source);
   oxcNode.setTransformDeps(data.transformDeps);
+  // The switch is per thread, as in `script-preload.ts`.
+  oxcNode.setImportGlob(true);
   const port = data.watchPort;
   if (port) {
     port.unref();
     const sink = (message: unknown) => port.postMessage(message);
     watchHooks = {
       resolve: withFlush(resolveHook, sink, oxcNode.takeWatchDependencies),
-      load: withFlush(loadHook, sink, oxcNode.takeWatchDependencies),
+      // Only a load expands globs. It also reports the file before it loads it, as in
+      // `script-preload.ts`.
+      load: withFlush(
+        reportLoads(loadHook, sink),
+        sink,
+        oxcNode.takeWatchDependencies,
+        oxcNode.takeWatchGlobs,
+      ),
     };
     oxcNode.enableWatchReport();
   }

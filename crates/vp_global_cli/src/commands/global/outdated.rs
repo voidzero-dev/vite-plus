@@ -35,6 +35,9 @@ pub struct OutdatedPackage {
     /// Whether `spec` is the recorded one: neither `--latest` nor an explicit
     /// `pkg@spec` argument requested a release.
     pub follows_recorded_spec: bool,
+    /// Whether the installed package came from a folder, tarball, Git repository, or
+    /// URL. An update to an explicit `pkg@spec` replaces it even at the same version.
+    pub replaces_source: bool,
     install_id: String,
     node: String,
     bins: Vec<String>,
@@ -159,6 +162,8 @@ pub async fn get_outdated_packages(
                 // and tags win over both.
                 let query_spec = if version_spec.is_some() {
                     package.clone()
+                } else if metadata.non_registry_spec().is_some() {
+                    continue;
                 } else if latest {
                     metadata.latest_spec()
                 } else {
@@ -173,6 +178,7 @@ pub async fn get_outdated_packages(
         PackageMetadata::list_all()
             .await?
             .into_iter()
+            .filter(|package| package.non_registry_spec().is_none())
             .map(|package| {
                 let spec = if latest { package.latest_spec() } else { package.update_spec() };
                 (package, spec, !latest)
@@ -220,7 +226,9 @@ pub async fn get_outdated_packages(
         let current = aliased_version(package.alias_target().as_deref(), &current_version);
         let wanted = aliased_version(target_alias.as_deref(), &wanted_release.version);
         let latest = aliased_version(target_alias.as_deref(), &latest);
-        if current == wanted && current == latest {
+        let replaces_source =
+            mode == LookupMode::WantedOnly && package.non_registry_spec().is_some();
+        if current == wanted && current == latest && !replaces_source {
             continue;
         }
 
@@ -233,6 +241,7 @@ pub async fn get_outdated_packages(
             latest,
             spec,
             follows_recorded_spec,
+            replaces_source,
             install_id: package.install_id,
             node: package.platform.node,
             bins: package.bins,

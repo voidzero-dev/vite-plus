@@ -1,0 +1,30 @@
+[[case]]
+name = "migration_yarn_lockfile_version"
+vp = "global"
+comment = "Migrate for the Yarn version that `vp install` uses. Only Yarn 2+ supports `catalog:`."
+env = { VP_SKIP_INSTALL = "1" }
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the Yarn 1 lockfile selects Yarn 1", snapshot = false },
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
+name = "migration_yarn_lockfile_version_default"
+vp = "global"
+comment = "A default version comes before the version that the lockfile selects."
+env = { VP_SKIP_INSTALL = "1" }
+steps = [
+  { argv = ["vp", "env", "default", "yarn@4.12.0", "--no-install"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
+name = "migration_yarn_lockfile_version_override"
+vp = "global"
+comment = "`VP_PACKAGE_MANAGER` comes before the version that the lockfile selects."
+env = { VP_PACKAGE_MANAGER = "yarn@4.12.0", VP_SKIP_INSTALL = "1" }
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false },
+  ["vpt", "print-file", "package.json"],
+]

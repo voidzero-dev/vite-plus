@@ -11,6 +11,10 @@ inputs:
     description: 'Whether setup-rust should save its cache (usually only on main).'
     required: false
     default: 'false'
+  reuse-rolldown-crates:
+    description: 'Whether setup-rust should cache the pinned Rolldown crates.'
+    required: false
+    default: 'false'
   tools:
     description: >-
       Extra comma-separated taiki-e/install-action tools to install alongside
@@ -29,6 +33,7 @@ runs:
       with:
         save-cache: ${{ inputs.save-cache }}
         cache-key: ${{ inputs.cache-key }}
+        reuse-rolldown-crates: ${{ inputs.reuse-rolldown-crates }}
         components: llvm-tools
 
     - run: rustup target add x86_64-pc-windows-msvc
@@ -69,8 +74,16 @@ runs:
           llvm_codename="$(lsb_release -cs)"
           echo "deb [signed-by=/usr/share/keyrings/vp-llvm.asc] https://apt.llvm.org/$llvm_codename/ llvm-toolchain-$llvm_codename-22 main" \
             | sudo tee /etc/apt/sources.list.d/vp-llvm.list
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends clang-22
+          # The runner image already has the Ubuntu packages that clang-22 needs.
+          # Read only the LLVM index: azure.archive.ubuntu.com can take minutes
+          # to serve its 37 MB of indexes.
+          llvm_source=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/vp-llvm.list
+            -o Dir::Etc::sourceparts=-
+            -o APT::Get::List-Cleanup=0
+          )
+          sudo apt-get "${llvm_source[@]}" update
+          sudo apt-get "${llvm_source[@]}" install --yes --no-install-recommends clang-22
         fi
         /usr/lib/llvm-22/bin/clang --version
         echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"

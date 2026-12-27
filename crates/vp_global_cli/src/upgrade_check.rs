@@ -52,7 +52,7 @@ impl UpgradeCheckCache {
 }
 
 struct UpgradeCheckLock {
-    _file: File,
+    file: File,
     cache_dir: vt_path::AbsolutePathBuf,
     identity: same_file::Handle,
 }
@@ -69,6 +69,15 @@ impl UpgradeCheckLock {
         }
 
         persist_cache(&self.cache_dir, cache)
+    }
+}
+
+impl Drop for UpgradeCheckLock {
+    fn drop(&mut self) {
+        // A child process that started while the lock was held has a copy of the
+        // descriptor until its exec, and that copy keeps the lock after `file`
+        // closes. `unlock` releases the lock for every copy.
+        let _ = self.file.unlock();
     }
 }
 
@@ -123,7 +132,7 @@ fn try_acquire_lock(
         .ok()?;
     let identity = same_file::Handle::from_file(file.try_clone().ok()?).ok()?;
     file.try_lock().ok()?;
-    Some(UpgradeCheckLock { _file: file, cache_dir: cache_dir.to_absolute_path_buf(), identity })
+    Some(UpgradeCheckLock { file, cache_dir: cache_dir.to_absolute_path_buf(), identity })
 }
 
 fn now_secs() -> u64 {
@@ -335,6 +344,10 @@ pub fn should_run_for_command(args: &crate::cli::Args) -> bool {
             | crate::cli::Commands::Lint { .. }
             | crate::cli::Commands::Fmt { .. },
         ) => false,
+        // The tool replaces this process, so nothing could print the notice after it
+        // or reap the check's helper process.
+        #[cfg(unix)]
+        Some(cmd) if cmd.runs_until_stopped() => false,
         Some(cmd) => !cmd.is_quiet_or_machine_readable(),
         None => true,
     }
@@ -428,6 +441,8 @@ mod tests {
             try_acquire_lock(&dir_path, &dir_path).is_none(),
             "second process must not acquire the lock"
         );
+        // Stands in for the copy that a child process has until its exec.
+        let _copy = lock.file.try_clone().unwrap();
         drop(lock);
 
         try_acquire_lock(&dir_path, &dir_path).expect("lock should be reusable after owner exits");
@@ -615,6 +630,17 @@ mod tests {
     fn should_run_for_command_skips_excluded_and_machine_readable_commands() {
         for (args, expected) in [
             (&["build"][..], true),
+            (&["test"], true),
+            (&["pack"], true),
+            (&["test", "--mode", "dev"], true),
+            (&["test", "run", "watch"], true),
+            (&["pack", "--no-watch"], true),
+            // On Unix, a server or a watcher replaces the launcher.
+            (&["dev"], cfg!(windows)),
+            (&["preview"], cfg!(windows)),
+            (&["build", "--watch"], cfg!(windows)),
+            (&["test", "watch"], cfg!(windows)),
+            (&["pack", "--watch"], cfg!(windows)),
             (&["upgrade"], false),
             (&["install", "--silent"], false),
             (&["dlx", "-s", "pkg"], false),

@@ -1077,7 +1077,13 @@ const commandHelpDocs = {
             description:
               'Show the full detailed summary after execution; `-vv` also lists the inputs and outputs of each cached run',
           },
-          { label: '--cache', description: 'Force caching on for all tasks and scripts' },
+          {
+            label: '--cache',
+            description: [
+              'Run tasks and scripts with caching and a restricted environment',
+              'Use `cache.env` in `run.tasks` for extra variables that affect output',
+            ],
+          },
           { label: '--no-cache', description: 'Force caching off for all tasks and scripts' },
           {
             label: '--remote-cache <MODE>',
@@ -1108,6 +1114,28 @@ const commandHelpDocs = {
           },
           { label: '--last-details', description: 'Display the detailed summary of the last run' },
           { label: '-h, --help', description: 'Print help' },
+        ],
+      },
+      {
+        title: 'Environment',
+        rows: [
+          {
+            label: 'VP_RUN_CONCURRENCY_LIMIT',
+            description: 'Limit the number of concurrent tasks',
+          },
+          {
+            label: 'VP_RUN_BAIL',
+            description: 'Stop on the first failure (true or false)',
+          },
+          {
+            label: 'VP_REMOTE_CACHE',
+            description: 'Set remote cache mode (off, read, read-write)',
+          },
+          { label: 'VP_REMOTE_CACHE_URL', description: 'Set the remote cache endpoint URL' },
+          {
+            label: 'VP_REMOTE_CACHE_HEADER_<NAME>',
+            description: 'Set a cache request header (_ maps to -)',
+          },
         ],
       },
       {

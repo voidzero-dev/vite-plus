@@ -1,6 +1,6 @@
 [package]
 name = "vp_global_cli"
-version = "1.11.1"
+version = "1.12.0"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -52,6 +52,9 @@ vt_str = { workspace = true }
 vt_workspace = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+junction = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]
 winreg = { workspace = true }

@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
+  existsSync,
   globSync,
   mkdirSync,
   readFileSync,
@@ -16,6 +17,7 @@ import { join, resolve } from 'node:path';
 import type { JsonObject, JsonValue } from '../../packages/cli/src/utils/json-value.ts';
 import { isStringRecord } from '../../packages/cli/src/utils/json-value.ts';
 import { modulePackage } from '../../scripts/bundle-sbom.ts';
+import { readLicenseNotices } from '../../scripts/generate-license.ts';
 import { readJsonObject, requireJsonObject } from '../../scripts/json.ts';
 import type { BundleBom } from '../../scripts/normalize-bundle-sbom.ts';
 import {
@@ -28,6 +30,11 @@ const root = resolve(import.meta.dirname, '../..');
 const reportDir = join(root, 'tmp/bundled-sbom');
 const inputDir = join(reportDir, 'inputs');
 const packages = ['cli', 'core', 'prompts'];
+const licensePaths = new Map([
+  ['cli', 'packages/cli/LICENSE'],
+  ['core', 'packages/core/LICENSE'],
+  ['prompts', 'packages/prompts/dist/LICENSE'],
+]);
 const env = { ...process.env, BUNDLE_SBOM_DIR: inputDir, RELEASE_BUILD: 'true' };
 
 function hashOutputs(): Map<string, string> {
@@ -47,6 +54,17 @@ function hashOutputs(): Map<string, string> {
     }
   }
   return files;
+}
+
+function readLicenses(): Map<string, string> {
+  const contents = new Map<string, string>();
+  for (const [pkg, file] of licensePaths) {
+    if (!existsSync(join(root, file))) {
+      throw new Error(`Build ${pkg} before generating the SBOM report: ${file} is missing`);
+    }
+    contents.set(pkg, readFileSync(join(root, file), 'utf8'));
+  }
+  return contents;
 }
 
 // Core copies Rolldown's dist. The upstream build does not export its config.
@@ -98,9 +116,15 @@ function rebuildPackages(): void {
   execFileSync('pnpm', ['--filter', 'vite-plus', 'build-ts'], options);
 }
 
+// The rebuild replaces the uploaded files. Read them first.
 const before = hashOutputs();
+const licenses = readLicenses();
 rebuildPackages();
 const after = hashOutputs();
+const rebuiltLicenses = readLicenses();
+const changedLicenses = [...licensePaths].flatMap(([pkg, file]) =>
+  licenses.get(pkg) === rebuiltLicenses.get(pkg) ? [] : [file],
+);
 const changed = [...new Set([...before.keys(), ...after.keys()])]
   .filter((file) => before.get(file) !== after.get(file))
   .toSorted();
@@ -235,6 +259,31 @@ function compare(raw: Set<string>, final: Set<string>): InventoryDiff {
   };
 }
 
+interface NoticeGaps {
+  // No entry for this version.
+  missing: Array<string>;
+  // The entry has neither a license identifier nor a license text.
+  withoutLicense: Array<string>;
+  // The entry has only a license identifier.
+  withoutText: Array<string>;
+}
+
+function noticeGaps(pkg: string, components: Iterable<string>): NoticeGaps {
+  const notices = readLicenseNotices(licenses.get(pkg) ?? '');
+  const gaps: NoticeGaps = { missing: [], withoutLicense: [], withoutText: [] };
+  // The LICENSE can also list packages that are not SBOM components, for example
+  // the source that Rolldown copies.
+  for (const id of new Set([...components, ...notices.keys()].toSorted())) {
+    const notice = notices.get(id);
+    if (!notice) {
+      gaps.missing.push(id);
+    } else if (!notice.hasText) {
+      (notice.hasLicense ? gaps.withoutText : gaps.withoutLicense).push(id);
+    }
+  }
+  return gaps;
+}
+
 const results = [];
 for (const pkg of packages) {
   const rootKey = componentId(readJsonObject(join(root, 'packages', pkg, 'package.json')));
@@ -261,6 +310,7 @@ for (const pkg of packages) {
     components: [...final].toSorted(),
     ...compare(raw, final),
     nested: [...nested].toSorted(),
+    notices: noticeGaps(pkg, final),
     evidence: Object.fromEntries(
       [...evidence]
         .toSorted(([a], [b]) => a.localeCompare(b))
@@ -280,6 +330,9 @@ const summary = [
     ? `**Rebuild differs from release** in ${changed.length} files. See report.json.`
     : `All ${before.size} JavaScript files match the release build (SHA-256).`,
   '',
+  ...(changedLicenses.length
+    ? [`**Rebuilt license files differ from release** ${changedLicenses.join(', ')}`, '']
+    : []),
   '| Package | Plugin | Added | Removed | Final SBOM |',
   '| --- | ---: | ---: | ---: | ---: |',
 ];
@@ -296,6 +349,9 @@ for (const result of results) {
   for (const [label, list] of [
     ['Added', result.added],
     ['Removed', result.removed],
+    ['Missing in LICENSE', result.notices.missing],
+    ['No license identifier or text in LICENSE', result.notices.withoutLicense],
+    ['No license text in LICENSE', result.notices.withoutText],
   ] as const) {
     if (list.length) {
       summary.push(
@@ -309,7 +365,8 @@ for (const result of results) {
 const markdown = summary.join('\n') + '\n';
 writeFileSync(
   join(reportDir, 'report.json'),
-  JSON.stringify({ files: before.size, changed, combined, results }, null, 2) + '\n',
+  JSON.stringify({ files: before.size, changed, changedLicenses, combined, results }, null, 2) +
+    '\n',
 );
 writeFileSync(join(reportDir, 'report.md'), markdown);
 if (process.env.GITHUB_STEP_SUMMARY) {

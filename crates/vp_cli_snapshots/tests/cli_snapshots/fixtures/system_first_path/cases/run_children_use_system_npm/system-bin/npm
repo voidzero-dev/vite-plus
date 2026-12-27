@@ -1,0 +1,5 @@
+#!/bin/sh
+case "${1-}" in
+  --version) echo 10.9.0 ;;
+  *) echo "system npm, running on: $(node -p "'node selected by the project'")" ;;
+esac

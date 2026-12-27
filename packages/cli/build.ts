@@ -2,13 +2,15 @@
  * Build script for vite-plus CLI package
  *
  * This script performs the following main tasks:
- * 1. buildWithTsdown() - Bundles all CLI entry points via tsdown
- * 2. buildNapiBinding() - Builds the native Rust binding via NAPI
- * 3. syncCorePackageExports() - Creates shim files to re-export from @voidzero-dev/vite-plus-core
- * 4. syncTestPackageExports() - Creates shim files to re-export from vitest
- * 5. syncToolchainExports() - Generates the toolchain manifest and ./versions module
- * 6. copyBundledDocs() - Copies docs into docs/ for bundled package access
- * 7. syncReadmeFromRoot() - Keeps package README in sync
+ * 1. bundleTsdown() - Bundles tsdown into dist/tsdown for `vp pack`
+ * 2. buildWithTsdown() - Bundles all CLI entry points via tsdown
+ * 3. buildNapiBinding() - Builds the native Rust binding via NAPI
+ * 4. syncCorePackageExports() - Creates shim files to re-export from @voidzero-dev/vite-plus-core
+ * 5. syncTestPackageExports() - Creates shim files to re-export from vitest
+ * 6. syncPackPeerDependencies() - Copies the peers of tsdown into package.json
+ * 7. syncToolchainExports() - Generates the toolchain manifest and ./versions module
+ * 8. copyBundledDocs() - Copies docs into docs/ for bundled package access
+ * 9. syncReadmeFromRoot() - Keeps package README in sync
  *
  * The sync functions allow this package to be a drop-in replacement for 'vite' by
  * re-exporting all the same subpaths (./client, ./types/*, etc.) while delegating
@@ -29,7 +31,7 @@ import { createBuildCommand, NapiCli } from '@napi-rs/cli';
 import { format } from 'oxfmt';
 import { z } from 'zod';
 
-import { generateLicenseFile } from '../../scripts/generate-license.js';
+import { bundledModuleIds, generateLicenseFile } from '../../scripts/generate-license.js';
 import corePkg from '../core/package.json' with { type: 'json' };
 import { writeTestCompletionMetadata } from './build/completion-metadata.ts';
 import { VITEST_VERSION } from './src/utils/constants.ts';
@@ -95,6 +97,13 @@ const BROWSER_PROVIDER_PACKAGES: ReadonlyArray<{ pkg: string; short: string }> =
   { pkg: '@vitest/browser-playwright', short: 'playwright' },
   { pkg: '@vitest/browser-preview', short: 'preview' },
 ];
+
+// The peers of `vite-plus/test*`. The build copies all other peers from tsdown.
+const TEST_PEER_PACKAGES = new Set([
+  '@vitest/browser-playwright',
+  '@vitest/browser-webdriverio',
+  'playwright',
+]);
 
 // Plugin shim entries: each `@vitest/*` package/subpath projected under
 // `./test/plugins/<name>` to restore the surface that the removed
@@ -162,14 +171,38 @@ const customFlags = new Set(['--skip-native', '--skip-ts', '--skip-format']);
 const napiArgs = process.argv.slice(2).filter((arg) => !customFlags.has(arg));
 
 if (!skipTs) {
-  buildWithTsdown();
+  const promptsDir = join(projectDir, '..', 'prompts');
+  const promptsLicensePath = join(promptsDir, 'dist', 'LICENSE');
+  if (!existsSync(promptsLicensePath)) {
+    throw new Error(
+      `Missing ${promptsLicensePath}. From the repository root, run ` +
+        '`pnpm --filter @voidzero-dev/vite-plus-prompts build`.',
+    );
+  }
+  await rm(join(projectDir, 'dist'), { recursive: true, force: true });
+  // These modules load the Rolldown binding on import. The jobs that build only
+  // the Windows NAPI binding (`--skip-ts`) do not have it.
+  const { bundleTsdown, packPeerNames, tsdownLicensePackages } =
+    await import('./build/bundle-tsdown.ts');
+  // The CLI entries import `#tsdown`, and their declarations need its types.
+  const bundledModules = [...(await bundleTsdown()), ...(await buildWithTsdown())];
+  await syncPackPeerDependencies(packPeerNames());
   generateLicenseFile({
     title: 'Vite-Plus CLI license',
     packageName: 'Vite-Plus',
     outputPath: join(projectDir, 'LICENSE'),
     coreLicensePath: join(projectDir, '..', '..', 'LICENSE'),
-    bundledPaths: [join(projectDir, 'dist')],
-    resolveFrom: [projectDir],
+    bundledModules,
+    // The CLI bundles only the manifest of core.
+    excludePackageNames: ['vite-plus', CORE_PACKAGE_NAME],
+    extraPackages: [
+      {
+        // Its dist contains inlined packages. The build of prompts writes their notices.
+        packageDir: promptsDir,
+        licensePaths: [promptsLicensePath],
+      },
+      ...tsdownLicensePackages(),
+    ],
   });
   if (!existsSync(join(projectDir, 'LICENSE'))) {
     throw new Error('LICENSE was not generated during build');
@@ -239,12 +272,10 @@ async function buildNapiBinding() {
   }
 }
 
-function buildWithTsdown() {
-  const tsdown = createRequire(import.meta.url).resolve('tsdown/run');
-  execFileSync(process.execPath, [tsdown], {
-    cwd: projectDir,
-    stdio: 'inherit',
-  });
+async function buildWithTsdown(): Promise<Array<string>> {
+  const { build } = await import('tsdown');
+  const { bundles } = await build({ cwd: projectDir });
+  return bundles.flatMap(({ chunks }) => bundledModuleIds(chunks));
 }
 
 /**
@@ -287,7 +318,7 @@ async function syncCorePackageExports(): Promise<void> {
   console.log('  Creating ./pack/client');
   await writeFile(
     join(distDir, 'pack-client.d.ts'),
-    `/// <reference types="${CORE_IMPORT_SPECIFIER}/pack/client" />\n`,
+    '/// <reference path="./tsdown/client.d.ts" />\n',
   );
 
   for (const subpath of ['module-runner', 'internal']) {
@@ -1421,6 +1452,27 @@ async function createConditionalShim(
 }
 
 /**
+ * Copy the peers of the bundled tsdown into package.json, and drop the peers that
+ * an earlier tsdown declared.
+ */
+async function syncPackPeerDependencies(names: Array<string>): Promise<void> {
+  const pkgPath = join(projectDir, 'package.json');
+  const pkg = parseJsonObject(await readFile(pkgPath, 'utf8'));
+  const generated = {
+    peerDependencies: Object.fromEntries(names.map((name) => [name, '*'])),
+    peerDependenciesMeta: Object.fromEntries(names.map((name) => [name, { optional: true }])),
+  };
+  for (const field of ['peerDependencies', 'peerDependenciesMeta'] as const) {
+    const current = pkg[field];
+    const own = Object.entries(isObjectValue(current) ? current : {}).filter(([name]) =>
+      TEST_PEER_PACKAGES.has(name),
+    );
+    pkg[field] = { ...Object.fromEntries(own), ...generated[field] };
+  }
+  await writeCliPackageJson(pkgPath, pkg);
+}
+
+/**
  * Update CLI package.json with the generated exports
  */
 async function updateCliPackageJson(pkgPath: string, generatedExports: JsonObject) {
@@ -1441,6 +1493,10 @@ async function updateCliPackageJson(pkgPath: string, generatedExports: JsonObjec
     ...generatedExports,
   };
 
+  await writeCliPackageJson(pkgPath, pkg);
+}
+
+async function writeCliPackageJson(pkgPath: string, pkg: JsonObject): Promise<void> {
   const { code, errors } = await format(pkgPath, JSON.stringify(pkg, null, 2) + '\n', {
     sortPackageJson: true,
   });

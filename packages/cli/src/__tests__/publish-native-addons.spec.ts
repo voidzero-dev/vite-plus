@@ -105,6 +105,26 @@ test.each([
   );
 });
 
+test('copies the license notices into the platform packages', async () => {
+  vi.mocked(readFileSync).mockReturnValue('24.22.1');
+  process.argv = ['node', 'publish-native-addons.ts', '--mode', 'pkg-pr-new'];
+  await import('../../publish-native-addons.ts');
+
+  const copies = vi
+    .mocked(copyFileSync)
+    .mock.calls.map((paths) =>
+      paths.slice(0, 2).map((path) => String(path).split(/[/\\]/).slice(-3).join('/')),
+    );
+  expect(copies).toContainEqual([
+    'artifacts/vite-plus-native-aarch64-apple-darwin/LICENSE',
+    'npm/darwin-arm64/LICENSE',
+  ]);
+  expect(copies).toContainEqual([
+    'aarch64-apple-darwin/release/LICENSE',
+    'cli-npm/darwin-arm64/LICENSE',
+  ]);
+});
+
 test.each(['', 'lts', '24', '24.22', 'v24.22.1', '024.22.1', '24.22.1-rc.1', '24.22.1+build'])(
   'rejects an invalid Node pin before packaging: %j',
   async (pin) => {

@@ -72,13 +72,13 @@ export type DtsGeneratorSelection<T extends DtsGeneratorOptions> =
 
 /**
  * The environment of the installed `vite-plus`. The declaration plugin is
- * bundled into core's `vite/pack` and resolves `typescript` relative to
- * itself, so the lookup starts there and not at the project root.
+ * bundled into `dist/tsdown` and resolves `typescript` relative to itself, so
+ * the lookup starts there and not at the project root.
  */
 export function createDtsGeneratorEnvironment(): DtsGeneratorEnvironment {
   return {
     resolveTypeScript() {
-      const require = createRequire(import.meta.resolve('vite/pack'));
+      const require = createRequire(import.meta.resolve('#tsdown'));
       for (const specifier of ['typescript/package.json', 'typescript']) {
         try {
           return require.resolve(specifier);

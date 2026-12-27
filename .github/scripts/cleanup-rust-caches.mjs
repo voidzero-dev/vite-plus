@@ -1,17 +1,19 @@
 const ref = 'refs/heads/main';
 const unusedMilliseconds = 48 * 60 * 60 * 1000;
 
+// The key holds the job, the pinned Rolldown commit (for some jobs), the OS, the
+// architecture, the Rust/environment hash, and the manifest hash.
+const keyPattern =
+  /^(v2-rust-.+?)(?:-rolldown-[a-f0-9]{12,40})?(-(?:Linux|Darwin|Windows_NT)-(?:x64|arm64)-[a-f0-9]{8})-[a-f0-9]{8}$/;
+
 function family(cache) {
-  // Keep the job, OS, architecture, Rust/environment hash, and archive version
-  // separate. Only the final manifest hash can differ within one family.
-  const match =
-    /^v2-rust-.+-(?:Linux|Darwin|Windows_NT)-(?:x64|arm64)-[a-f0-9]{8}-[a-f0-9]{8}$/.exec(
-      cache.key,
-    );
+  // Only the Rolldown commit and the manifest hash can differ within one
+  // family. Keep the other parts and the archive version separate.
+  const match = keyPattern.exec(cache.key);
   if (cache.ref !== ref || !match || !cache.version) {
     return undefined;
   }
-  return `${cache.key.slice(0, -9)}:${cache.version}`;
+  return `${match[1]}${match[2]}:${cache.version}`;
 }
 
 export function supersededRustCaches(caches, now = Date.now()) {
@@ -54,8 +56,10 @@ export async function cleanupRustCaches({ github, context, core }, { dryRun = tr
   for (const candidate of candidates) {
     if (!dryRun) {
       // Recheck recent use and the replacement before deleting. The initial
-      // snapshot may be stale after pagination or another cleanup.
-      const current = supersededRustCaches(await list(candidate.key.slice(0, -8)), now);
+      // snapshot may be stale after pagination or another cleanup. List by job,
+      // because the replacement can have another Rolldown commit in its key.
+      const [, jobPrefix] = keyPattern.exec(candidate.key);
+      const current = supersededRustCaches(await list(jobPrefix), now);
       if (!current.some((cache) => cache.id === candidate.id)) {
         continue;
       }

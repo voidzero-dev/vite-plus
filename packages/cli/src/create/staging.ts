@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { hasExistingViteHooksPolicy } from '../migration/migrator/git-hooks.ts';
+import { LINT_STAGED_JSON_CONFIG_FILES } from '../migration/migrator/shared.ts';
+import { hasStagedConfigInViteConfig } from '../migration/migrator/vite-config.ts';
+import { VITE_CONFIG_FILES } from '../utils/constants.ts';
 import { displayRelative } from '../utils/path.ts';
+import { replaceConfigReferences } from './config-references.ts';
 import { appendMissingGitignorePatterns, VSCODE_CONFIG_PATHS } from './utils.ts';
 
 const DEFAULT_EXCEPTION_PATHS = new Set(['.env.example', '.vscode/', ...VSCODE_CONFIG_PATHS]);
@@ -82,6 +87,11 @@ export interface MergeResult {
   written: Array<string>;
   /** Template paths that the merge did not copy because the target has them. */
   skipped: Array<string>;
+  /**
+   * Existing Vite configs that the merge kept in use, and the path that it gave
+   * the template's config in the same directory. `written` lists that path too.
+   */
+  viteConfigs: Array<{ kept: string; template: string }>;
   /** Patterns appended to each existing `.gitignore`, keyed by its path. */
   gitignorePatterns: Array<{ path: string; patterns: Array<string> }>;
 }
@@ -91,20 +101,39 @@ export interface MergeResult {
  * an entry that `targetDir` already has. Directories on both sides are merged.
  * An existing `.gitignore` gets the template patterns that it does not have,
  * except negations that would re-include an entry that the target already had.
+ * Next to an existing Vite config, the template's config gets a name that Vite
+ * does not load, and new tsconfig files, scripts, and imports refer to the
+ * existing config instead.
  * Symbolic links in the target are not followed.
  */
 export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResult {
-  const result: MergeResult = { written: [], skipped: [], gitignorePatterns: [] };
+  const result: MergeResult = { written: [], skipped: [], viteConfigs: [], gitignorePatterns: [] };
   const pendingGitignores: Array<{ displayPath: string; isNew: boolean }> = [];
-  const createdExamples: Array<string> = [];
+  const createdFiles: Array<string> = [];
+  const replacedViteConfigs: Array<{ from: string; to: string }> = [];
   const mergeDir = (relativeDir: string) => {
     const entries = fs.readdirSync(path.join(sourceDir, relativeDir), { withFileTypes: true });
+    // Vite loads one config per directory, and the extension decides which one.
+    const keptViteConfig = findViteConfigEntry(path.join(targetDir, relativeDir));
     for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
-      const relativePath = path.join(relativeDir, entry.name);
+      const isUnusedViteConfig =
+        keptViteConfig !== undefined && VITE_CONFIG_FILES.some((name) => name === entry.name);
+      const relativePath = path.join(
+        relativeDir,
+        isUnusedViteConfig
+          ? entry.name.replace('vite.config.', 'vite.config.template.')
+          : entry.name,
+      );
       const displayPath = relativePath.replaceAll(path.sep, '/');
-      const sourcePath = path.join(sourceDir, relativePath);
+      const sourcePath = path.join(sourceDir, relativeDir, entry.name);
       const targetPath = path.join(targetDir, relativePath);
       const targetStats = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+      if (isUnusedViteConfig && entry.name !== keptViteConfig) {
+        const [from, to] = [entry.name, keptViteConfig].map((name) =>
+          path.join(targetDir, relativeDir, name),
+        );
+        replacedViteConfigs.push({ from, to });
+      }
       if (entry.name === '.gitignore' && entry.isFile() && (!targetStats || targetStats.isFile())) {
         // A new .gitignore can also override rules inherited from a parent.
         pendingGitignores.push({ displayPath, isNew: !targetStats });
@@ -112,8 +141,12 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
           result.written.push(displayPath);
         }
       } else if (!targetStats) {
-        copyNewEntry(sourcePath, targetPath, createdExamples);
+        copyNewEntry(sourcePath, targetPath, createdFiles);
         result.written.push(displayPath);
+        if (isUnusedViteConfig) {
+          const kept = path.posix.join(path.posix.dirname(displayPath), keptViteConfig);
+          result.viteConfigs.push({ kept, template: displayPath });
+        }
       } else if (entry.isDirectory() && targetStats.isDirectory()) {
         mergeDir(relativePath);
       } else {
@@ -123,6 +156,10 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
   };
   fs.mkdirSync(targetDir, { recursive: true });
   mergeDir('');
+
+  for (const { from, to } of replacedViteConfigs) {
+    replaceConfigReferences(createdFiles, from, to);
+  }
 
   const isCreated = (relativePath: string) =>
     result.written.some(
@@ -159,7 +196,7 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
           fs.lstatSync(path.join(targetDir, relative), { throwIfNoEntry: false }) === undefined;
         // Git matches a bare name at every depth, even with a trailing slash.
         if (pattern === '!.env.example') {
-          nestedExamples = nestedExampleExceptions(path.dirname(targetPath), createdExamples);
+          nestedExamples = nestedExampleExceptions(path.dirname(targetPath), createdFiles);
           const examples = available ? ['!/.env.example'].concat(nestedExamples) : nestedExamples;
           return line.endsWith('\r') ? examples.map((example) => `${example}\r`) : examples;
         }
@@ -185,12 +222,42 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
   return result;
 }
 
-function nestedExampleExceptions(
-  dir: string,
-  createdExamples: ReadonlyArray<string>,
-): Array<string> {
+/**
+ * Return the Vite config that Vite and the hook setup select in `targetDir`,
+ * when that file is the user's and not one that the merge created.
+ */
+export function findKeptViteConfig(targetDir: string, merged: MergeResult): string | undefined {
+  const selected = findViteConfigEntry(targetDir);
+  return selected && !merged.written.includes(selected) ? selected : undefined;
+}
+
+/** Like `findViteConfig`, but it also finds a dangling symlink, which a write would follow. */
+function findViteConfigEntry(dir: string): string | undefined {
+  return VITE_CONFIG_FILES.find(
+    (name) => fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false }) !== undefined,
+  );
+}
+
+/**
+ * Return the user's lint-staged config that the hook setup would delete after
+ * it moves the rules to the Vite config. The setup keeps the file when the
+ * project already has `staged` rules or hooks, for example from the template.
+ */
+export function findKeptLintStagedConfig(
+  targetDir: string,
+  merged: MergeResult,
+): string | undefined {
+  if (hasExistingViteHooksPolicy(targetDir) || hasStagedConfigInViteConfig(targetDir)) {
+    return undefined;
+  }
+  return LINT_STAGED_JSON_CONFIG_FILES.find(
+    (name) => !merged.written.includes(name) && fs.existsSync(path.join(targetDir, name)),
+  );
+}
+
+function nestedExampleExceptions(dir: string, createdFiles: ReadonlyArray<string>): Array<string> {
   const exceptions: Array<string> = [];
-  for (const file of createdExamples) {
+  for (const file of createdFiles.filter((file) => path.basename(file) === '.env.example')) {
     const relative = path.relative(dir, file).replaceAll(path.sep, '/');
     if (relative === '.env.example' || relative.startsWith('../') || /[\r\n]/.test(relative)) {
       continue;
@@ -222,19 +289,17 @@ function negatedPathPrefix(pattern: string): string {
 
 // Each call fails when the destination exists, so a path that appears during
 // the merge is never overwritten.
-function copyNewEntry(sourcePath: string, targetPath: string, createdExamples: Array<string>) {
+function copyNewEntry(sourcePath: string, targetPath: string, createdFiles: Array<string>) {
   const stats = fs.lstatSync(sourcePath);
   if (stats.isDirectory()) {
     fs.mkdirSync(targetPath);
     for (const name of fs.readdirSync(sourcePath)) {
-      copyNewEntry(path.join(sourcePath, name), path.join(targetPath, name), createdExamples);
+      copyNewEntry(path.join(sourcePath, name), path.join(targetPath, name), createdFiles);
     }
   } else if (stats.isSymbolicLink()) {
     fs.symlinkSync(fs.readlinkSync(sourcePath), targetPath);
   } else {
     fs.copyFileSync(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
-    if (path.basename(targetPath) === '.env.example') {
-      createdExamples.push(targetPath);
-    }
+    createdFiles.push(targetPath);
   }
 }

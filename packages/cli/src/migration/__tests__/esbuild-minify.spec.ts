@@ -855,9 +855,10 @@ function rootPlan(keepEsbuild: boolean): EsbuildMinifierPlan {
 }
 
 function resolveMock() {
-  return vi.fn<(projectPath: string, index: number) => Promise<ResolvedEsbuildMinify>>(
-    async () => ({ minifiers: [], settings: [] }),
-  );
+  return vi.fn<(projectPath: string) => Promise<ResolvedEsbuildMinify>>(async () => ({
+    minifiers: [],
+    settings: [],
+  }));
 }
 
 describe('resolveBeforeEsbuildSwitch', () => {
@@ -870,7 +871,7 @@ describe('resolveBeforeEsbuildSwitch', () => {
 
     const before = await resolveBeforeEsbuildSwitch([rootDir, memberDir], rootPlan(false), resolve);
 
-    expect(resolve.mock.calls).toEqual([[rootDir, 0]]);
+    expect(resolve.mock.calls).toEqual([[rootDir]]);
     expect([...before.keys()]).toEqual([rootDir]);
   });
 

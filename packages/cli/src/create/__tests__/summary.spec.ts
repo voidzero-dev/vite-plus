@@ -84,14 +84,48 @@ describe('showCreateSummary', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it('shows the Node.js version that the project selects', () => {
+    showCreateSummary({ ...baseOptions, ...allStepsPassed, node: { version: '90.1.0' } });
+
+    const text = output();
+    expect(text).toContain('Node 90.1.0  pnpm 11.21.0');
+    expect(text).toContain('Next: cd create-failure-demo && vp run');
+  });
+
+  // `.node-version` leaves the pnpm lockfile as it is, so the pin needs no install after it.
+  it.each([
+    ['vp run', allStepsPassed],
+    ['vp install && vp fmt', { installSummary: failed }],
+  ])('suggests a Node.js pin before %s in a project without a version', (command, summary) => {
+    const node = { version: '90.1.0', undeclared: true };
+    showCreateSummary({ ...baseOptions, ...summary, node });
+
+    const text = output();
+    expect(text).toContain('Node 90.1.0  pnpm 11.21.0');
+    expect(text).toContain(
+      `! The project declares no Node.js version, so Vite+ would run it on ${process.versions.node}`,
+    );
+    expect(text).toContain(
+      `Next: cd create-failure-demo && vp env pin 90.1.0 --target node-version && ${command}`,
+    );
+  });
+
   // Issue #2453: after a failed install the summary showed "Next: vp run" and the exit code was 0.
   it('suggests the recovery command and sets exit code 1 after a failed install', () => {
     showCreateSummary({ ...baseOptions, installSummary: failed });
 
     const text = output();
-    expect(text).toContain('✗ Dependencies were not installed');
+    expect(text).toContain('✗ Dependencies were not installed (exit code 1)');
     expect(text).toContain('Next: cd create-failure-demo && vp install && vp fmt');
     expect(text).not.toContain('vp run');
+    expect(process.exitCode).toBe(1);
+  });
+
+  // A package manager that a signal stops prints no error. Its exit code is the only information.
+  it('shows the exit code of the package manager after a failed install', () => {
+    showCreateSummary({ ...baseOptions, installSummary: { ...failed, exitCode: 139 } });
+
+    expect(output()).toContain('✗ Dependencies were not installed (exit code 139)');
     expect(process.exitCode).toBe(1);
   });
 

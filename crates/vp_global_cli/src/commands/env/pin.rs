@@ -98,8 +98,20 @@ pub async fn execute(
 }
 
 async fn show_package_manager_pin(cwd: &AbsolutePathBuf) -> Result<ExitStatus, Error> {
-    match resolve_package_manager_from_package_json(cwd)? {
-        Some(resolution) => {
+    match resolve_package_manager_from_package_json(cwd) {
+        Err(vp_error::Error::UnsupportedDeclaration(declaration)) => {
+            vp_shared::output::print_stdout_line(format_args!(
+                "Pinned package manager: {} (not managed by Vite+)",
+                declaration.declared
+            ));
+            vp_shared::output::print_stdout_line(format_args!(
+                "  Source: {} ({})",
+                declaration.package_json_path.as_path().display(),
+                declaration.field
+            ));
+        }
+        Err(error) => return Err(error.into()),
+        Ok(Some(resolution)) => {
             vp_shared::output::print_stdout_line(format_args!(
                 "Pinned package manager: {}@{}",
                 resolution.package_manager_type, resolution.version
@@ -110,7 +122,9 @@ async fn show_package_manager_pin(cwd: &AbsolutePathBuf) -> Result<ExitStatus, E
                 resolution.source
             ));
         }
-        None => vp_shared::output::print_stdout_line(format_args!("No package manager pinned.")),
+        Ok(None) => {
+            vp_shared::output::print_stdout_line(format_args!("No package manager pinned."));
+        }
     }
     Ok(ExitStatus::default())
 }
@@ -720,7 +734,7 @@ async fn remove_dev_engines_runtime_node(cwd: &AbsolutePathBuf) -> Result<bool, 
             Some(Value::Object(entry))
                 if entry.get("name").and_then(Value::as_str) == Some("node") =>
             {
-                dev_engines.remove("runtime");
+                dev_engines.shift_remove("runtime");
                 removed = true;
             }
             Some(Value::Array(entries)) => {
@@ -728,13 +742,13 @@ async fn remove_dev_engines_runtime_node(cwd: &AbsolutePathBuf) -> Result<bool, 
                 entries.retain(|entry| entry.get("name").and_then(Value::as_str) != Some("node"));
                 removed = entries.len() != before;
                 if entries.is_empty() {
-                    dev_engines.remove("runtime");
+                    dev_engines.shift_remove("runtime");
                 }
             }
             _ => {}
         }
         if removed && dev_engines.is_empty() {
-            obj.remove("devEngines");
+            obj.shift_remove("devEngines");
         }
     })
     .map_err(|e| Error::Other(format!("failed to update package.json: {e}").into()))?;
@@ -1040,7 +1054,10 @@ async fn unpin_package_manager(
             return Ok(());
         }
     };
-    let effective = resolve_package_manager_from_package_json(&root)?;
+    let effective = match resolve_package_manager_from_package_json(&root) {
+        Err(vp_error::Error::UnsupportedDeclaration(declaration)) => Err(declaration),
+        effective => Ok(effective?),
+    };
     let expected = match scope {
         EnvScope::PackageManager(package_manager) => Some(package_manager),
         _ if matches!(target, Some(PinTarget::DevEngines)) => {
@@ -1054,7 +1071,18 @@ async fn unpin_package_manager(
                 },
             )
         }
-        _ => effective.as_ref().map(|resolution| resolution.package_manager_type),
+        _ => match effective {
+            Ok(effective) => effective.map(|resolution| resolution.package_manager_type),
+            Err(declaration) => {
+                // Keep a pin that `vp env pin` cannot write again.
+                vp_shared::output::print_stdout_line(format_args!(
+                    "Vite+ does not manage {}. No changes made.",
+                    declaration.declared
+                ));
+                print_package_manager_target(&package_json_path, cwd, declaration.field);
+                return Ok(());
+            }
+        },
     };
     let mut changed = false;
     let mut checked_fields = Vec::new();
@@ -1075,7 +1103,7 @@ async fn unpin_package_manager(
                 == Some(expected)
         });
         if remove_top_level && top_level_matches {
-            changed = obj.remove("packageManager").is_some();
+            changed = obj.shift_remove("packageManager").is_some();
             removed_field = Some("packageManager");
         } else if !matches!(target, Some(PinTarget::PackageManager))
             && let Some(expected) = expected
@@ -1168,7 +1196,7 @@ fn remove_dev_engines_package_manager(
             _ => false,
         };
     if remove_field {
-        dev_engines.remove("packageManager");
+        dev_engines.shift_remove("packageManager");
         if dev_engines.is_empty() {
             obj.shift_remove("devEngines");
         }
@@ -1379,6 +1407,38 @@ mod tests {
         assert!(cwd.join(".node-version").as_path().exists());
         let manifest = tokio::fs::read_to_string(cwd.join("package.json")).await.unwrap();
         assert!(!manifest.contains("packageManager"));
+    }
+
+    #[tokio::test]
+    async fn unpin_keeps_the_order_of_other_package_json_fields() {
+        vp_shared::EnvConfig::scoped_async(|_| async {
+            let temp_dir = TempDir::new().unwrap();
+            let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+            let path = cwd.join("package.json");
+            tokio::fs::write(
+                &path,
+                r#"{
+  "name": "test",
+  "packageManager": "pnpm@10.18.0",
+  "type": "module",
+  "devEngines": { "runtime": { "name": "node", "version": "24.0.0" } },
+  "scripts": {},
+  "dependencies": {},
+  "devDependencies": {}
+}
+"#,
+            )
+            .await
+            .unwrap();
+
+            do_unpin_scope(&cwd, EnvScope::All, None).await.unwrap();
+
+            let content = tokio::fs::read_to_string(&path).await.unwrap();
+            let pkg: serde_json::Value = serde_json::from_str(&content).unwrap();
+            let keys: Vec<&str> = pkg.as_object().unwrap().keys().map(String::as_str).collect();
+            assert_eq!(keys, ["name", "type", "scripts", "dependencies", "devDependencies"]);
+        })
+        .await;
     }
 
     #[tokio::test]

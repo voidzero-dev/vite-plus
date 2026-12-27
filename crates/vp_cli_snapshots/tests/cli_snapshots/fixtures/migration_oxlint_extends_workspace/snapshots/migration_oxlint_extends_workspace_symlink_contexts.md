@@ -6,7 +6,7 @@
 ## `vpt rm packages/b/.oxlintrc.json`
 
 
-## `node create-config-links.mjs`
+## `node create-config-links.mjs .oxlintrc.json`
 
 
 ## `cd packages/a && vp lint --threads=1 -c .oxlintrc.json index.js`
@@ -51,19 +51,17 @@ Finished in <duration> on 1 file with <n> rules using <n> threads.
 VITE+ - The Unified Toolchain for the Web
 
 ▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
-◆ ✔ Merged .oxlintrc.json into vite.config.mjs
 ● Formatting code...
 ● Code formatted
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
 ✓ Dependencies installed in <duration>
-• 2 config updates applied
+• 3 config updates applied
 ```
 
 ## `vpt print-file packages/a/vite.config.mjs`
 
 ```
-// vp migrate: merged packages%2Fa%2F.oxlintrc.json (5aa76017b601250136404623f0a0a3dd).
 import oxlintConfig1 from "./base.js";
 export default {
   lint: {
@@ -84,7 +82,6 @@ export default {
 ## `vpt print-file packages/b/vite.config.mjs`
 
 ```
-// vp migrate: merged packages%2Fb%2F.oxlintrc.json (56118339eefbe7bfe3d4f1a40696a3e9).
 import oxlintConfig1 from "./base.js";
 export default {
   lint: {

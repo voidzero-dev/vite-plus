@@ -2,88 +2,146 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  findRetainedOxcPackages,
   findRetainedVitestPackages,
   GitignoreMatcher,
   isDirectoryGitignored,
+  ResolverFactory,
 } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { VITE_PLUS_NAME } from '../../utils/constants.ts';
 import { findGitRoot } from '../../utils/git.ts';
-import { parseJsonObject } from '../../utils/json-value.ts';
+import { isPlainObject, parseJsonObject } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
+import { displayRelative } from '../../utils/path.ts';
 import { hasVitestTypesInTsconfig, TSCONFIG_FILE_RE } from '../../utils/tsconfig.ts';
-import { projectUsesVitestDirectly } from '../migrator.ts';
+import { collectHookTools, projectUsesVitestDirectly } from '../migrator.ts';
+import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
 import {
+  CODE_EXTENSIONS,
+  collectOxlintOwnerDirs,
   DISABLED_IMPORT_RULE_CONFIG,
+  MODULE_REFERENCE_START,
   OPT_IN_BROWSER_PROVIDERS,
   OXLINT_PLUGINS_PACKAGE,
+  packageDeclaresRuntimeDependency,
   packageOwnsOxlintApi,
   PLAYWRIGHT_PROVIDER,
   readPackageJsonIfExists,
   RETENTION_SCAN_SKIP_DIRS,
+  warnMigration,
 } from './shared.ts';
+
+/** The tools that migration keeps for a Git hook. It moves the config of the other ones. */
+const HOOK_TOOLS = ['oxlint', 'oxfmt', 'vitest'];
 
 type WorkspaceProjects = { rootDir: string; packages?: ReadonlyArray<{ path: string }> };
 
+/** The root and its workspace packages. A workspace can list the root itself (`packages: ['.']`). */
 export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProjects): Array<string> {
-  return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
+  return [...new Set([rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))])];
 }
 
-/** Find the managed packages that supply imports preserved by the lint rule. */
+/**
+ * Find the managed packages that supply imports the migration leaves alone: Vitest imports
+ * preserved by the lint rule, and `oxlint` or `oxfmt` imports without a Vite+ equivalent.
+ * The current Git hooks and their lint-staged commands also need these tools until Vite+ hooks
+ * replace them.
+ */
 export function collectRetainedImportDependencies(
   workspace: WorkspaceProjects,
   importRuleConfig: string | null | undefined,
+  report?: MigrationReport,
+  { keepsHooks = true }: { keepsHooks?: boolean } = {},
 ): RetainedImportDependencies {
-  const retained = { vitest: new Set<string>(), browser: new Map<string, Set<string>>() };
-  if (importRuleConfig === undefined) {
-    return retained;
-  }
-  const imports = findRetainedVitestPackages(
-    workspace.rootDir,
-    importRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
-  );
-  if (imports.length === 0) {
-    return retained;
-  }
+  const retained = { vitest: new Set<string>(), bundled: new Map<string, Set<string>>() };
+  const ruleConfig = importRuleConfig === null ? DISABLED_IMPORT_RULE_CONFIG : importRuleConfig;
+  const projectPaths = getWorkspaceProjectPaths(workspace);
+  const declarations = new Map(projectPaths.map((dir) => [dir, readDeclarations(dir)]));
 
-  const declarations = new Map(
-    getWorkspaceProjectPaths(workspace).map((dir) => {
-      const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
-      return [dir, { installed: collectInstallDependencyNames(pkg), peers: pkg?.peerDependencies }];
-    }),
-  );
-
-  function retainSuppliers(packageDir: string, name: string): void {
+  /** Returns whether a package supplies the import. */
+  function retainSuppliers(packageDir: string, name: string, canRepair = true): boolean {
     // Unmanaged templates resolve imports through their workspace ancestors.
-    // Keep browser peer contracts on the way to the nearest install declaration.
+    // Keep peer contracts on the way to the nearest install declaration.
     for (let dir = packageDir; ; dir = path.dirname(dir)) {
       const pkg = declarations.get(dir);
       const installed = pkg?.installed.has(name);
       if (name === 'vitest') {
         // A known rule can also repair a missing install in the importing package.
-        if (installed || (dir === packageDir && pkg && importRuleConfig !== null)) {
+        if (installed || (canRepair && dir === packageDir && pkg && importRuleConfig !== null)) {
           retained.vitest.add(dir);
-          return;
+          return true;
         }
       } else if (installed || pkg?.peers?.[name] !== undefined) {
-        const names = retained.browser.get(dir) ?? new Set<string>();
+        const names = retained.bundled.get(dir) ?? new Set<string>();
         names.add(name);
-        retained.browser.set(dir, names);
+        retained.bundled.set(dir, names);
       }
       if (installed || dir === workspace.rootDir || dir === path.dirname(dir)) {
-        return;
+        return !!installed;
       }
     }
   }
 
-  for (const { packageDir, dependencies } of imports) {
+  const vitestImports =
+    ruleConfig === undefined ? [] : findRetainedVitestPackages(workspace.rootDir, ruleConfig);
+  for (const { packageDir, dependencies } of vitestImports) {
     for (const name of dependencies) {
       retainSuppliers(packageDir, name);
     }
   }
+
+  const declaring = (name: string) =>
+    projectPaths.filter((dir) => declarations.get(dir)?.installed.has(name));
+  if (keepsHooks && HOOK_TOOLS.some((name) => declaring(name).length > 0)) {
+    const used = collectHookTools(projectPaths);
+    for (const name of HOOK_TOOLS) {
+      for (const dir of used.get(name) ?? []) {
+        // The `PATH` can lead to another package, and npm links the tools of each one in the root.
+        if (!retainSuppliers(dir, name, false)) {
+          declaring(name).forEach((supplier) => retainSuppliers(supplier, name, false));
+        }
+        if (name === 'oxlint') {
+          // `oxlint --type-aware` runs it.
+          retainSuppliers(dir, 'oxlint-tsgolint', false);
+        }
+      }
+    }
+  }
+  // Without a declaration there is nothing to keep, so skip the scan of the source tree.
+  if (declaring('oxlint').length + declaring('oxfmt').length === 0) {
+    return retained;
+  }
+  const { packages, unreadablePaths } = findRetainedOxcPackages(
+    workspace.rootDir,
+    collectOxlintOwnerDirs(workspace.rootDir, workspace.packages),
+    ruleConfig,
+    projectPaths,
+  );
+  if (unreadablePaths.length > 0) {
+    const paths = unreadablePaths.map((file) => displayRelative(file, workspace.rootDir));
+    warnMigration(
+      `Could not read ${paths.join(', ')}. Files there can import oxlint or oxfmt, so migration keeps these dependencies.`,
+      report,
+    );
+  }
+  for (const { packageDir, dependencies } of packages) {
+    // Migration does not edit a manifest outside the workspace, so its own tools stay.
+    const unmanaged = declarations.has(packageDir) ? undefined : readDeclarations(packageDir);
+    for (const name of dependencies) {
+      if (!unmanaged?.installed.has(name)) {
+        retainSuppliers(packageDir, name);
+      }
+    }
+  }
   return retained;
+}
+
+function readDeclarations(dir: string) {
+  const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+  return { installed: collectInstallDependencyNames(pkg), peers: pkg?.peerDependencies };
 }
 
 // Workspace-wide direct-vitest signal for the SHARED sinks a monorepo root
@@ -430,10 +488,16 @@ function tsconfigListsVitestTypes(
       return scan.tsconfigFiles.some(hasVitestTypesInTsconfig);
     }
     // A source scan may have stopped early. Check configs without reading more sources.
-    return scannedSourceFiles(projectPath, {
+    // A loop, because the generator has no `some()` on Node.js 20, which `vp migrate` upgrades.
+    for (const file of scannedSourceFiles(projectPath, {
       extensions: new Set(),
       fileNamePattern: TSCONFIG_FILE_RE,
-    }).some((file) => hasVitestTypesInTsconfig(file.path));
+    })) {
+      if (hasVitestTypesInTsconfig(file.path)) {
+        return true;
+      }
+    }
+    return false;
   };
   return scan ? (scan.tsconfigListsVitestTypes ??= listsVitestTypes()) : listsVitestTypes();
 }
@@ -601,38 +665,43 @@ export function projectListsRequiredOxlintPluginsPeer(
   const dependencyNames = collectInstallDependencyNames(pkg);
   dependencyNames.delete(OXLINT_PLUGINS_PACKAGE);
   // These toolchain packages do not require an @oxlint/plugins peer.
-  dependencyNames.delete(VITE_PLUS_NAME);
-  dependencyNames.delete('vite');
+  for (const name of [VITE_PLUS_NAME, 'vite', 'oxlint', 'oxfmt']) {
+    dependencyNames.delete(name);
+  }
   for (const name of dependencyNames) {
     if (originalDependencyNames && !originalDependencyNames.has(name)) {
       continue;
     }
-    const metadata = detectPackageMetadata(projectPath, name);
-    if (!metadata) {
-      if (retainUnknownPeers) {
-        return true;
-      }
-      continue;
-    }
-    try {
-      const installedPkg = readJsonFile(path.join(metadata.path, 'package.json')) as {
-        peerDependencies?: Record<string, string>;
-        peerDependenciesMeta?: Record<string, { optional?: boolean }>;
-      };
-      if (
-        typeof installedPkg.peerDependencies?.[OXLINT_PLUGINS_PACKAGE] === 'string' &&
-        installedPkg.peerDependenciesMeta?.[OXLINT_PLUGINS_PACKAGE]?.optional !== true
-      ) {
-        return true;
-      }
-    } catch {
-      // An unknown peer contract is not evidence that the provider is unused.
-      if (retainUnknownPeers) {
-        return true;
-      }
+    // An unknown peer contract is not evidence that the provider is unused.
+    if (
+      readRequiredPeers(projectPath, name)?.includes(OXLINT_PLUGINS_PACKAGE) ??
+      retainUnknownPeers
+    ) {
+      return true;
     }
   }
   return false;
+}
+
+/** The required peers of an installed package, or `undefined` if its metadata is not available. */
+export function readRequiredPeers(projectPath: string, name: string): Array<string> | undefined {
+  const metadata = detectPackageMetadata(projectPath, name);
+  if (!metadata) {
+    return undefined;
+  }
+  try {
+    const { peerDependencies, peerDependenciesMeta } = readJsonFile(
+      path.join(metadata.path, 'package.json'),
+    ) as {
+      peerDependencies?: Record<string, string>;
+      peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+    };
+    return Object.keys(peerDependencies ?? {}).filter(
+      (peer) => peerDependenciesMeta?.[peer]?.optional !== true,
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 export function collectInstallDependencyNames(pkg?: DependencyBag): Set<string> {
@@ -698,4 +767,324 @@ export function dropDeadOxlintPluginsDependency(
     });
   }
   return changed;
+}
+
+const IMPORTED_PACKAGE = new RegExp(
+  MODULE_REFERENCE_START + /((?:@[^/'"`]+\/)?[^/'"`]+)/.source,
+  'g',
+);
+
+/**
+ * The devDependencies of a replaced tool that project files still use. Each package directory
+ * has the names to keep, each with a file that uses it.
+ */
+export class RetainedDevDependencies {
+  readonly #rootDir: string;
+  readonly #kept: ReadonlyMap<string, Map<string, string>>;
+  readonly #installed = new Map<string, ReadonlySet<string>>();
+  /** The files that import a package of the tool. */
+  readonly importers = new Set<string>();
+
+  constructor(workspace: WorkspaceProjects) {
+    this.#rootDir = workspace.rootDir;
+    this.#kept = new Map(
+      getWorkspaceProjectPaths(workspace).map((dir) => [dir, new Map<string, string>()]),
+    );
+  }
+
+  get(dir: string): ReadonlyMap<string, string> | undefined {
+    return this.#kept.get(dir);
+  }
+
+  /**
+   * Keep the packages that project files import. Call this after the tool's config files are
+   * deleted, because their imports do not count. `visitSource` gets each scanned file, so a
+   * caller needs no second scan.
+   */
+  scanImports(
+    isReplaced: (name: string) => boolean,
+    visitSource?: (content: string, file: string) => void,
+  ): void {
+    // The callback never reports a match, so the walk visits every file.
+    sourceTreeMatches(
+      this.#rootDir,
+      (content, file) => {
+        visitSource?.(content, file);
+        for (const [, imported] of content.matchAll(IMPORTED_PACKAGE)) {
+          for (const name of [imported, `@types/${imported}`].filter(isReplaced)) {
+            this.keepFor(file, name);
+            this.importers.add(file);
+          }
+        }
+        return false;
+      },
+      {
+        crossPackageBoundaries: true,
+        extensions: CODE_EXTENSIONS,
+        includeExtensionless: true,
+        skipDirs: RETENTION_SCAN_SKIP_DIRS,
+        skipGitignoredDirs: true,
+      },
+    );
+  }
+
+  /** Keep a package in the nearest directory that supplies it to `file`. */
+  keepFor(file: string, name: string): void {
+    let nearest = path.dirname(file);
+    while (nearest.length > this.#rootDir.length && !this.#installs(nearest, name)) {
+      nearest = path.dirname(nearest);
+    }
+    // Hoisting can supply a package that only another workspace package declares.
+    const suppliers = this.#installs(nearest, name) ? [nearest] : this.#suppliers(name);
+    for (const dir of suppliers) {
+      this.#keep(dir, name, file);
+    }
+  }
+
+  /**
+   * Keep a package that the tool loads by a name in `file`. The tool can resolve the name from
+   * the working directory, which can be each package around `file` or in `dirs`.
+   */
+  keepLoadedByName(file: string, name: string, dirs: ReadonlySet<string>): void {
+    const suppliers = this.#suppliers(name);
+    const nearby = suppliers.filter((dir) => dirs.has(dir) || isInDirectory(file, dir));
+    for (const dir of nearby.length > 0 ? nearby : suppliers) {
+      this.#keep(dir, name, file);
+    }
+  }
+
+  report(tool: string, report?: MigrationReport): void {
+    for (const [dir, names] of this.#kept) {
+      if (names.size > 0) {
+        const list = Array.from(names, ([name, file]) => `${name} (${displayRelative(file)})`);
+        warnMigration(
+          `Kept devDependencies in ${displayRelative(path.join(dir, 'package.json'))} that project files still use: ${list.join(', ')}. Migration removed the ${tool} config, so update any code that reads it.`,
+          report,
+        );
+      }
+    }
+  }
+
+  #suppliers(name: string): Array<string> {
+    return [...this.#kept.keys()].filter((dir) => this.#installs(dir, name));
+  }
+
+  #installs(dir: string, name: string): boolean {
+    let names = this.#installed.get(dir);
+    if (!names) {
+      names = collectInstallDependencyNames(
+        readPackageJsonIfExists(path.join(dir, 'package.json')),
+      );
+      this.#installed.set(dir, names);
+    }
+    return names.has(name);
+  }
+
+  #keep(dir: string, name: string, file: string): void {
+    // A package outside the workspace has no entry: migration does not change its manifest.
+    const names = this.#kept.get(dir);
+    if (names && !names.has(name) && !packageDeclaresRuntimeDependency(dir, name)) {
+      names.set(name, file);
+    }
+  }
+}
+
+export function isInDirectory(file: string, dir: string): boolean {
+  return file.startsWith(dir + path.sep);
+}
+
+const DATA_EXTENSIONS = ['.json', '.json5', '.jsonc', '.toml', '.yaml', '.yml'];
+const LINKED_EXTENSIONS: ReadonlySet<string> = new Set([...CODE_EXTENSIONS, ...DATA_EXTENSIONS]);
+// These files name packages without using them.
+const PACKAGE_MANAGER_FILES: ReadonlySet<string> = new Set([
+  '.yarnrc.yml',
+  'npm-shrinkwrap.json',
+  'package-lock.json',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+]);
+const MODULE_REFERENCE = new RegExp(MODULE_REFERENCE_START + /([^'"`]+)/.source, 'g');
+// The closing quote can start the next match, so an apostrophe in a comment hides no string.
+export const QUOTED_STRING = /['"`]([^'"`\n]+)(?=['"`])/g;
+
+/**
+ * The files and the packages of a workspace, linked by what they load: a file loads its imports
+ * and the files that its strings name, and a package loads its files and what its scripts run.
+ * A package also stands for its files that the scan does not read, such as build output.
+ */
+export class ProjectFileLinks {
+  readonly #rootDir: string;
+  readonly #projects: ReadonlyArray<string>;
+  readonly #files = new Set<string>();
+  readonly #loads = new Map<string, Set<string>>();
+  readonly #loadedBy = new Map<string, Set<string>>();
+
+  constructor(
+    workspace: WorkspaceProjects,
+    visitFile: (content: string, file: string) => void,
+    visitPackage: (dir: string, pkg: DependencyBag) => void,
+  ) {
+    const { rootDir } = workspace;
+    this.#rootDir = rootDir;
+    // A package can contain another one, and the root contains all of them.
+    this.#projects = getWorkspaceProjectPaths(workspace).toSorted(
+      (left, right) => right.length - left.length,
+    );
+    const references: Array<{ file: string; modules: Set<string>; paths: Set<string> }> = [];
+    sourceTreeMatches(
+      rootDir,
+      (content, file) => {
+        if (PACKAGE_MANAGER_FILES.has(path.basename(file))) {
+          return false;
+        }
+        visitFile(content, file);
+        this.#files.add(file);
+        if (!DATA_EXTENSIONS.includes(path.extname(file))) {
+          const strings = Array.from(content.matchAll(QUOTED_STRING), ([, value]) => value);
+          references.push({
+            file,
+            modules: new Set(Array.from(content.matchAll(MODULE_REFERENCE), ([, name]) => name)),
+            paths: new Set(strings.filter((value) => LINKED_EXTENSIONS.has(path.extname(value)))),
+          });
+        }
+        return false;
+      },
+      {
+        crossPackageBoundaries: true,
+        extensions: LINKED_EXTENSIONS,
+        includeExtensionless: true,
+        matchesPackage: (dir, pkg) => {
+          visitPackage(dir, pkg);
+          return false;
+        },
+        skipDirs: RETENTION_SCAN_SKIP_DIRS,
+        skipGitignoredDirs: true,
+      },
+    );
+    for (const file of this.#files) {
+      this.#link(this.projectOf(file), file);
+    }
+
+    const options = {
+      conditionNames: ['node', 'import', 'require', 'module-sync'],
+      extensionAlias: {
+        '.js': ['.js', '.ts', '.tsx', '.jsx'],
+        '.jsx': ['.jsx', '.tsx'],
+        '.mjs': ['.mjs', '.mts'],
+        '.cjs': ['.cjs', '.cts'],
+      },
+      extensions: [...CODE_EXTENSIONS, '.json'],
+    };
+    const resolver = new ResolverFactory(options);
+    const aliasResolver = new ResolverFactory({ ...options, tsconfig: 'auto' });
+    // The resolver returns real paths.
+    const realRoot = fs.realpathSync(rootDir);
+    const linkResolved = (from: string, target: string | undefined) => {
+      const file = target && path.relative(realRoot, target);
+      // An installed package or a package.json file loads no file of the workspace.
+      if (file && !/(?:^|[\\/])(?:node_modules[\\/]|package\.json$)/.test(file)) {
+        this.#link(from, this.#nodeOf(path.join(rootDir, file)));
+      }
+    };
+
+    const packages = new Map<string, string>();
+    const commands = new Map<string, string>();
+    const scripts = new Map<string, Array<string>>();
+    for (const dir of this.#projects) {
+      const pkg: DependencyBag & { name?: unknown; bin?: unknown; scripts?: unknown } =
+        readPackageJsonIfExists(path.join(dir, 'package.json')) ?? {};
+      const name = typeof pkg.name === 'string' ? pkg.name : '';
+      packages.set(name, dir);
+      const bin = typeof pkg.bin === 'string' ? { [name.replace(/^.*\//, '')]: pkg.bin } : pkg.bin;
+      for (const [command, file] of stringEntries(bin)) {
+        commands.set(command, path.resolve(dir, file));
+      }
+      const words = stringEntries(pkg.scripts).flatMap(([, script]) =>
+        script.split(/[\s'"`;&|()=]+/),
+      );
+      scripts.set(dir, words.filter(Boolean));
+    }
+    for (const [dir, words] of scripts) {
+      for (const word of words) {
+        const command = commands.get(word);
+        if (command) {
+          this.#link(dir, this.#nodeOf(command));
+        } else {
+          linkResolved(dir, resolver.sync(dir, `./${word}`).path);
+        }
+      }
+    }
+    for (const { file, modules, paths } of references) {
+      const dir = path.dirname(file);
+      for (const specifier of modules) {
+        const { path: target } = specifier.startsWith('.')
+          ? resolver.sync(dir, specifier)
+          : aliasResolver.resolveFileSync(file, specifier);
+        linkResolved(file, target);
+        const [name] = /^(?:@[^/]+\/)?[^/]+/.exec(specifier) ?? [];
+        if (!target && name) {
+          // The build output of a workspace package can be missing.
+          this.#link(file, packages.get(name));
+        }
+      }
+      // As in `readFileSync('options.json')`, a path can start at the working directory.
+      for (const base of [dir, this.projectOf(file), rootDir]) {
+        for (const value of paths) {
+          const target = path.resolve(base, value);
+          this.#link(file, this.#files.has(target) ? target : undefined);
+        }
+      }
+    }
+  }
+
+  /** The innermost workspace package that contains a file, or the root. */
+  projectOf(file: string): string {
+    return this.#projects.find((dir) => file === dir || isInDirectory(file, dir)) ?? this.#rootDir;
+  }
+
+  /** The files and packages, and everything that they load. */
+  loadedFrom(nodes: Iterable<string>): Set<string> {
+    return followLinks(nodes, this.#loads);
+  }
+
+  /** The files and packages, and everything that loads them. */
+  usersOf(nodes: Iterable<string>): Set<string> {
+    return followLinks(nodes, this.#loadedBy);
+  }
+
+  /** The target, or its workspace package, except the root, if the scan did not read it. */
+  #nodeOf(target: string): string | undefined {
+    if (this.#files.has(target)) {
+      return target;
+    }
+    const project = this.projectOf(target);
+    return project === this.#rootDir ? undefined : project;
+  }
+
+  #link(from: string, target: string | undefined): void {
+    if (target && target !== from) {
+      this.#loads.set(from, (this.#loads.get(from) ?? new Set()).add(target));
+      this.#loadedBy.set(target, (this.#loadedBy.get(target) ?? new Set()).add(from));
+    }
+  }
+}
+
+function stringEntries(record: unknown): Array<[string, string]> {
+  const entries: Array<[string, unknown]> = isPlainObject(record) ? Object.entries(record) : [];
+  return entries.filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+}
+
+function followLinks(
+  nodes: Iterable<string>,
+  links: ReadonlyMap<string, ReadonlySet<string>>,
+): Set<string> {
+  const found = new Set(nodes);
+  // The loop also visits the nodes that it adds.
+  for (const node of found) {
+    for (const linked of links.get(node) ?? []) {
+      found.add(linked);
+    }
+  }
+  return found;
 }

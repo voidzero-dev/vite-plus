@@ -13,11 +13,11 @@ use crate::{
 #[pm_args]
 #[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstallArgs {
-    /// Do not install devDependencies
+    /// Skip devDependencies, or save new packages to dependencies
     #[arg(short = 'P', long, conflicts_with = "global")]
     pub(crate) prod: bool,
 
-    /// Install devDependencies (install) / Save to devDependencies (add)
+    /// Include devDependencies, or save new packages there
     #[arg(short = 'D', long, conflicts_with = "global", not_supported(yarn >= "2"))]
     pub(crate) dev: bool,
 
@@ -220,7 +220,7 @@ impl InstallArgs {
             save_exact: self.save_exact,
             save_catalog_name: None,
             save_catalog: self.save_catalog,
-            allow_build: None,
+            allow_build: Vec::new(),
             ignore_scripts: self.ignore_scripts,
             no_optional: self.no_optional,
             frozen_lockfile: self.frozen_lockfile,

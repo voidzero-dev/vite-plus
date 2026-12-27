@@ -1,0 +1,5 @@
+{
+  "name": "starter-template",
+  "private": true,
+  "bin": "./index.mjs"
+}

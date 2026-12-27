@@ -1,0 +1,61 @@
+[[case]]
+name = "migration_oxc_config_files"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "The project configures Oxlint and Oxfmt in TypeScript files. `vp lint` and `vp fmt` read only `vite.config.ts`, so migration must import the files there."
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  ["vpt", "print-file", "package.json", "vite.config.ts", "oxlint.config.ts", "oxfmt.config.ts"],
+  { argv = ["vp", "run", "lint"], comment = "The rule of the project and the type check both report an error.", continue-on-failure = true },
+  { argv = ["vp", "run", "format"], comment = "Oxfmt uses single quotes and no semicolons.", continue-on-failure = true },
+  { argv = ["vp", "check", "vite.config.ts", "oxlint.config.ts", "oxfmt.config.ts"], comment = "The migrated configs pass the type check.", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "Another migration has nothing to change." },
+]
+
+[[case]]
+name = "migration_oxc_config_files_full"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "An earlier migration wrote default blocks to `vite.config.ts` and ignored the TypeScript configs. An upgrade points to `--full`, which connects them."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "latest"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "scripts", "{ \"format\": \"vp fmt --config oxfmt.config.ts --check src\", \"lint\": \"vp lint -c oxlint.config.ts src\" }"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus'\n\nexport default defineConfig({\n  fmt: {},\n  lint: {\n    jsPlugins: [{ name: 'vite-plus', specifier: 'vite-plus/oxlint-plugin' }],\n    rules: {\n      'vite-plus/prefer-vite-plus-imports': 'error',\n      'vite-plus/vitest-matcher-types': 'error',\n    },\n    options: { typeAware: true, typeCheck: true },\n  },\n})\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], continue-on-failure = true },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  ["vpt", "print-file", "package.json", "vite.config.ts", "oxlint.config.ts"],
+  { argv = ["vp", "run", "lint"], continue-on-failure = true },
+  { argv = ["vp", "run", "format"], continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_oxc_config_conflict"
+vp = "global"
+comment = "Oxlint and Oxfmt reject a directory with two configs, and migration cannot tell which one to use. It stops before it changes a file."
+steps = [
+  { argv = ["vpt", "write-file", ".oxlintrc.json", "{ \"rules\": { \"eqeqeq\": \"error\" } }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages: ['packages/*']\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\" }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/.oxfmtrc.jsonc", "{}\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/oxfmt.config.mts", "export default {}\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], continue-on-failure = true },
+  ["vpt", "stat-file", ".oxlintrc.json", "--assert", "file"],
+  ["vpt", "stat-file", "vite.config.ts", "--assert", "missing"],
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
+name = "migration_oxc_config_files_kept"
+vp = "global"
+comment = "`tsconfig.node.json` checks `vite.config.ts` and does not allow the `.ts` import in `oxlint.config.ts`, so migration leaves that config alone. The lint-staged command stays without hook setup, so `oxfmt` stays too."
+steps = [
+  { argv = ["vpt", "write-file", "rules.ts", "export default { 'no-console': 'error' } as const\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "oxlint.config.ts", "import { defineConfig } from 'oxlint'\n\nimport rules from './rules.ts'\n\nexport default defineConfig({ rules })\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite'\n\nexport default defineConfig({})\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "tsconfig.node.json", "{ \"compilerOptions\": { \"composite\": true, \"noEmit\": true }, \"include\": [\"vite.config.ts\"] }\n"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "lint-staged", "{ \"*.ts\": \"oxfmt\" }"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  ["vpt", "print-file", "package.json", "vite.config.ts", "oxlint.config.ts", "tsconfig.node.json"],
+]

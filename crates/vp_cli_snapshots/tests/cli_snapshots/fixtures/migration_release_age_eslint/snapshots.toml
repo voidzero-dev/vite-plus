@@ -1,0 +1,33 @@
+# The mock registry has three releases of `@oxlint/migrate`. Each case must use `1.97.1`, which
+# enables `eqeqeq`. `1.97.0` enables `no-debugger`, and the publication date of `1.97.2` is in
+# the future.
+[[case]]
+name = "migration_release_age_eslint_pnpm"
+vp = "local"
+unset-env = ["PNPM_CONFIG_MINIMUM_RELEASE_AGE", "pnpm_config_minimum_release_age"]
+steps = [
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "minimumReleaseAge: 1440"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], envs = [["PNPM_CONFIG_RESOLUTION_MODE", "lowest-direct"]], comment = "uses the newest converter that pnpm accepts, also when the user's config prefers the lowest version" },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the converted rules are in the lint config" },
+]
+
+[[case]]
+name = "migration_release_age_eslint_npm"
+vp = "local"
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "npm@11.17.0"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/@oxlint/migrate/package.json", '{"name":"@oxlint/migrate","version":"1.97.0"}'], snapshot = false },
+  { argv = ["vpt", "write-file", ".npmrc", "min-release-age=1"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "uses the newest converter that npm accepts, not the older installed one" },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+]
+
+[[case]]
+name = "migration_release_age_eslint_yarn"
+vp = "local"
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "yarn@4.18.1"], snapshot = false },
+  { argv = ["vpt", "write-file", ".yarnrc.yml", "nodeLinker: node-modules\nnpmMinimalAgeGate: 1440"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "uses the newest converter that Yarn accepts" },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+]

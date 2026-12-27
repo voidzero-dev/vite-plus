@@ -16,6 +16,9 @@ VITE+ - The Unified Toolchain for the Web
     vite               → <version>
     @vitest/ui  4.1.8  → <version>
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json`
@@ -56,6 +59,15 @@ catalog:
   vitest: <version>
   '@vitest/ui': <version>
 npmPreapprovedPackages:
+  - vite-plus
+  - '@voidzero-dev/*'
+  - oxlint
+  - '@oxlint/*'
+  - tsrs
+  - '@tsrs/*'
+  - oxfmt
+  - '@oxfmt/*'
+  - '@oxc-project/*'
   - vitest
   - '@vitest/*'
 ```

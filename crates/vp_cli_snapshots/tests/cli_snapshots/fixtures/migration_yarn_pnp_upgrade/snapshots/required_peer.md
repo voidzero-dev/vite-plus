@@ -24,6 +24,9 @@ VITE+ - The Unified Toolchain for the Web
     vite              → <version>
 ✓ Dependencies installed in <duration>
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt stat-file node_modules/vite-plugin-gherkin/package.json --assert file`
@@ -56,6 +59,15 @@ node_modules/vite-plugin-gherkin/package.json: file
 ```
 nodeLinker: node-modules
 npmPreapprovedPackages:
+  - vite-plus
+  - "@voidzero-dev/*"
+  - oxlint
+  - "@oxlint/*"
+  - tsrs
+  - "@tsrs/*"
+  - oxfmt
+  - "@oxfmt/*"
+  - "@oxc-project/*"
   - vitest
   - "@vitest/*"
 catalog:

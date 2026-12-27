@@ -1,0 +1,6 @@
+{
+  "jsPlugins": ["eslint-plugin-kumo"],
+  "rules": {
+    "kumo/no-foo": "error"
+  }
+}

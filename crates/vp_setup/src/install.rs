@@ -1582,7 +1582,16 @@ mod tests {
         let contender = std::fs::File::open(data.join(INSTALL_LOCK_FILE)).unwrap();
         assert!(matches!(contender.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
         drop(lock);
-        assert!(contender.try_lock().is_ok());
+        // A child process that a parallel test started can have a copy of the
+        // descriptor, and that copy keeps the lock until the exec. Poll for the
+        // release: `lock_install_dir` would hang the test if the lock stayed held.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while contender.try_lock().is_err() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the drop should release the lock");
     }
 
     #[tokio::test]

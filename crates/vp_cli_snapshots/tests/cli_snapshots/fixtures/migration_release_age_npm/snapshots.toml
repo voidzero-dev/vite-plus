@@ -1,0 +1,11 @@
+[[case]]
+name = "migration_release_age_npm"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "`mock-publish-times.json` makes `@oxc-project/*` too new for the policy, so the install works only with the exemption. The project starts on Vite 7, which does not depend on these packages: the migration first installs the project as it is."
+steps = [
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "print-file", ".npmrc"],
+  ["vpt", "stat-file", "node_modules/vite-plus/package.json", "--assert", "file"],
+]

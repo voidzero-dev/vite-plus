@@ -1,19 +1,29 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { ResolveFnOutput } from 'node:module';
+import Module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { satisfies } from 'verkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import type { ResolveFilename } from '../../../../oxc-node/packages/core/cjs-resolve.mjs';
 import { oxcNode } from '../../binding/index.js';
+import type { CommonJsLookup } from '../script-hooks.ts';
 import {
   canRegisterSyncHooks,
+  createGlobMatcher,
+  createHelperResolver,
   HELPER_MODULE_NAME,
+  hideCjsHandler,
   isSupportedNodeVersion,
-  routeHelperRequires,
+  loadOxcNode,
+  rejectLostFieldName,
+  resolveWithOxcNode,
   withRequireAsyncModuleCode,
   runtimeHelperSpecifier,
   SUPPORTED_NODE_RANGE,
+  unsupportedNodeHint,
 } from '../script-hooks.ts';
 import {
   canExecDirectly,
@@ -288,6 +298,17 @@ describe('packageInvocation', () => {
     });
     expect(runPackage(['./tools'], dir)).toEqual({ command: 'dlx', args: ['./tools'] });
   });
+
+  it('does not take an `@` in an explicit path for a version', () => {
+    const dir = project({ '@scope/deploy.sh': '', 'tools@2/package.json': '{}' });
+    chmodSync(path.join(dir, '@scope/deploy.sh'), 0o755);
+    expect(runPackage(['./@scope/deploy.sh', 'x'], dir)).toEqual({
+      command: 'run',
+      file: path.join(dir, '@scope/deploy.sh'),
+      args: ['x'],
+    });
+    expect(runPackage(['./tools@2'], dir)).toEqual({ command: 'dlx', args: ['./tools@2'] });
+  });
 });
 
 describe('script hooks', () => {
@@ -303,6 +324,21 @@ describe('script hooks', () => {
         expect(isSupportedNodeVersion(version), version).toBe(satisfies(version, pkg.engines.node));
       }
     }
+  });
+
+  it('suggests `vp env install` only for a Node.js that `vp env` manages', () => {
+    for (const [version, install] of [
+      ['22.15.1', '22'],
+      ['24.3.0', '24'],
+      ['20.20.2', '22'],
+      ['25.9.0', '26'],
+    ] as const) {
+      const execPath = `/home/me/.vite-plus/js_runtime/node/${version}/bin/node`;
+      expect(unsupportedNodeHint(version, execPath)).toContain(`\`vp env install ${install}\``);
+    }
+    const windows = String.raw`C:\vp\js_runtime\node\22.15.1\node.exe`;
+    expect(unsupportedNodeHint('22.15.1', windows)).toContain('`vp env install 22`');
+    expect(unsupportedNodeHint('22.15.1', '/usr/bin/node')).toBe('');
   });
 
   it('uses in-thread hooks where registerHooks() has the fixes the hooks need', () => {
@@ -339,17 +375,177 @@ describe('script hooks', () => {
   });
 
   it('resolves helper requires from this package and leaves other requests alone', () => {
-    /* oxlint-disable no-underscore-dangle -- Node.js' CommonJS resolver */
-    const Module = { _resolveFilename: (request: string) => `original:${request}` };
-    routeHelperRequires(Module);
-    const helper = Module._resolveFilename(`${HELPER_MODULE_NAME}/helpers/defineProperty`);
+    // @ts-expect-error Node.js has `_resolveFilename` at runtime, but its declarations omit it.
+    const { _resolveFilename: resolveFilename }: { _resolveFilename: ResolveFilename } = Module;
+    const resolveHelper = createHelperResolver(resolveFilename);
+    const resolve = (request: string) =>
+      resolveHelper(request, { filename: '/project/main.cts', paths: [] }, false);
+    const helper = resolve(`${HELPER_MODULE_NAME}/helpers/defineProperty`);
     expect(helper).toMatch(/@oxc-project[\\/]runtime[\\/]/);
-    expect(path.isAbsolute(helper)).toBe(true);
-    expect(Module._resolveFilename('./local')).toBe('original:./local');
-    expect(Module._resolveFilename('@oxc-node/core/helpers/defineProperty')).toBe(
-      'original:@oxc-node/core/helpers/defineProperty',
+    expect(path.isAbsolute(helper ?? '')).toBe(true);
+    expect(resolve('./local')).toBeUndefined();
+    expect(resolve('@oxc-node/core/helpers/defineProperty')).toBeUndefined();
+  });
+
+  it('looks up a required helper once, and again after a failed lookup', () => {
+    const resolveFilename = vi
+      .fn<ResolveFilename>()
+      .mockImplementationOnce(() => {
+        throw new Error('not found');
+      })
+      .mockImplementation((request) => `/runtime/${request}`);
+    const resolveHelper = createHelperResolver(resolveFilename);
+    const resolve = (name: string, filename: string) =>
+      resolveHelper(`${HELPER_MODULE_NAME}/helpers/${name}`, { filename, paths: [] }, false);
+
+    expect(() => resolve('decorate', '/project/a.cts')).toThrow('not found');
+    const file = '/runtime/@oxc-project/runtime/helpers/decorate';
+    expect(resolve('decorate', '/project/a.cts')).toBe(file);
+    expect(resolve('decorate', '/project/b/c.cts')).toBe(file);
+    expect(resolveFilename).toHaveBeenCalledTimes(2);
+    expect(resolve('decorateParam', '/project/a.cts')).toBe(`${file}Param`);
+    expect(resolveFilename).toHaveBeenCalledTimes(3);
+  });
+
+  // The two hook paths: `module.registerHooks()` calls the hook in the thread of the script, and
+  // `module.register()` calls it with a `nextResolve` that returns a promise.
+  type Resolved = ResolveFnOutput | Promise<ResolveFnOutput>;
+  it.each<[string, (result: () => ResolveFnOutput) => Resolved]>([
+    ['in-thread', (result) => result()],
+    ['off-thread', async (result) => result()],
+  ])('looks up an imported helper once with %s hooks', async (mode, settle) => {
+    const binding = loadOxcNode();
+    let error: Error | undefined = new Error('not found');
+    const nextResolve = vi.fn<(specifier: string, context?: unknown) => Resolved>((specifier) =>
+      settle(() => {
+        if (error) {
+          throw error;
+        }
+        return { url: `file:///runtime/${specifier}`, format: 'commonjs' };
+      }),
     );
-    /* oxlint-enable no-underscore-dangle */
+    // The loader keeps the results for the whole thread, so each case has its own helper.
+    const helper = `helpers/${mode}`;
+    const resolve = async (parentURL: string) =>
+      resolveWithOxcNode(
+        binding,
+        `${HELPER_MODULE_NAME}/${helper}`,
+        { conditions: [], importAttributes: {}, parentURL },
+        nextResolve,
+      );
+
+    // A failed lookup is not kept.
+    await expect(resolve('file:///project/a.ts')).rejects.toThrow('not found');
+    error = undefined;
+    const url = `file:///runtime/@oxc-project/runtime/${helper}`;
+    const first = await resolve('file:///project/a.ts');
+    expect(first).toEqual({ url, format: 'commonjs' });
+    expect(nextResolve).toHaveBeenCalledTimes(2);
+
+    // A hook of the user can change what it gets.
+    first.url += '?changed';
+    const second = await resolve('file:///project/b.ts');
+    // Without `nextResolve`, Node.js needs `shortCircuit`.
+    expect(second).toEqual({ url, format: 'commonjs', shortCircuit: true });
+    second.url += '?changed';
+    expect((await resolve('file:///project/c.ts')).url).toBe(url);
+    expect(nextResolve).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a decorated field whose name the transform loses', () => {
+    const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
+    const compile = (element: string) =>
+      transformer.transform(
+        '/project/user.ts',
+        `const column: any = () => {}; const key = 'id'; class User { ${element} }`,
+      ).source;
+    const file = 'file:///project/user.ts';
+
+    for (const field of ["@column 'first-name' = 1;", '@column "name";', "@column 'null' = 1;"]) {
+      expect(() => rejectLostFieldName(file, compile(field))).toThrow(
+        "Failed to transform file:///project/user.ts: vpx does not support a standard decorator on an instance field with a quoted name, such as `@column 'first-name'`. Write the name in brackets: `@column ['first-name']`.",
+      );
+    }
+    for (const element of [
+      "@column ['first-name'] = 1;",
+      '@column name = 1;',
+      '@column null = 1;',
+      '@column [null] = 1;',
+      '@column [key] = 1;',
+      '@column 1 = 1;',
+      '@column #name = 1;',
+      "@column static 'first-name' = 1;",
+      "@column accessor 'first-name' = 1;",
+      "@column 'first-name'() {}",
+      "'first-name' = 1;",
+    ]) {
+      expect(() => rejectLostFieldName(file, compile(element))).not.toThrow();
+    }
+    // An ES module compiled to CommonJS calls the helper under another name.
+    expect(() =>
+      rejectLostFieldName(
+        file,
+        `const a = await __vite_ssr_import__("${HELPER_MODULE_NAME}/helpers/decorateElement"); (0, a.default)(_init2, 5, null, _member_dec, User);`,
+      ),
+    ).toThrow('Failed to transform');
+    // Text in a file without decorators is not a match.
+    expect(() =>
+      rejectLostFieldName(file, "const text = '_decorateElement(_init, 5, null, a, b)';"),
+    ).not.toThrow();
+  });
+
+  it('hides the `.cjs` handler of the loader from Node.js only', () => {
+    // @ts-expect-error Node.js has these internals at runtime, but its declarations omit them.
+    const CommonJsModule: CommonJsLookup = Module;
+    const { _extensions: extensions } = CommonJsModule;
+    const dir = project({
+      'a.cjs': "module.exports = 'a';\n",
+      'b.cjs': "module.exports = 'b';\n",
+      'c.cjs': "module.exports = 'c';\n",
+    });
+    const require = createRequire(path.join(dir, 'main.js'));
+    const handler = vi.fn<() => void>();
+    extensions['.cjs'] = handler;
+    try {
+      const keys = Object.keys(extensions);
+      hideCjsHandler(CommonJsModule, undefined);
+      // tsconfig-paths and require-dir find files with the keys, and proxyquire calls each value.
+      expect(Object.keys(extensions)).toEqual(keys);
+      expect(extensions['.cjs']).toBe(handler);
+      // Node.js finds the file by the key, and loads it with the handler for `.js`.
+      expect(require('./a')).toBe('a');
+      expect(handler).not.toHaveBeenCalled();
+
+      // Node.js calls the handler that a tool adds later, until the tool puts the first one back.
+      extensions['.cjs'] = (module) => {
+        module.exports = 'handled';
+      };
+      expect(require('./b')).toBe('handled');
+      extensions['.cjs'] = handler;
+      expect(require('./c')).toBe('c');
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      delete extensions['.cjs'];
+    }
+  });
+
+  it('hides the `.cjs` handler of a second copy of the loader, but not one of another tool', () => {
+    const extensions: CommonJsLookup['_extensions'] = { '.cjs': vi.fn<() => void>() };
+    hideCjsHandler({ _extensions: extensions }, undefined);
+    // The second copy wraps the handler of the first one.
+    const earlier = extensions['.cjs'];
+    const second = vi.fn<() => void>();
+    extensions['.cjs'] = second;
+    hideCjsHandler({ _extensions: extensions }, earlier);
+    expect(extensions['.cjs']).toBe(second);
+    // The mark that oxc-node's `register.mjs` reads and sets too.
+    const mark = Symbol.for('@oxc-node/core:cjsHandler');
+    expect(Object.getOwnPropertySymbols(second)).toContain(mark);
+
+    const wrapped = vi.fn<() => void>();
+    const others: CommonJsLookup['_extensions'] = { '.cjs': wrapped };
+    hideCjsHandler({ _extensions: others }, vi.fn<() => void>());
+    expect(Object.getOwnPropertyDescriptor(others, '.cjs')).toHaveProperty('value', wrapped);
   });
 
   it("gives require() of a module with top-level await Node.js' error code", () => {
@@ -359,5 +555,66 @@ describe('script hooks', () => {
     expect(withRequireAsyncModuleCode(tla)).toMatchObject({ code: 'ERR_REQUIRE_ASYNC_MODULE' });
     const other = new Error('Failed to parse /x/a.ts');
     expect(withRequireAsyncModuleCode(other)).not.toHaveProperty('code');
+  });
+});
+
+const GLOB_PROJECT = {
+  'src/server.ts':
+    "export const routes = import.meta.glob(['./routes/**/*.ts', '!**/*.test.ts']);\n",
+  'src/routes/health.ts': '',
+  'src/routes/health.test.ts': '',
+  'src/routes/admin/users.ts': '',
+  'src/other.ts': '',
+};
+function transformServer(dir: string): string {
+  const file = path.join(dir, 'src/server.ts');
+  return new oxcNode.OxcTransformer(dir, HELPER_MODULE_NAME).transform(
+    file,
+    readFileSync(file, 'utf8'),
+  ).source;
+}
+
+describe('glob imports', () => {
+  // Recording stays on for the rest of this worker, as it does for a watched script.
+  beforeAll(() => oxcNode.enableWatchReport());
+  afterEach(() => {
+    oxcNode.setImportGlob(false);
+    oxcNode.takeWatchGlobs();
+  });
+
+  it('expands import.meta.glob only after the loader turns it on', () => {
+    const dir = project(GLOB_PROJECT);
+    // `OXC_IMPORT_GLOB=1` in the caller's environment turns it on from the start.
+    oxcNode.setImportGlob(false);
+    expect(transformServer(dir)).toContain('import.meta.glob(');
+    expect(oxcNode.takeWatchGlobs()).toEqual([]);
+
+    oxcNode.setImportGlob(true);
+    const source = transformServer(dir);
+    expect(source).not.toContain('import.meta.glob(');
+    expect(source).toContain('"./routes/health.ts": () => import("./routes/health.ts")');
+    expect(source).not.toContain('health.test.ts');
+  });
+
+  it('matches for the watcher what the transform listed', () => {
+    const dir = project(GLOB_PROJECT);
+    oxcNode.setImportGlob(true);
+    transformServer(dir);
+    const globs = oxcNode.takeWatchGlobs();
+    expect(globs).toHaveLength(1);
+    expect(oxcNode.takeWatchGlobs()).toEqual([]);
+
+    const [glob] = globs;
+    const base = glob.roots[0].base;
+    expect(glob.files).toEqual([`${base}/admin/users.ts`, `${base}/health.ts`]);
+
+    const matcher = createGlobMatcher(glob);
+    expect(glob.files?.every((file) => matcher.matches(file))).toBe(true);
+    expect(matcher.matches(`${base}/new.ts`)).toBe(true);
+    expect(matcher.matches(`${base}/new.test.ts`)).toBe(false);
+    expect(matcher.matches(`${base}/new.js`)).toBe(false);
+    expect(matcher.mayEnter(`${base}/admin`)).toBe(true);
+    expect(matcher.mayEnter(`${base}/node_modules`)).toBe(false);
+    expect(matcher.mayEnter(`${base}/.cache`)).toBe(false);
   });
 });

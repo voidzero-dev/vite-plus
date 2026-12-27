@@ -17,4 +17,6 @@ extend-exclude = [
   "crates/vp_js_runtime/src/assets/**/*.asc",
   # Registry recordings contain upstream signatures and integrity hashes.
   "crates/vp_cli_snapshots/tests/cli_snapshots/registry/**/manifest.json",
+  # Copies of upstream license texts.
+  "packages/cli/rust-notices.json",
 ]

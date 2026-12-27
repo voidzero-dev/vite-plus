@@ -236,6 +236,11 @@ function matches(file: string, root: string, pattern: string): boolean {
 }
 
 function insideDirectory(file: string, directory: string): boolean {
+  // `path.relative` is slow for a large monorepo. Windows needs it, because its
+  // paths are case-insensitive.
+  if (path.sep === '/') {
+    return file === directory || file.startsWith(directory === '/' ? '/' : `${directory}/`);
+  }
   const relative = path.relative(directory, file);
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }

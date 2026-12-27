@@ -21,3 +21,12 @@ env = { FORCE_COLOR = "0" }
 steps = [
   { argv = ["vp", "check", "--no-fmt"], comment = "Capturing lint output preserves an explicit FORCE_COLOR=0", formatted-snapshot = true },
 ]
+
+[[case]]
+name = "check_lint_fail_github_actions"
+vp = "local"
+env = { GITHUB_ACTIONS = "true" }
+steps = [
+  { argv = ["vp", "check", "--no-fmt"], comment = "Lint diagnostics are GitHub Actions annotations, followed by the Vite+ summary", continue-on-failure = true },
+  { argv = ["vp", "check", "--no-fmt"], envs = [["CLAUDECODE", "1"]], comment = "An agent environment does not replace the annotations", continue-on-failure = true },
+]

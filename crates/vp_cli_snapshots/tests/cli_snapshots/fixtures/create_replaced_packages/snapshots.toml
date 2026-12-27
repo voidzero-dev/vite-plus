@@ -1,0 +1,39 @@
+# The template replaces the package.json files of two existing packages, and creates no new package.
+[[case]]
+name = "create_replaced_package_by_target"
+vp = "local"
+comment = "Vite+ sets up the package that the first template argument names."
+steps = [
+  { argv = ["vp", "create", "starter", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "web"] },
+  { argv = ["vpt", "grep-file", "packages/web/package.json", "vp build"] },
+  { argv = ["vpt", "grep-file", "packages/ui/package.json", "vite build"], comment = "the migration does not change the sibling" },
+]
+
+[[case]]
+name = "create_replaced_package_without_target"
+vp = "local"
+comment = "Without a target or a prompt, Vite+ sets up no package."
+steps = [
+  { argv = ["vp", "create", "starter", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
+  { argv = ["vpt", "grep-file", "packages/web/package.json", "vite build"] },
+  { argv = ["vpt", "grep-file", "packages/ui/package.json", "vite build"] },
+]
+
+[[case]]
+name = "create_replaced_package_prompt"
+vp = "local"
+comment = "Without a target, the user selects the new project."
+steps = [
+  { argv = ["vp", "create", "starter", "--interactive", "--no-agent", "--no-editor", "--no-hooks"], interactions = [
+    { "expect-milestone" = "select:select:0" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "select:replaced-package:0" },
+    { "write-key" = "down" },
+    { "expect-milestone" = "select:replaced-package:1" },
+    { "write-key" = "enter" },
+    { "expect-milestone" = "multiselect:dependency-types:0:0" },
+    { "write-key" = "enter" },
+  ] },
+  { argv = ["vpt", "grep-file", "packages/web/package.json", "vp build"] },
+  { argv = ["vpt", "grep-file", "packages/ui/package.json", "vite build"], comment = "the migration does not change the sibling" },
+]

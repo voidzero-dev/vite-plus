@@ -26,6 +26,9 @@ const INFINITE: u32 = 0xFFFF_FFFF;
 const STD_ERROR_HANDLE: u32 = -12i32 as u32;
 const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
 const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+const JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK: u32 = 0x0000_1000;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 const WAIT_OBJECT_0: u32 = 0;
 const WAIT_FAILED: u32 = 0xFFFF_FFFF;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
@@ -67,6 +70,31 @@ struct ProcessInformation {
     process_id: u32,
     thread_id: u32,
 }
+
+/// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`, with its nested structures inline.
+#[repr(C)]
+struct JobExtendedLimitInformation {
+    per_process_user_time_limit: i64,
+    per_job_user_time_limit: i64,
+    limit_flags: u32,
+    minimum_working_set_size: usize,
+    maximum_working_set_size: usize,
+    active_process_limit: u32,
+    affinity: usize,
+    priority_class: u32,
+    scheduling_class: u32,
+    io_counters: [u64; 6],
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory_used: usize,
+    peak_job_memory_used: usize,
+}
+
+// Windows rejects another size, and the trampoline ignores that failure.
+const _: () = assert!(
+    size_of::<JobExtendedLimitInformation>()
+        == if cfg!(target_pointer_width = "64") { 144 } else { 112 }
+);
 
 type HandlerRoutine = unsafe extern "system" fn(ctrl_type: u32) -> i32;
 
@@ -113,6 +141,14 @@ unsafe extern "system" {
         startup_info: *const StartupInfoW,
         process_information: *mut ProcessInformation,
     ) -> i32;
+    fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> Handle;
+    fn SetInformationJobObject(
+        job: Handle,
+        information_class: i32,
+        information: *const c_void,
+        information_length: u32,
+    ) -> i32;
+    fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
     fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     fn GetExitCodeProcess(process: Handle, exit_code: *mut u32) -> i32;
     fn CloseHandle(handle: Handle) -> i32;
@@ -433,6 +469,38 @@ unsafe extern "system" fn ignore_ctrl(_ctrl_type: u32) -> i32 {
     1
 }
 
+/// End the child when the trampoline ends, even through `TerminateProcess`.
+///
+/// A process manager stops only the process that it started, and Windows does not stop
+/// the children of that process. The trampoline holds the only handle to a job object
+/// that contains the child. Windows closes the handle with the trampoline, and closing
+/// it ends the child. The processes that the child starts do not join the job, so
+/// the helper of `vp implode` can still outlive the trampoline.
+///
+/// The child runs as usual without the job, so this function ignores failures.
+/// `vp_command` does the same for the processes that `vp.exe` starts.
+fn end_child_with_trampoline(process: Handle) {
+    unsafe {
+        let job = CreateJobObjectW(ptr::null(), ptr::null());
+        if job.is_null() {
+            return;
+        }
+        let mut limits = core::mem::zeroed::<JobExtendedLimitInformation>();
+        limits.limit_flags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        // Keep the job handle open. Windows closes it when the trampoline ends.
+        if SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            (&raw const limits).cast(),
+            size_of::<JobExtendedLimitInformation>() as u32,
+        ) != 0
+        {
+            AssignProcessToJobObject(job, process);
+        }
+    }
+}
+
 pub fn run() -> ! {
     // 1. Resolve the tool, bin directory, and per-tool sidecar from our path.
     let exe = module_path();
@@ -561,7 +629,11 @@ pub fn run() -> ! {
         unsafe { ExitProcess(1) }
     }
 
-    // 6. Wait for the child.
+    // 6. Tie the child to the trampoline.
+    // Ctrl+C does not end the trampoline (step 4), so the child can still clean up.
+    end_child_with_trampoline(pi.process);
+
+    // 7. Wait for the child.
     // Propagate its exact exit code.
     unsafe {
         CloseHandle(pi.thread);

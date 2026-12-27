@@ -40,7 +40,8 @@ function resolveWorkerPath(): string {
 async function runConfigWorker(rootDir: string, ...args: Array<string>): Promise<Buffer> {
   const { exitCode, stdout } = await runCommandSilently({
     command: process.execPath,
-    args: [resolveWorkerPath(), rootDir, ...args],
+    // A smaller young generation uses less memory at almost the same speed.
+    args: ['--max-semi-space-size=1', resolveWorkerPath(), rootDir, ...args],
     cwd: rootDir,
     envs: process.env,
     timeoutMs: 30_000,
@@ -150,12 +151,30 @@ export interface CompatResult {
   esbuild: ResolvedEsbuildMinify;
 }
 
+// Each worker loads Vite and the project's plugins, so more workers at once use
+// much more memory. A project with a separate SSR build starts two of them.
+const MAX_CONCURRENT_WORKERS = 2;
+const activeWorkers = new Set<Promise<Buffer>>();
+
+async function runLimitedConfigWorker(rootDir: string, ...args: Array<string>): Promise<Buffer> {
+  while (activeWorkers.size >= MAX_CONCURRENT_WORKERS) {
+    await Promise.race(activeWorkers).catch(() => {});
+  }
+  const worker = runConfigWorker(rootDir, ...args);
+  activeWorkers.add(worker);
+  try {
+    return await worker;
+  } finally {
+    activeWorkers.delete(worker);
+  }
+}
+
 async function runCompatWorker(
   rootDir: string,
   args: ReadonlyArray<string>,
 ): Promise<CompatResult | undefined> {
   const result = parseWorkerResult(
-    await runConfigWorker(rootDir, ...args),
+    await runLimitedConfigWorker(rootDir, ...args),
     ROLLDOWN_COMPAT_RESULT_PREFIX,
   );
   const warnings = result?.warnings;
@@ -179,17 +198,21 @@ async function runCompatWorker(
 }
 
 /**
- * Resolve the config in the worker. Return undefined when the worker cannot
- * resolve the config. When a script runs a separate SSR build, a second
- * worker resolves the config as that build does, in its own process as the
- * build runs, and adds its SSR environment.
+ * Resolve the config in the worker. Return undefined when the project has no
+ * Vite config or the worker cannot resolve it. When a script runs a separate
+ * SSR build, a second worker resolves the config as that build does, in its
+ * own process as the build runs, and adds its SSR environment.
  */
 export async function checkRolldownCompatibility(
   rootDir: string,
 ): Promise<CompatResult | undefined> {
   const configFile = findViteConfig(rootDir);
-  const loaderArgs = configFile ? compatLoaderArgs(configFile) : [];
-  const ssrBuild = configFile !== undefined && hasSsrBuildScript(rootDir);
+  // Vite's defaults need no migration, so do not start a worker to resolve them.
+  if (!configFile) {
+    return undefined;
+  }
+  const loaderArgs = compatLoaderArgs(configFile);
+  const ssrBuild = hasSsrBuildScript(rootDir);
   try {
     const [client, ssr] = await Promise.all([
       runCompatWorker(rootDir, loaderArgs),
@@ -204,6 +227,21 @@ export async function checkRolldownCompatibility(
     // Config resolution is best-effort. Skip failures silently.
     return undefined;
   }
+}
+
+export async function checkProjects<T>(
+  projectPaths: ReadonlyArray<string>,
+  check: (projectPath: string) => Promise<T>,
+): Promise<Map<string, T>> {
+  const results = new Map<string, T>();
+  const queue = projectPaths.values();
+  const checkNext = async () => {
+    for (const projectPath of queue) {
+      results.set(projectPath, await check(projectPath));
+    }
+  };
+  await Promise.all(Array.from({ length: MAX_CONCURRENT_WORKERS }, checkNext));
+  return results;
 }
 
 /** Read only serializable lint metadata without running project code in migration. */

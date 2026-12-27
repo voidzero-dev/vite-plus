@@ -9,3 +9,28 @@ steps = [
   { argv = ["vpt", "stat-file", ".vite-hooks", "--assert-not", "dir"], comment = "root git hooks are NOT set up for a subdirectory migration", continue-on-failure = true },
   { argv = ["vpt", "print-file", "foo/pnpm-workspace.yaml"], comment = "check pnpm-workspace.yaml has overrides and catalog", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_subpath_check_fix"
+vp = "global"
+comment = "An independent Vite+ project inside another one. The suggested command must not change files of the outer project."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  ["vp", "migrate", "foo", "--no-interactive"],
+  { argv = ["vp", "-C", "foo", "check", "--fix"], comment = "the suggested command" },
+  ["vpt", "print-file", "foo/index.ts", "neighbor/index.ts"],
+]
+
+[[case]]
+name = "migration_chdir_check_fix"
+vp = "global"
+comment = "The same projects with a leading `-C`, which changes the directory of `vp` but not of the shell."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  ["vp", "-C", "foo", "migrate", "--no-interactive"],
+  { argv = ["vp", "-C", "foo", "check", "--fix"], comment = "the suggested command" },
+  ["vpt", "print-file", "foo/index.ts", "neighbor/index.ts"],
+  { argv = ["vpt", "write-file", "bar/package.json", '{ "name": "bar", "private": true, "devDependencies": { "vite-plus": "1.8.0" }, "packageManager": "pnpm@11.0.0" }'], snapshot = false },
+  { argv = ["vpt", "write-file", "bar/node_modules/vite-plus/package.json", '{ "name": "vite-plus", "version": "1.8.0", "type": "module" }'], snapshot = false },
+  { argv = ["vp", "-C", "bar", "migrate", "--no-interactive"], comment = "the global CLI replaces an older local CLI" },
+]

@@ -168,7 +168,7 @@ impl NpmConfig {
             let key = if raw_key.starts_with("//") {
                 normalize_key(&mode.expand(raw_key))
             } else {
-                raw_key.cow_replace('_', "-").cow_to_ascii_lowercase().into_owned()
+                normalize_env_key(raw_key)
             };
             config.values.insert(key, mode.expand(&value));
         }
@@ -349,6 +349,10 @@ fn npm_config_env_from(
     })
 }
 
+fn normalize_env_key(raw_key: &str) -> String {
+    raw_key.cow_replace('_', "-").cow_to_ascii_lowercase().into_owned()
+}
+
 fn normalize_key(key: &str) -> String {
     let key = key.trim();
     let Some((registry, setting)) = key.rsplit_once(':').filter(|_| key.starts_with("//")) else {
@@ -480,6 +484,19 @@ pub fn npm_global_install_fingerprint(package: &str) -> Option<String> {
         }
     }
     Some(hex::encode(hash.finalize()))
+}
+
+/// Name of the environment variable that sets the npm setting `key`. npm then
+/// ignores the setting in npmrc files.
+#[must_use]
+pub fn npm_config_env_name(key: &str) -> Option<String> {
+    npm_config_env()
+        .filter(|(name, value)| {
+            !value.is_empty() && normalize_env_key(&name[NPM_CONFIG_PREFIX.len()..]) == key
+        })
+        .map(|(name, _)| name)
+        // `vp` passes a sorted environment, and npm uses the last spelling.
+        .max()
 }
 
 /// Resolve an explicit `NPM_CONFIG_USERCONFIG` selector with npm variable and home expansion.
@@ -857,6 +874,24 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn env_name_finds_each_spelling_that_npm_reads() {
+        let names = ["npm_config_allow_scripts", "NPM_CONFIG_ALLOW_SCRIPTS"];
+        for (values, expected) in [
+            ([None, None], None),
+            ([Some(""), None], None),
+            ([None, Some("esbuild")], Some(names[1])),
+            ([Some("esbuild"), None], Some(names[0])),
+        ] {
+            // Windows ignores the case of a name, so set one spelling at a time.
+            let set = names.into_iter().zip(values).filter(|(_, value)| value.is_some());
+            let vars: Vec<_> = names.into_iter().map(|name| (name, None)).chain(set).collect();
+            EnvConfig::with_vars(vars, |_| {
+                assert_eq!(npm_config_env_name("allow-scripts").as_deref(), expected);
+            });
+        }
     }
 
     #[test]

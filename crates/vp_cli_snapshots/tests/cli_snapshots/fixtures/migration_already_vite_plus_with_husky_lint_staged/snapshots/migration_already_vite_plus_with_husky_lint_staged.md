@@ -17,6 +17,9 @@ VITE+ - The Unified Toolchain for the Web
     vite              → <version>
 • Package manager settings configured
 • Skipped editor, hooks, and lint setup. Run `vp migrate --full` to apply them.
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json`
@@ -52,6 +55,18 @@ husky/lint-staged and prepare are left untouched
 ## `vp migrate --hooks --no-interactive`
 
 --hooks still preserves a detected Husky setup
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
+▲ ⚠ Detected Husky — leaving its hooks, configuration, and dependencies unchanged. Migrate Husky manually before enabling Vite+ hooks.
+This project is already using Vite+! Happy coding!
+```
+
+## `vp migrate --hooks --no-interactive --strict`
+
+Setup warnings about the package manager and Husky do not fail a strict migration.
 
 ```
 VITE+ - The Unified Toolchain for the Web

@@ -43,7 +43,11 @@ export function handleInstallResult(
   }
   if (installSummary.status === 'failed') {
     const exitCode = installSummary.exitCode ?? 1;
-    const message = `Dependency installation failed (exit code ${exitCode}). Run \`vp install\` manually in ${rootDir} to resync node_modules.`;
+    // Another `vp install` fails too, until the user follows the advice.
+    const nextStep = installSummary.releaseAgeBlock
+      ? `${installSummary.releaseAgeBlock} Then run \`vp install\` in ${rootDir}.`
+      : `Run \`vp install\` manually in ${rootDir} to resync node_modules.`;
+    const message = `Dependency installation failed (exit code ${exitCode}). ${nextStep}`;
     warnMsg(message);
     report.warnings.push(message);
     if (options?.propagateExitCode !== false) {

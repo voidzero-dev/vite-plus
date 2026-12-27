@@ -1,0 +1,12 @@
+{
+  "name": "migration-removed-tool-uses",
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "lint": "oxlint"
+  },
+  "devDependencies": {
+    "oxfmt": "1",
+    "oxlint": "1",
+    "vite": "^7.0.0"
+  }
+}

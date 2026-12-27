@@ -25,17 +25,36 @@ Done in <duration> using pnpm <version>
 }
 ```
 
-## `vp add @vite-plus-test/utils --workspace`
+## `vp add @vite-plus-test/utils --workspace -w`
 
 should add @vite-plus-test/utils to workspace root
 
-**Exit code:** 1
+```
+ WARN  `node_modules` is present. Lockfile only installation will make it out-of-date
+
+dependencies:
+ @vite-plus-test/utils workspace:^
+
+Already up to date
+
+Done in <duration> using pnpm <version>
+```
+
+## `vpt print-file package.json`
 
 ```
- ERR_PNPM_ADDING_TO_ROOT  Running this command will add the dependency to the workspace root, which might not be what you want - if you really meant it, make it explicit by running this command again with the -w flag (or --workspace-root). If you don't want to see this warning anymore, you may set the ignore-workspace-root-check setting to true.
+{
+  "name": "command-add-pnpm9-with-workspace",
+  "version": "1.0.0",
+  "packageManager": "pnpm@9.15.9",
+  "devDependencies": {
+    "testnpm2": "^1.0.1"
+  },
+  "dependencies": {
+    "@vite-plus-test/utils": "workspace:^"
+  }
+}
 ```
-
-*(skipped 1 step(s) to the next line boundary: step failed)*
 
 ## `vp add testnpm2 test-vite-plus-install@1.0.0 --filter app`
 
@@ -57,6 +76,9 @@ Done in <duration> using pnpm <version>
   "packageManager": "pnpm@9.15.9",
   "devDependencies": {
     "testnpm2": "^1.0.1"
+  },
+  "dependencies": {
+    "@vite-plus-test/utils": "workspace:^"
   }
 }
 {
@@ -92,6 +114,9 @@ Done in <duration> using pnpm <version>
   "packageManager": "pnpm@9.15.9",
   "devDependencies": {
     "testnpm2": "^1.0.1"
+  },
+  "dependencies": {
+    "@vite-plus-test/utils": "workspace:^"
   }
 }
 {
@@ -127,6 +152,9 @@ Done in <duration> using pnpm <version>
   "packageManager": "pnpm@9.15.9",
   "devDependencies": {
     "testnpm2": "^1.0.1"
+  },
+  "dependencies": {
+    "@vite-plus-test/utils": "workspace:^"
   }
 }
 {
@@ -170,6 +198,7 @@ Done in <duration> using pnpm <version>
     "testnpm2": "^1.0.1"
   },
   "dependencies": {
+    "@vite-plus-test/utils": "workspace:^",
     "test-vite-plus-package": "1.0.0"
   }
 }

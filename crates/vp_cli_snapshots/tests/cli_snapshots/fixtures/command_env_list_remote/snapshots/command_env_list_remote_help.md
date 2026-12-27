@@ -20,7 +20,11 @@ Options:
   --sort <SORT>  Sort versions from oldest to newest (asc) or newest to oldest (desc)
                  [default: asc]
                  [possible values: asc, desc]
-  -h, --help     Print help (see a summary with '-h')
+  -h, --help     Print help
+
+Environment:
+  VP_NODE_DIST_MIRROR  Set the Node.js distribution mirror
+  VP_PM_REGISTRY       Set the registry for package manager version lookups
 
 Examples:
   vp env list-remote          # List Node.js and package manager versions

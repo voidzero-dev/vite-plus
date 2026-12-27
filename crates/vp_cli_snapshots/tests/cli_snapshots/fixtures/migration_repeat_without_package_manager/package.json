@@ -1,0 +1,6 @@
+{
+  "name": "migration-repeat-without-package-manager",
+  "devDependencies": {
+    "vite": "^7.0.0"
+  }
+}

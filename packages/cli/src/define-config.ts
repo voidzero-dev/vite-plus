@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url';
 import { types } from 'node:util';
 
+import type { UserConfigFn } from '#tsdown';
 import { ignoreInput, ignoreOutput } from '@voidzero-dev/vite-task-client';
 import type { OxfmtConfig } from 'oxfmt';
 import type { OxlintConfig } from 'oxlint';
@@ -69,7 +70,7 @@ declare module 'vite' {
       lint?: boolean;
     };
 
-    pack?: PackUserConfig | Array<PackUserConfig>;
+    pack?: PackUserConfig | Array<PackUserConfig> | UserConfigFn;
 
     /**
      * Default target directory for `vp dev` / `build` / `preview` / `pack`
@@ -258,7 +259,7 @@ export function isVitestFamilySpecifier(id: string): boolean {
  * resolver, but ROOTED at `vite-plus`'s location ([[vitePlusModuleFile]]) and
  * then the bundled `vitest`'s location ([[getVitestAnchor]]) BEFORE the
  * project. So every such import binds to the same physical (pinned) Vitest that
- * `vp test` spawns as the runner (see `resolveBundled` in `resolve-test.ts`)
+ * `vp test` runs (see `resolveBundled` in `resolve-test.ts`)
  * and that the `vite-plus/test*` shims re-export. Were a project-local Vitest
  * preferred instead, a project that keeps its own `vitest` dependency would
  * split the run across two physical Vitest module instances — the runner
@@ -458,8 +459,23 @@ export function shouldWarnDirectVitestImport(
   return shouldWarn;
 }
 
+function isVitestConfigPlugin(plugin: PluginOption): boolean {
+  if (Array.isArray(plugin)) {
+    return plugin.some(isVitestConfigPlugin);
+  }
+  return !!plugin && 'name' in plugin && plugin.name === 'vitest:config';
+}
+
+/**
+ * The `apply` of each plugin for Vitest: only the servers that Vitest creates have its plugins,
+ * also for programmatic runners and child projects. A test config, `mode: 'test'`, and the
+ * `VITEST` variable do not make the server of `vp dev` one of them.
+ */
+function applyToVitest(config: UserConfig, { command }: ConfigEnv): boolean {
+  return command === 'serve' && !!config.plugins?.some(isVitestConfigPlugin);
+}
+
 function vitePlusVitestResolverPlugin(): PluginOption {
-  let isVitestServer = false;
   let rootDir = '';
   let workspaceRoot = '';
   const warnedImporters = new Set<string>();
@@ -499,19 +515,16 @@ function vitePlusVitestResolverPlugin(): PluginOption {
 
   return {
     name: 'vite-plus:vitest-resolver',
+    apply: applyToVitest,
     enforce: 'pre',
     config: {
       order: 'post',
-      handler(config, { command }) {
-        // Vitest adds this environment before post config hooks, including for
-        // programmatic runners and child projects. A browser test config alone
-        // must not redirect application dependencies during `vp dev` or `vp build`.
-        isVitestServer = command === 'serve' && !!config.environments?.['__vitest__'];
+      handler(config) {
         rootDir = resolve(config.root ?? '.');
         workspaceRoot = '';
         warnedImporters.clear();
         packageDirCache.clear();
-        if (!isVitestServer || !config.test?.browser?.enabled) {
+        if (!config.test?.browser?.enabled) {
           return;
         }
         // The browser optimizer resolves forced includes with an alias-only
@@ -591,7 +604,7 @@ function vitePlusVitestResolverPlugin(): PluginOption {
       // Keep the allowlist in the handler; skip unrelated ids before the handler runs.
       filter: { id: /^(?:vitest(?:\/|$)|@vitest\/|vite-plus\/test$)/ },
       async handler(id, importer, options) {
-        if (isVitestServer && id === 'vite-plus/test') {
+        if (id === 'vite-plus/test') {
           // pnpm can install separate vite-plus/Vitest peer instances for a
           // workspace's root and children. Externalizing the child wrapper lets
           // Node load its uninitialized runner state, bypassing Vite's hooks.
@@ -608,7 +621,7 @@ function vitePlusVitestResolverPlugin(): PluginOption {
         if (id.includes('?')) {
           return null;
         }
-        if (isVitestServer && importer && isDirectVitestImport(id)) {
+        if (importer && isDirectVitestImport(id)) {
           maybeWarnDirectVitestImport(importer);
         }
         // Re-resolve from vite-plus's own (pinned) tree via Vite's resolver so the
@@ -716,7 +729,6 @@ export function computeAutoInlineList(
 
 function vitePlusAutoInlineMatcherPlugin(): PluginOption {
   let projectRoot = '';
-  let isVitestServer = false;
   const installedByRoot = new Map<string, Map<string, boolean>>();
   type TestConfig = Pick<VitestInlineConfig, 'server'>;
   function inlineList(existing: Array<string | RegExp> | true | undefined, root: string) {
@@ -730,11 +742,11 @@ function vitePlusAutoInlineMatcherPlugin(): PluginOption {
   }
   return {
     name: 'vite-plus:auto-inline-matcher-deps',
+    apply: applyToVitest,
     enforce: 'pre',
     config: {
       order: 'post',
-      handler(config, { command }) {
-        isVitestServer = command === 'serve' && !!config.environments?.['__vitest__'];
+      handler(config) {
         projectRoot = resolve(config.root ?? '.');
         // Reuse positive and negative lookups across environments and the
         // resolved-config hook, but refresh them when Vite reloads the config.
@@ -742,9 +754,6 @@ function vitePlusAutoInlineMatcherPlugin(): PluginOption {
       },
     },
     configEnvironment(_name, config) {
-      if (!isVitestServer) {
-        return;
-      }
       const existing = config.resolve?.noExternal;
       const merged = inlineList(
         typeof existing === 'string' || types.isRegExp(existing) ? [existing] : existing,
@@ -756,9 +765,6 @@ function vitePlusAutoInlineMatcherPlugin(): PluginOption {
       }
     },
     configResolved(resolvedConfig) {
-      if (!isVitestServer) {
-        return;
-      }
       const config = resolvedConfig as { root: string; test?: TestConfig };
       const merged = inlineList(config.test?.server?.deps?.inline, config.root);
       if (merged !== null) {
@@ -955,6 +961,7 @@ const coverageGuardedVitestInstances = new WeakSet<object>();
 function vitePlusCoverageVersionGuardPlugin(): PluginOption {
   return {
     name: 'vite-plus:coverage-version-guard',
+    apply: applyToVitest,
     // Vitest invokes this hook via `getSortedPluginHooks('configureVitest')`.
     configureVitest(context: VitestConfigureContext) {
       const { vitest } = context;
@@ -1023,6 +1030,7 @@ function vitePlusVitestCachePathsPlugin(): PluginOption {
   const observedProjectLists = new WeakSet<object>();
   return {
     name: 'vite-plus:vitest-cache-paths',
+    apply: applyToVitest,
     configureVitest(context: VitestCachePathContext) {
       const { vitest } = context;
       const { projects } = vitest;
@@ -1080,6 +1088,8 @@ function vitePlusVitestCachePathsPlugin(): PluginOption {
  * The shapes overlap (both have an optional top-level `plugins` array and
  * an optional `test.server.deps.inline`), so a shared helper keeps the
  * wiring consistent.
+ *
+ * Each plugin has `apply: applyToVitest`, so `vp build` and `vp dev` skip it.
  */
 const VITE_PLUS_TEST_PLUGIN_NAMES: ReadonlySet<string> = new Set([
   'vite-plus:vitest-resolver',

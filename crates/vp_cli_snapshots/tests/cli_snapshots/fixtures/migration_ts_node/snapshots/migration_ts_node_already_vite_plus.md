@@ -20,6 +20,9 @@ VITE+ - The Unified Toolchain for the Web
     vite              → <version>
 • Package manager settings configured
 • Skipped editor, hooks, and lint setup. Run `vp migrate --full` to apply them.
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vp migrate --no-interactive --full --no-hooks --no-agent --no-editor`
@@ -32,7 +35,7 @@ VITE+ - The Unified Toolchain for the Web
 ▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
 ● ts-node scripts detected. Auto-migrating supported commands to Vite+...
 ◇ Updated . to Vite+ <version>
-• Node <version>  pnpm <version>
+• Node <version>  pnpm
 • Dependencies:
     vite   → <version>
 • ts-node scripts migrated to Vite+

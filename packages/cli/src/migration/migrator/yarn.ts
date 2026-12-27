@@ -9,18 +9,15 @@ import { YAMLSeq } from 'yaml';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import { createCatalogDependencyResolverFromCatalogs } from '../../utils/catalog.ts';
-import {
-  VITEST_AGE_GATE_EXEMPT_PACKAGES,
-  VITE_PLUS_NAME,
-  VITE_PLUS_VERSION,
-} from '../../utils/constants.ts';
-import { readJsonFile } from '../../utils/json.ts';
+import { VITE_PLUS_NAME, VITE_PLUS_VERSION } from '../../utils/constants.ts';
+import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import { editYamlFile, readYamlFile, scalarString } from '../../utils/yaml.ts';
 import type { PackageSourceScanCache } from '../migrator.ts';
 import { overridesSatisfyVitePlus, rewriteCatalog, usesWebdriverioProvider } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
+  RELEASE_AGE_EXEMPT_PACKAGES,
   WEBDRIVERIO_PROVIDER,
   findDeclaredSpec,
   readPackageJsonIfExists,
@@ -351,6 +348,64 @@ export function applyYarnWorkspaceHoistingFix(
   }
 }
 
+/**
+ * Whether the scripts of a workspace package use `vp` but only the root installs it.
+ *
+ * Yarn 2 and later do not offer a script the commands of the root. The other package
+ * managers do. A package that Yarn isolates is left out, because migration can end the
+ * isolation of a package with `vite-plus`.
+ */
+export function yarnScriptsNeedVitePlus(
+  pkg: DependencyBag & {
+    scripts?: Record<string, string>;
+    installConfig?: { hoistingLimits?: string };
+  },
+  packageManagerVersion: string | undefined,
+  rootHoistingLimit: string | undefined,
+): boolean {
+  return (
+    // A name such as `latest` stands for a modern release.
+    (coerce(packageManagerVersion ?? '')?.major ?? 2) >= 2 &&
+    [rootHoistingLimit, pkg.installConfig?.hoistingLimits].every(
+      (limit) => (limit ?? 'none') === 'none',
+    ) &&
+    [pkg.devDependencies, pkg.dependencies, pkg.optionalDependencies].every(
+      (dependencies) => dependencies?.[VITE_PLUS_NAME] === undefined,
+    ) &&
+    Object.values(pkg.scripts ?? {}).some((script) =>
+      /(?:^|[\s;&|("'`])vp[rx]?(?:[\s;&|)"'`]|$)/.test(script),
+    )
+  );
+}
+
+/** Add `vite-plus` to the packages that `yarnScriptsNeedVitePlus` finds, with the spec of the root. */
+export function addVitePlusForYarnScripts(
+  rootDir: string,
+  packages: Array<WorkspacePackage> | undefined,
+  packageManagerVersion: string,
+): boolean {
+  const rootPkg = readPackageJsonIfExists(path.join(rootDir, 'package.json'));
+  const spec = rootPkg && findDeclaredSpec(rootPkg, VITE_PLUS_NAME);
+  // A relative path means another file in the folder of a package.
+  if (!spec || /^(?:file|link):(?!\/)/.test(spec)) {
+    return false;
+  }
+  const limit = findYarnWorkspaceHoisting(rootDir)?.limit;
+  let changed = false;
+  for (const { path: packagePath } of packages ?? []) {
+    const packageJsonPath = path.join(rootDir, packagePath, 'package.json');
+    const pkg = readPackageJsonIfExists(packageJsonPath);
+    if (pkg && yarnScriptsNeedVitePlus(pkg, packageManagerVersion, limit)) {
+      writeJsonFile(packageJsonPath, {
+        ...pkg,
+        devDependencies: { ...pkg.devDependencies, [VITE_PLUS_NAME]: spec },
+      });
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 export function rewriteYarnrcYml(
   projectPath: string,
   usesVitest: boolean,
@@ -371,15 +426,9 @@ export function rewriteYarnrcYml(
     if (!doc.has('nodeLinker')) {
       doc.set('nodeLinker', 'node-modules');
     }
-    // Vite+ pins the vitest family to exact, sometimes freshly published,
-    // versions. Yarn 4 hardened mode (auto-enabled for public-PR installs)
-    // quarantines packages younger than `npmMinimalAgeGate`, which makes
-    // `yarn install` fail on a just-released vitest pin. Preapprove the family
-    // so the Vite+-managed versions install regardless of release age; the
-    // `@vitest/*` glob also covers the optional `@vitest/browser-*` peers that
-    // are not in the override set. MERGE into any existing list (e.g. a project
-    // that already preapproves private packages) instead of skipping when set,
-    // otherwise the gate could still reject the freshly pinned vitest.
+    // Yarn 4.15 and newer reject packages younger than one day by default
+    // (`npmMinimalAgeGate`), so preapprove the toolchain even when the project
+    // sets no gate. Keep the project's own entries.
     if (supportPreapproved) {
       const current = doc.getIn(['npmPreapprovedPackages']);
       const npmPreapprovedPackages = isSeq(current) ? current : new YAMLSeq();
@@ -388,7 +437,7 @@ export function rewriteYarnrcYml(
           isScalar(item) ? item.value : undefined,
         ),
       );
-      for (const pkg of VITEST_AGE_GATE_EXEMPT_PACKAGES) {
+      for (const pkg of RELEASE_AGE_EXEMPT_PACKAGES) {
         if (!existingPreapproved.has(pkg)) {
           npmPreapprovedPackages.add(scalarString(pkg));
         }
@@ -430,17 +479,14 @@ export function yarnrcSatisfiesVitePlus(
   if (!doc) {
     return false;
   }
-  // On a Yarn that supports the key, `rewriteYarnrcYml` preapproves the vitest
-  // age-gate family (regardless of catalog support or vitest usage) so Yarn
-  // hardened mode does not quarantine the freshly pinned vitest. Mirror it: the
-  // rc is not satisfied until every exempt entry is present, otherwise an
-  // otherwise-current project takes the early "already Vite+" path and never
-  // writes the exemptions.
+  // Mirror `rewriteYarnrcYml`: the rc is not satisfied until every exempt entry
+  // is present, otherwise an otherwise-current project takes the early "already
+  // Vite+" path and never gets the exemptions.
   const preapproved = new Set(
     Array.isArray(doc.npmPreapprovedPackages) ? doc.npmPreapprovedPackages : [],
   );
   const npmPreapprovedSatisfied =
-    !supportPreapproved || VITEST_AGE_GATE_EXEMPT_PACKAGES.every((pkg) => preapproved.has(pkg));
+    !supportPreapproved || RELEASE_AGE_EXEMPT_PACKAGES.every((pkg) => preapproved.has(pkg));
   if (!supportCatalog) {
     return Object.hasOwn(doc, 'nodeLinker') && npmPreapprovedSatisfied;
   }

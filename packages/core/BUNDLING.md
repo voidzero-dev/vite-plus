@@ -4,16 +4,15 @@ This document explains how `@voidzero-dev/vite-plus-core` bundles multiple upstr
 
 ## Overview
 
-The core package uses a **multi-project bundling strategy** that combines 4 upstream projects:
+The core package uses a **multi-project bundling strategy** that combines 3 upstream projects:
 
 | Project                 | Source Location                                                 | Purpose                   |
 | ----------------------- | --------------------------------------------------------------- | ------------------------- |
 | `@rolldown/pluginutils` | `rolldown/packages/rolldown/node_modules/@rolldown/pluginutils` | Rolldown plugin utilities |
 | `rolldown`              | `rolldown/packages/rolldown`                                    | Rolldown bundler          |
 | `vite`                  | `vite/packages/vite`                                            | Vite v8 beta              |
-| `tsdown`                | `node_modules/tsdown`                                           | TypeScript build tool     |
 
-This approach enables users to access Vite, Rolldown, and related tools through a single package with consistent module specifier rewrites.
+This approach enables users to access Vite and Rolldown through a single package with consistent module specifier rewrites. `vite-plus` bundles tsdown, see [CLI Package Bundling](../cli/BUNDLING.md#step-1-bundle-tsdown-bundletsdown).
 
 ---
 
@@ -33,7 +32,7 @@ The helper's default does not change ordinary `resolveConfig` calls, which retai
 
 [`build.ts`](build.ts) calls `assertViteConfigPatched()` before any bundling starts. It rejects missing, changed, duplicate, or partially applied patch anchors. When the Vite pin changes, review the patch against the new source. The guard validates `src/node/config.ts`; it does not check whether generated type declarations are current.
 
-The build process executes 5 steps in sequence:
+The build process executes 4 steps in sequence:
 
 ### Step 1: Bundle Rolldown Pluginutils (`bundleRolldownPluginutils`)
 
@@ -77,29 +76,14 @@ This is the most complex step, using the upstream `vite-rolldown.config` with mo
 **Input**: `vite/packages/vite/`
 **Output**: `dist/vite/`
 
-### Step 4: Bundle Tsdown (`bundleTsdown`)
-
-**Action**: Re-bundles tsdown with CJS dependency handling.
-
-**Process**:
-
-1. Bundle `tsdown/dist/run.mjs`, `tsdown/dist/index.mjs`, and `tsdown/dist/internal.mjs` using Rolldown
-2. Detect third-party CJS modules using `find-create-require.ts`
-3. Bundle detected CJS dependencies using `build-cjs-deps.ts`
-4. Bundle type declarations using `rolldown-plugin-dts`
-
-**Input**: `node_modules/tsdown/dist/`
-**Output**: `dist/tsdown/`
-
-### Step 5: Merge Package.json (`mergePackageJson`)
+### Step 4: Merge Package.json (`mergePackageJson`)
 
 **Action**: Merges metadata from upstream packages and records bundled versions.
 
 **Updates**:
 
-- `peerDependencies` - Merged from rolldown-plugin-dts, tsdown and vite (minus bundled packages and `tsrs`, which is a core `dependency`)
-- `peerDependenciesMeta` - Merged from rolldown-plugin-dts, tsdown and vite (minus bundled packages and `tsrs`)
-- `bundledVersions` - Records vite, rolldown, and tsdown versions
+- `peerDependencies` and `peerDependenciesMeta` - Copied from vite
+- `bundledVersions` - Records vite and rolldown versions
 
 ---
 
@@ -187,38 +171,6 @@ See [CLI Package Bundling](../cli/BUNDLING.md#rolldown-native-binding-integratio
 
 ---
 
-## CJS Dependency Handling
-
-Tsdown uses `createRequire()` to load some CommonJS dependencies. These are detected and bundled specially:
-
-### Detection (`find-create-require.ts`)
-
-Uses `oxc-parser` to find patterns like:
-
-```javascript
-// Pattern 1: Static import
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-require('some-cjs-package');
-
-// Pattern 2: Global module
-const require = globalThis.process.getBuiltinModule('module').createRequire(import.meta.url);
-require('some-cjs-package');
-```
-
-### Bundling (`build-cjs-deps.ts`)
-
-Creates CJS entry files and bundles them with Rolldown:
-
-```typescript
-// Creates: npm_entry_some_cjs_package.cjs
-module.exports = require('some-cjs-package');
-```
-
-The original `require("some-cjs-package")` calls are rewritten to `require("./npm_entry_some_cjs_package.cjs")`.
-
----
-
 ## Output Structure
 
 ```
@@ -236,27 +188,22 @@ dist/
 │   ├── parse-ast-index.mjs
 │   ├── plugins-index.mjs
 │   └── ...
-├── vite/                  # Vite
-│   ├── bin/
-│   │   └── vite.js        # Entry for vp dev/build/preview
-│   ├── node/
-│   │   ├── index.js
-│   │   ├── index.d.ts
-│   │   ├── internal.js
-│   │   ├── module-runner.js
-│   │   └── chunks/
-│   ├── client/
-│   │   ├── bundledDevClient.mjs
-│   │   ├── client.mjs
-│   │   └── env.mjs
-│   ├── misc/
-│   ├── types/
-│   └── client.d.ts
-└── tsdown/                # TypeScript build tool
-    ├── index.js
-    ├── index-types.d.ts
-    ├── run.js
-    └── npm_entry_*.cjs    # Bundled CJS deps
+└── vite/                  # Vite
+    ├── bin/
+    │   └── vite.js        # Entry for vp dev/build/preview
+    ├── node/
+    │   ├── index.js
+    │   ├── index.d.ts
+    │   ├── internal.js
+    │   ├── module-runner.js
+    │   └── chunks/
+    ├── client/
+    │   ├── bundledDevClient.mjs
+    │   ├── client.mjs
+    │   └── env.mjs
+    ├── misc/
+    ├── types/
+    └── client.d.ts
 ```
 
 ---
@@ -269,8 +216,6 @@ dist/
 | `./client`                      | types: `./dist/vite/client.d.ts`         | Client ambient types    |
 | `./dist/client/*`               | `./dist/vite/client/*`                   | Client runtime files    |
 | `./internal`                    | `./dist/vite/node/internal.js`           | Internal Vite APIs      |
-| `./pack`                        | `./dist/tsdown/index.js`                 | Tsdown library          |
-| `./pack/internal`               | `./dist/tsdown/internal.js`              | Internal tsdown APIs    |
 | `./module-runner`               | `./dist/vite/node/module-runner.js`      | Vite module runner      |
 | `./rolldown`                    | `./dist/rolldown/index.mjs`              | Rolldown main entry     |
 | `./rolldown/config`             | `./dist/rolldown/config.mjs`             | Rolldown config helpers |
@@ -291,20 +236,17 @@ dist/
 | `@rolldown/pluginutils` | `../../rolldown/packages/rolldown/node_modules/@rolldown/pluginutils` | npm dependency |
 | `rolldown`              | `../../rolldown/packages/rolldown`                                    | Git submodule  |
 | `vite`                  | `../../vite/packages/vite`                                            | Git submodule  |
-| `tsdown`                | `node_modules/tsdown`                                                 | npm dependency |
 
 ---
 
 ## Build Dependencies
 
-| Package               | Purpose                               |
-| --------------------- | ------------------------------------- |
-| `rolldown`            | Bundler for building vite and tsdown  |
-| `rolldown-plugin-dts` | TypeScript declaration bundling       |
-| `@ast-grep/napi`      | Post-build module specifier rewriting |
-| `oxc-parser`          | CJS require detection in tsdown       |
-| `oxfmt`               | Code formatting for package.json      |
-| `tinyglobby`          | File globbing for copying files       |
+| Package          | Purpose                               |
+| ---------------- | ------------------------------------- |
+| `rolldown`       | Bundler for building vite             |
+| `@ast-grep/napi` | Post-build module specifier rewriting |
+| `oxfmt`          | Code formatting for package.json      |
+| `tinyglobby`     | File globbing for copying files       |
 
 ---
 
@@ -324,15 +266,6 @@ dist/
 2. Run `pnpm -C packages/core build`
 3. Verify `bundledVersions.rolldown` in `package.json` is updated
 4. Test with `pnpm test`
-
-### Updating Tsdown
-
-1. Update `tsdown` version in `devDependencies`
-2. Run `pnpm install`
-3. Run `pnpm -C packages/core build`
-4. Check for new CJS dependencies (build will detect them automatically)
-5. Verify `bundledVersions.tsdown` in `package.json` is updated
-6. Test with `pnpm test`
 
 ---
 
@@ -358,16 +291,15 @@ RELEASE_BUILD=1 pnpm -C packages/core build
    assertViteConfigPatched()      Validate prepared Vite source before bundling
 1. bundleRolldownPluginutils()    Copy pre-built dist
 2. bundleRolldown()               Copy + rewrite module specifiers
+   traceRolldownModules()         Find the packages in the copied dist for LICENSE
 3. buildVite()                    Full Rolldown build with transforms
    ├── Apply RewriteImportsPlugin     Build-time import rewriting
    ├── Apply rewrite-static-paths     Fix VITE_PACKAGE_DIR constants
    ├── Run Rolldown build             Bundle vite source
    └── Copy and rewrite .d.ts files   Post-build specifier rewriting
-4. bundleTsdown()                 Re-bundle with CJS handling
-   ├── Bundle tsdown with Rolldown    Find CJS modules
-   ├── buildCjsDeps()                 Bundle detected CJS deps
-   └── Bundle types with dts plugin   Generate declarations
-5. mergePackageJson()             Merge metadata + record versions
+   generateLicenseFile()          List the packages that own the bundled modules,
+                                  and the packages that Rolldown inlines
+4. mergePackageJson()             Merge metadata + record versions
 ```
 
 ### Key Constants
@@ -384,7 +316,6 @@ const rolldownPluginUtilsDir = resolve(
 );
 const rolldownSourceDir = resolve(projectDir, '..', '..', 'rolldown', 'packages', 'rolldown');
 const rolldownViteSourceDir = resolve(projectDir, '..', '..', 'vite', 'packages', 'vite');
-const tsdownSourceDir = resolve(projectDir, 'node_modules/tsdown');
 
 // Package name used for rewrites
 const targetPackage = '@voidzero-dev/vite-plus-core';
@@ -398,8 +329,7 @@ The `bundledVersions` field in `package.json` records the exact versions of bund
 {
   "bundledVersions": {
     "vite": "8.0.0-beta.8",
-    "rolldown": "1.0.0-beta.60",
-    "tsdown": "0.20.0-beta.4"
+    "rolldown": "1.0.0-beta.60"
   }
 }
 ```

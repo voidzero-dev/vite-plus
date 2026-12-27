@@ -1,0 +1,7 @@
+{
+  "name": "vp-test-upper",
+  "version": "9.0.0",
+  "bin": {
+    "my-local-tool": "./bin.js"
+  }
+}

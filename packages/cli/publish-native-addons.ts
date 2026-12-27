@@ -107,6 +107,14 @@ if (phase !== 'cli') {
       engines: { ...(isObjectValue(pkgJson.engines) && pkgJson.engines), node: '>=20.0.0' },
     }));
   }
+
+  // npm always packs LICENSE, so the `files` lists do not name it.
+  for (const napiTarget of pkg.napi.targets) {
+    copyFileSync(
+      join(currentDir, 'artifacts', `vite-plus-native-${napiTarget}`, 'LICENSE'),
+      join(npmDir, parseTriple(napiTarget).platformArchABI, 'LICENSE'),
+    );
+  }
 }
 
 // Fresh read: napi-rs prePublish rewrote this package.json on disk, so the
@@ -201,6 +209,10 @@ async function prepareAndPublishCliPackage(napiTarget: string): Promise<void> {
   if (!isWindows) {
     chmodSync(join(platformCliDir, binaryName), 0o755);
   }
+  copyFileSync(
+    join(repoRoot, 'target', napiTarget, 'release', 'LICENSE'),
+    join(platformCliDir, 'LICENSE'),
+  );
 
   const files = [binaryName];
   if (!skipNpmPublish) {

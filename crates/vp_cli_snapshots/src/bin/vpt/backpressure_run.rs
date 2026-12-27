@@ -22,10 +22,12 @@ const DRAIN_CHUNK: usize = 1024;
 #[derive(Debug, Default)]
 struct Options {
     digest: Option<(usize, usize)>,
+    merge_stderr: bool,
     command: Vec<String>,
 }
 
 /// Run a command with a deliberately non-blocking, backpressured stdout.
+/// `--merge-stderr` sends stderr to the same channel, as `2>&1` does.
 ///
 /// The reader consumes one small chunk whenever the channel fills. That lets a
 /// blocking writer advance while keeping enough pressure for a non-blocking
@@ -43,18 +45,21 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     let retained_writer = writer.try_clone()?;
 
+    let stderr =
+        if options.merge_stderr { Stdio::from(writer.try_clone()?) } else { Stdio::piped() };
+
     let mut child = Command::new(&options.command[0])
         .args(&options.command[1..])
         .stdout(Stdio::from(writer))
-        .stderr(Stdio::piped())
+        .stderr(stderr)
         .spawn()?;
 
-    let stderr = child.stderr.take().ok_or("failed to capture child stderr")?;
-    let stderr_thread = thread::spawn(move || -> io::Result<Vec<u8>> {
-        let mut stderr = stderr;
+    let stderr = child.stderr.take();
+    let stderr_thread = thread::spawn(move || -> io::Result<Option<Vec<u8>>> {
+        let Some(mut stderr) = stderr else { return Ok(None) };
         let mut captured = Vec::new();
         stderr.read_to_end(&mut captured)?;
-        Ok(captured)
+        Ok(Some(captured))
     });
 
     let (status, stdout, saw_nonblocking_backpressure) =
@@ -66,8 +71,12 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
 
-    replay("stdout", &stdout, options.digest);
-    replay("stderr", &stderr, options.digest);
+    if let Some(stderr) = stderr {
+        replay("stdout", &stdout, options.digest);
+        replay("stderr", &stderr, options.digest);
+    } else {
+        replay("stdout and stderr", &stdout, options.digest);
+    }
 
     std::process::exit(crate::exit_code::exit_code_from_status(status));
 }
@@ -90,6 +99,10 @@ fn parse_options(args: &[String]) -> Result<Options, Box<dyn std::error::Error>>
                 options.digest = Some(parse_digest(value)?);
                 index += 2;
             }
+            "--merge-stderr" => {
+                options.merge_stderr = true;
+                index += 1;
+            }
             _ => return Err(usage().into()),
         }
     }
@@ -98,7 +111,8 @@ fn parse_options(args: &[String]) -> Result<Options, Box<dyn std::error::Error>>
 }
 
 fn usage() -> String {
-    "Usage: vpt backpressure-run [--digest <head>,<tail>] -- <command> [args...]".to_owned()
+    "Usage: vpt backpressure-run [--digest <head>,<tail>] [--merge-stderr] -- <command> [args...]"
+        .to_owned()
 }
 
 fn parse_digest(value: &str) -> Result<(usize, usize), Box<dyn std::error::Error>> {

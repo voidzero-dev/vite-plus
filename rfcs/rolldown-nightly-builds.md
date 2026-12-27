@@ -205,10 +205,10 @@ If the first row applies, start a manual run with `from-nightly` set to the last
 
 The `build` job runs upstream code that nobody in this repository reviewed. It has a read-only token and no secrets.
 
-A scheduled run belongs to `main`, and release builds read two caches that a job on `main` can write:
+A scheduled run belongs to `main`, and a job on `main` can write two caches that later jobs use:
 
-- **GitHub caches in the scope of `main`.** Code in a job can save a cache under a key of its choice, so different cache keys do not protect a release build. The `build` job therefore has `cache-mode: read`: GitHub gives it a cache token that can restore a cache and cannot save one. The job restores the Cargo cache that the CI build on `main` saves, and it saves no cache of its own.
-- **The cache volume of a Namespace runner profile.** Each job that uses the profile mounts the volume, and `cache-mode` does not control it. The `build` job therefore runs on a GitHub-hosted runner.
+- **GitHub caches in the scope of `main`.** Release builds restore them. Code in a job can save a cache under a key of its choice, so different cache keys do not protect a release build. The `build` job therefore has `cache-mode: read`: GitHub gives it a cache token that can restore a cache and cannot save one. The job restores the Cargo cache that the CI build on `main` saves, and it saves no cache of its own.
+- **The cache volume of a Namespace runner profile.** Each job that uses the profile mounts the volume, including CI on `main`, and `cache-mode` does not control it. The `build` job therefore runs on a GitHub-hosted runner. Release and preview builds use runners without a volume.
 
 The preview build and the ecosystem tests of the nightly run upstream code on Namespace runners, like those of each other pull request. The settings of a profile select the branches that can update its volume. They are not part of this repository, and they must allow `main` only.
 
