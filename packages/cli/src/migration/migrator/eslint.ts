@@ -291,6 +291,7 @@ export async function migrateEslintToOxlint(
     ];
 
     const existingConfig = readOxlintConfig(projectPath);
+    const isNew = !detectConfigs(projectPath).oxlintConfig;
     const migrateResult = await runOxlintMigrateStep(
       projectPath,
       migratePackage,
@@ -301,6 +302,9 @@ export async function migrateEslintToOxlint(
     );
     if (!migrateResult.ok) {
       return false;
+    }
+    if (isNew && options?.report) {
+      options.report.generatedOxlintConfig = path.join(projectPath, '.oxlintrc.json');
     }
     restoreJsPlugins(projectPath, existingConfig, packages, options?.report);
     reportRemovedExtends(projectPath, existingConfig, options?.report);

@@ -24,7 +24,8 @@ import {
   resolveOxlintConfigExtends,
   retainConfigPath,
 } from './oxlint-config.ts';
-import { collectHookToolRuns, findGitHookFiles } from './removed-tools.ts';
+import type { ToolRun } from './removed-tools.ts';
+import { collectHookToolRuns, collectRemainingOxcRuns, findGitHookFiles } from './removed-tools.ts';
 import type { MergedOxcConfigs, PreparedOxlintConfigs } from './shared.ts';
 import { RETENTION_SCAN_SKIP_DIRS, SHELL_STATE_COMMANDS, warnMigration } from './shared.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from './source-scan.ts';
@@ -284,21 +285,20 @@ function findOxcConfigReferences(
     for (const { file } of findGitHookFiles(rootDir)) {
       collect(readScriptFile(file), file);
     }
-    addHookReferences(projects, configs, references);
   }
   return { references, inherited };
 }
 
 /**
- * Add the configs that the current Git hooks need. Oxlint and Oxfmt use the nearest config above
- * their working directory, and the nested ones below it. A config flag turns both off.
+ * Add the configs that the remaining runs of the tools need. Oxlint and Oxfmt use the nearest config
+ * above their working directory, and the nested ones below it. A config flag turns both off.
  */
-function addHookReferences(
-  projects: ReadonlyArray<string>,
+function addDiscoveredConfigs(
+  runs: ReadonlyArray<ToolRun>,
   configs: ReadonlyArray<string>,
   references: Map<string, Set<string>>,
 ): void {
-  for (const { file, tool, directory, args } of collectHookToolRuns(projects)) {
+  for (const { file, tool, directory, args } of runs) {
     const names = DISCOVERED_CONFIG_FILES.get(tool) ?? [];
     if (findConfigArgs(args).length > 0) {
       continue;
@@ -376,6 +376,15 @@ export function cleanUpMergedOxcConfigs(
     oxlintGraphPaths(prepared),
     keepsHooks,
   );
+  if (configs.length > 0) {
+    addDiscoveredConfigs(keepsHooks ? collectHookToolRuns(projects) : [], configs, references);
+    // A command such as `npx oxlint` did not use a config that this migration created from ESLint.
+    addDiscoveredConfigs(
+      collectRemainingOxcRuns(projects, { movesStaged: !keepsHooks }),
+      configs.filter((config) => config !== report?.generatedOxlintConfig),
+      references,
+    );
+  }
   // The user must check the merged settings if a spread can also set them.
   for (const [config, viteConfig] of [...mergedBefore, ...merged]) {
     const key = OXLINT_CONFIG_NAME.test(path.basename(config)) ? 'lint' : 'fmt';
