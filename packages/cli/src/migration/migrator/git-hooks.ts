@@ -641,8 +641,7 @@ export function installGitHooks(
     } else {
       const stagedConfig =
         pkg['lint-staged'] ??
-        // After the conversion, the commands that stay on Prettier do not format the project.
-        (!prettierMigrated && formatsWithPrettier(projectPath, pkg, report?.prettierConfigKept)
+        (formatsWithPrettier(projectPath, pkg, prettierMigrated, report?.prettierConfigKept)
           ? NO_FMT_STAGED_CONFIG
           : DEFAULT_STAGED_CONFIG);
       // Keep the commands of tools the package still declares at runtime, as in its scripts.
@@ -935,13 +934,22 @@ const DEFAULT_STAGED_CONFIG = { '*': 'vp check --fix' };
 const NO_FMT_STAGED_CONFIG = { '*': 'vp check --fix --no-fmt' };
 
 /** Whether Prettier still formats the root project, so that Oxfmt would undo its formatting. */
-function formatsWithPrettier(projectPath: string, pkg: DependencyBag, configKept = false): boolean {
-  const formatter = findFormatterInCommands(projectPath);
+function formatsWithPrettier(
+  projectPath: string,
+  pkg: DependencyBag,
+  migrated: boolean,
+  configKept = false,
+): boolean {
+  const formatter = findFormatterInCommands(projectPath, migrated);
+  if (formatter === 'oxfmt') {
+    return false;
+  }
   const hasPrettier = !!(pkg.devDependencies?.prettier || pkg.dependencies?.prettier);
-  if (
-    formatter === 'oxfmt' ||
-    !(formatter || (hasPrettier && (configKept || usesPrettier(projectPath))))
-  ) {
+  const isUsed = migrated
+    ? // The conversion keeps the package for the commands that need it.
+      hasPrettier && formatter
+    : formatter || (hasPrettier && (configKept || usesPrettier(projectPath)));
+  if (!isUsed) {
     return false;
   }
   const { viteConfig } = detectConfigs(projectPath);

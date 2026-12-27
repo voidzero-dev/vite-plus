@@ -13652,6 +13652,8 @@ export default { define: { RULES: JSON.stringify(rules) } };
     ['a second check with Oxfmt', true, { lint: 'vp check --no-fmt && vp check' }, '{}', false],
     ['a quoted check', true, { lint: 'concurrently "vp check" "vp check --no-fmt"' }, '{}', false],
     ['a task with Oxfmt', true, {}, "{ run: { tasks: { format: { command: 'vp fmt' } } } }", false],
+    ['a comment about Oxfmt', true, {}, "{ /* TODO: migrate to oxfmt, run 'vp fmt' */ }", true],
+    ['Oxfmt for another directory', true, { docs: 'vp -C docs fmt' }, '{}', true],
     [
       'a script next to fmt settings',
       true,
@@ -13697,6 +13699,12 @@ export default { define: { RULES: JSON.stringify(rules) } };
     ['keeps formatting', 'prettierConfigKept', { format: 'vp fmt' }, 'vp check --fix'],
     ['keeps formatting', 'prettierConfigKept', { format: 'npx oxfmt' }, 'vp check --fix'],
     [
+      'sets --no-fmt',
+      'prettierMigrated',
+      { format: 'prettier --write --check-ignore-pragma .' },
+      'vp check --fix --no-fmt',
+    ],
+    [
       'keeps formatting',
       'prettierMigrated',
       { check: 'prettier --check --check-ignore-pragma .' },
@@ -13712,6 +13720,26 @@ export default { define: { RULES: JSON.stringify(rules) } };
 
     expect(installGitHooks(tmpDir, true, report)).toBe(true);
     expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain(`"*": "${command}"`);
+  });
+
+  it.each([
+    'vp fmt src',
+    'vp format src',
+    'vp -C . fmt src',
+    'vp -C . check',
+    'concurrently "oxfmt" "oxlint"',
+  ])('keeps formatting in the hook if a script runs `%s`', (format) => {
+    writePkgAt(tmpDir, {
+      scripts: { format, docs: 'prettier --write docs' },
+      devDependencies: { prettier: '^3.0.0' },
+    });
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, 'export default { fmt: { singleQuote: true } };\n');
+    const report = createMigrationReport();
+    report.prettierConfigKept = true;
+
+    expect(installGitHooks(tmpDir, true, report)).toBe(true);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain('"*": "vp check --fix"');
   });
 
   it('keeps formatting in the hook after `vp create` converted the Prettier config', () => {

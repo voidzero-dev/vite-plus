@@ -37,11 +37,13 @@ import {
   hasOnlyInjectedDefaults,
   keepPackagesLoadedByName,
   readInjectedDefaults,
+  readStringValues,
   removeEslintPeers,
   removeSharedConfigCopies,
   resolveSharedConfig,
   RetainedDevDependencies,
   rewriteToolLintStagedConfigFiles,
+  runsOxfmt,
   scanPrettierUsage,
   sourceTreeMatches,
 } from '../migrator.ts';
@@ -105,32 +107,50 @@ export function detectPrettierProject(projectPath: string, packages?: Array<Work
   return { hasDependency, configFile };
 }
 
-const RUNS_OXFMT =
-  /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))|(^|[\s"'`(;&/])oxfmt(@\S+)?(?=[\s"'`);&]|$)/m;
-/** Prettier that changes or checks files, unlike `npm run prettier` or a filter in a pipe. */
-const FORMATS_WITH_PRETTIER =
-  /(^|[\s"'(;&/])prettier(@\S+)? ("[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*?(?<=\s)(-[wcl]|--(write|check|list-different))\b/m;
-const DEFAULT_COMMIT_HOOK = /(["'])\*\1\s*:\s*(["'])vp check --fix\2/;
+/** Prettier with one of the `options`, unlike `npm run prettier` or a filter in a pipe. */
+const runsPrettierWith = (options: string) =>
+  new RegExp(
+    String.raw`(^|[\s"'(;&/])prettier(@\S+)? ("[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*?(?<=\s)(${options})\b`,
+    'm',
+  );
+const WRITES_WITH_PRETTIER = runsPrettierWith('-w|--write');
+const FORMATS_WITH_PRETTIER = runsPrettierWith('-[wcl]|--(write|check|list-different)');
+const DEFAULT_COMMIT_HOOK = /(["'])\*\1\s*:\s*(["'])vp check --fix\2/g;
+
+/** The strings at any depth of a JSON value, such as the commands in `scripts` or `lint-staged`. */
+const readJsonStrings = (value: JsonValue | undefined): Array<string> => {
+  if (typeof value === 'string') {
+    return [value];
+  }
+  return isObjectValue(value) || Array.isArray(value)
+    ? Object.values(value).flatMap(readJsonStrings)
+    : [];
+};
 
 /**
  * The formatter in the scripts, tasks, and commit hook of the package at `packagePath`. Oxfmt counts
  * if they run both. The default hook does not count, because Vite+ adds it without asking.
+ *
+ * With `onlyWrites`, Prettier does not count if it only checks files.
  */
-export function findFormatterInCommands(packagePath: string): 'oxfmt' | 'prettier' | undefined {
+export function findFormatterInCommands(
+  packagePath: string,
+  onlyWrites = false,
+): 'oxfmt' | 'prettier' | undefined {
   const { viteConfig } = detectConfigs(packagePath);
-  const pkg: { scripts?: Record<string, string>; 'lint-staged'?: unknown } = readJsonFile(
-    path.join(packagePath, 'package.json'),
-  );
-  const commands = [
-    ...Object.values(pkg.scripts ?? {}),
-    JSON.stringify(pkg['lint-staged']),
-    viteConfig &&
-      fs.readFileSync(path.join(packagePath, viteConfig), 'utf8').replace(DEFAULT_COMMIT_HOOK, ''),
-  ].join('\n');
-  if (RUNS_OXFMT.test(commands)) {
+  const pkg = readJsonFile(path.join(packagePath, 'package.json'));
+  const commands = [pkg.scripts, pkg['lint-staged']].flatMap(readJsonStrings);
+  if (viteConfig) {
+    const source = fs.readFileSync(path.join(packagePath, viteConfig), 'utf8');
+    commands.push(
+      ...readStringValues(viteConfig, source.replaceAll(DEFAULT_COMMIT_HOOK, "'*': ''")),
+    );
+  }
+  if (commands.some((command) => runsOxfmt(command, packagePath))) {
     return 'oxfmt';
   }
-  return FORMATS_WITH_PRETTIER.test(commands) ? 'prettier' : undefined;
+  const prettier = onlyWrites ? WRITES_WITH_PRETTIER : FORMATS_WITH_PRETTIER;
+  return commands.some((command) => prettier.test(command)) ? 'prettier' : undefined;
 }
 
 /**
@@ -139,13 +159,11 @@ export function findFormatterInCommands(packagePath: string): 'oxfmt' | 'prettie
  */
 export function usesPrettier(packagePath: string): boolean {
   const { prettierConfig, viteConfig } = detectConfigs(packagePath);
-  const pkg: { scripts?: Record<string, string> } = readJsonFile(
-    path.join(packagePath, 'package.json'),
-  );
-  const scripts = Object.values(pkg.scripts ?? {}).join('\n');
+  const scripts = readJsonStrings(readJsonFile(path.join(packagePath, 'package.json')).scripts);
+  const formatsWithOxfmt = (command: string) => runsOxfmt(command, packagePath);
   if (
-    !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
-    RUNS_OXFMT.test(scripts)
+    !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts.join('\n'))) ||
+    scripts.some(formatsWithOxfmt)
   ) {
     return false;
   }
@@ -154,7 +172,9 @@ export function usesPrettier(packagePath: string): boolean {
   }
   const viteConfigPath = path.join(packagePath, viteConfig);
   // A task in `run.tasks` can run Oxfmt too.
-  if (RUNS_OXFMT.test(fs.readFileSync(viteConfigPath, 'utf8'))) {
+  if (
+    readStringValues(viteConfig, fs.readFileSync(viteConfigPath, 'utf8')).some(formatsWithOxfmt)
+  ) {
     return false;
   }
   const settings = readLiteralConfig(viteConfigPath, ['fmt']);
