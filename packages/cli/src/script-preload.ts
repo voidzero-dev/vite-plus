@@ -17,7 +17,7 @@ import type { LoadFnOutput, LoadHookSync, ResolveHookSync } from 'node:module';
 import Module, { registerHooks, setSourceMapsSupport, syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isMainThread } from 'node:worker_threads';
+import workerThreads from 'node:worker_threads';
 
 import { addHook } from 'pirates';
 
@@ -60,7 +60,7 @@ if (!isSupportedNodeVersion(process.versions.node)) {
 
 // Under `vpx --watch`, tell the watcher about each SIGINT the script handles, so a Ctrl+C
 // the script already got from the terminal is not sent again. A no-op otherwise.
-if (isMainThread) {
+if (workerThreads.isMainThread) {
   installSignalAck();
 }
 
@@ -161,14 +161,45 @@ addHook(
 
 hideCjsHandler(CommonJsModule, earlierCjsHandler);
 
+/**
+ * Calls the binding with a hook that it can call, and throws what the hook threw. The binding
+ * throws a new error with only the message for an error that Node.js brought from the thread of
+ * `module.register()`. Copied from oxc-node's `register.mjs`.
+ */
+function callBinding<Args extends Array<unknown>, Next, Result>(
+  next: (...args: Args) => Next,
+  call: (next: (...args: Args) => Next) => Result,
+): Result {
+  let failed = false;
+  let thrown: unknown;
+  const keepError = (...args: Args) => {
+    try {
+      return next(...args);
+    } catch (error) {
+      failed = true;
+      thrown = error;
+      throw error;
+    }
+  };
+  try {
+    return call(keepError);
+  } catch (error) {
+    throw failed ? thrown : error;
+  }
+}
+
 const resolve: ResolveHookSync = (specifier, context, nextResolve) =>
-  resolveWithOxcNode(oxcNode, specifier, context, nextResolve);
+  isCommonJsRequire(context)
+    ? nextResolve(specifier, context)
+    : callBinding(nextResolve, (next) => resolveWithOxcNode(oxcNode, specifier, context, next));
 
 const load: LoadHookSync = (url, context, nextLoad) => {
   if (isCommonJsRequire(context)) {
     return nextLoad(url, context);
   }
-  const result = oxcNode.load(url, context, nextLoad, HELPER_MODULE_NAME);
+  const result = callBinding(nextLoad, (next) =>
+    oxcNode.load(url, context, next, HELPER_MODULE_NAME),
+  );
   rejectLostFieldName(url, result.source);
   // oxc-node returns no source for a CommonJS file it leaves to the CommonJS loader,
   // which compiles it through `pirates` with an accurate source map; source that
@@ -187,7 +218,10 @@ const load: LoadHookSync = (url, context, nextLoad) => {
   return runWithCommonJsLoader(result);
 };
 
-if (canRegisterSyncHooks(process.versions.node)) {
+// Node.js runs this preload again on the thread that `module.register()` starts for the hooks of
+// the program. In-thread hooks do nothing for the program there: Node.js 24.12 and later do not
+// call them, and 22.22.3 and later 22.x and 24.11.1 fail with `ERR_METHOD_NOT_IMPLEMENTED`.
+if (!workerThreads.isInternalThread && canRegisterSyncHooks(process.versions.node)) {
   // Each hook reports what it read or looked for, even when it throws. Only a load
   // expands globs. It also reports the file before it loads it: Node.js can miss one with
   // an error or one that a worker thread loads.
