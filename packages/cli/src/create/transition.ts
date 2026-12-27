@@ -7,6 +7,7 @@ import { styleText } from 'node:util';
 import { isCancel, log as promptLog, select as rawSelect } from '@voidzero-dev/vite-plus-prompts';
 
 import { getPackageManagerOverride } from '../../binding/index.js';
+import { keepRepositoryHooks } from '../migration/migrator.ts';
 import type { WorkspaceInfo, WorkspaceInfoOptional } from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
 import { isPackageManager } from '../types/package.ts';
@@ -780,6 +781,7 @@ interface PackageManifest {
   description?: string;
   repository?: unknown;
   bin?: Record<string, string> | string;
+  scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
 }
@@ -1360,6 +1362,7 @@ async function applyGenerator(context: ApplyGeneratorContext) {
   const { rootDir } = workspaceInfo;
   const before = snapshot.before;
   const headBefore = await gitHead(gitRoot);
+  const userScripts = readPackageManifest(targetDir)?.scripts;
   const hooksDir = createPushBlockingHooksDir();
   let exitCode: number;
   try {
@@ -1436,8 +1439,11 @@ async function applyGenerator(context: ApplyGeneratorContext) {
     cancelAndExit('Transition failed', 1);
   }
 
-  // Format generated files like a new project, so an unchanged template
-  // reports no changes on the next run.
+  // Change and format generated files like a new project, so an unchanged
+  // template reports no changes on the next run.
+  if (readPackageManifest(targetDir)) {
+    keepRepositoryHooks(targetDir, { userScripts });
+  }
   const formatPaths = comparison.changes.flatMap((change) => {
     const filePath = path.join(gitRoot, change.path);
     return !change.newlyIgnored &&

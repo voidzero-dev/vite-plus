@@ -22,6 +22,7 @@ import { log, muted } from '../utils/terminal.ts';
 import {
   confirmEslintMigration,
   confirmTsupMigration,
+  describeReplacedGitHooks,
   detectEslintProject,
   detectIncompatibleEslintIntegration,
   detectTsupProject,
@@ -61,7 +62,10 @@ async function collectGitHooksDecision(
   if (!hasExistingHooks && !(await promptGitHooks(options))) {
     return false;
   }
-  const reason = preflightGitHooksSetup(rootDir, packageManager, packages);
+  const reason =
+    preflightGitHooksSetup(rootDir, packageManager, packages) ??
+    // Only an explicit `--hooks` replaces hooks that Git already runs.
+    (options.hooks === true ? null : describeReplacedGitHooks(rootDir));
   if (reason) {
     promptLog.warn(`⚠ ${reason}`);
     return false;
