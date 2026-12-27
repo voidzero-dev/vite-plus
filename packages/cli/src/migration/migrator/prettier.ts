@@ -34,6 +34,7 @@ import {
   collectWorkspaceDirs,
   createEsmViteConfig,
   getWorkspaceProjectPaths,
+  hasOnlyInjectedDefaults,
   keepPackagesLoadedByName,
   readInjectedDefaults,
   removeEslintPeers,
@@ -102,6 +103,63 @@ export function detectPrettierProject(projectPath: string, packages?: Array<Work
   }
 
   return { hasDependency, configFile };
+}
+
+const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
+/** Prettier that changes or checks files, unlike `npm run prettier` or a filter in a pipe. */
+const FORMATS_WITH_PRETTIER =
+  /(^|[\s"'(;&/])prettier(@\S+)? ("[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*?(?<=\s)(-[wcl]|--(write|check|list-different))\b/m;
+const DEFAULT_COMMIT_HOOK = /(["'])\*\1\s*:\s*(["'])vp check --fix\2/;
+
+/**
+ * Whether a script, task, or commit hook of the package at `packagePath` formats with Prettier, and
+ * none runs Oxfmt. The default hook does not count, because Vite+ adds it without asking.
+ */
+export function formatsWithPrettierCommand(packagePath: string): boolean {
+  const { viteConfig } = detectConfigs(packagePath);
+  const pkg: { scripts?: Record<string, string>; 'lint-staged'?: unknown } = readJsonFile(
+    path.join(packagePath, 'package.json'),
+  );
+  const commands = [
+    ...Object.values(pkg.scripts ?? {}),
+    JSON.stringify(pkg['lint-staged']),
+    viteConfig &&
+      fs.readFileSync(path.join(packagePath, viteConfig), 'utf8').replace(DEFAULT_COMMIT_HOOK, ''),
+  ].join('\n');
+  return FORMATS_WITH_PRETTIER.test(commands) && !RUNS_OXFMT.test(commands);
+}
+
+/**
+ * Whether the package at `packagePath` has a Prettier config or script, and no script, task, or
+ * `fmt` settings for Oxfmt. The caller checks that the project still has Prettier.
+ */
+export function usesPrettier(packagePath: string): boolean {
+  const { prettierConfig, viteConfig } = detectConfigs(packagePath);
+  const pkg: { scripts?: Record<string, string> } = readJsonFile(
+    path.join(packagePath, 'package.json'),
+  );
+  const scripts = Object.values(pkg.scripts ?? {}).join('\n');
+  if (
+    !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
+    RUNS_OXFMT.test(scripts)
+  ) {
+    return false;
+  }
+  if (!viteConfig) {
+    return true;
+  }
+  const viteConfigPath = path.join(packagePath, viteConfig);
+  // A task in `run.tasks` can run Oxfmt too.
+  if (RUNS_OXFMT.test(fs.readFileSync(viteConfigPath, 'utf8'))) {
+    return false;
+  }
+  const settings = readLiteralConfig(viteConfigPath, ['fmt']);
+  return (
+    settings === '{}' ||
+    hasOnlyInjectedDefaults(viteConfigPath, 'fmt') ||
+    // `null`: only running the config tells what it sets.
+    (settings === null && !hasConfigKey(viteConfigPath, 'fmt'))
+  );
 }
 
 /**

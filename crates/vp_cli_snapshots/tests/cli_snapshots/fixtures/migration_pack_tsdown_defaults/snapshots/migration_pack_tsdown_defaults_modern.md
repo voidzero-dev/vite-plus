@@ -19,6 +19,9 @@ VITE+ - The Unified Toolchain for the Web
     vite-plus  1.0.0 → <version>
     vite       8.3.1 → <version>
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file apps/server-v2/vite.config.ts`

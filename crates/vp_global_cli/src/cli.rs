@@ -1256,7 +1256,7 @@ pub async fn run_command(
         // Category B: JS Script Commands
         Commands::Create { args } => commands::create::execute(cwd, &args, raw_subcommand).await,
 
-        Commands::Migrate { args } => commands::migrate::execute(cwd, &args).await,
+        Commands::Migrate { args } => commands::migrate::execute(cwd, &args, invocation_dir).await,
 
         Commands::SyncVersions { args } => {
             commands::sync_versions::execute(cwd, &args, raw_subcommand).await

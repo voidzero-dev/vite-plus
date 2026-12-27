@@ -29,6 +29,8 @@ VITE+ - The Unified Toolchain for the Web
 • Removed `vitest` from pnpm peerDependencyRules: the managed `vitest` is pinned to the real bundled Vitest version
 → Manual follow-up:
   - Remove the "volta" field from package.json
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file vite.config.ts`

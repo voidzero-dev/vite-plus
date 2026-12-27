@@ -120,7 +120,8 @@ const SVELTE_RUNE_GLOBALS = {
   $host: 'readonly',
 } satisfies Record<string, 'readonly'>;
 
-function oxlintConfigLayers(config: OxlintConfig): Array<OxlintConfig> {
+/** The configs in `extends` and `config` itself. Later entries win. */
+export function oxlintConfigLayers(config: OxlintConfig): Array<OxlintConfig> {
   return [...(config.extends ?? []).flatMap(oxlintConfigLayers), config];
 }
 
@@ -6648,11 +6649,28 @@ export function readInjectedDefaults(
     return undefined;
   }
   const value = existingConfigValue(viteConfigPath, configKey);
-  if (!value) {
-    return undefined;
-  }
+  return value && parseInjectedDefaults(viteConfigPath, value.source, value.start, configKey);
+}
+
+/**
+ * Whether each `configKey` value has only Vite+ defaults. A config that returns different objects
+ * has one value in each.
+ */
+export function hasOnlyInjectedDefaults(viteConfigPath: string, configKey: ToolKey): boolean {
+  const existing = existingConfigValues(viteConfigPath, configKey);
+  return !!existing?.values.every(({ start }) =>
+    parseInjectedDefaults(viteConfigPath, existing.source, start, configKey),
+  );
+}
+
+function parseInjectedDefaults(
+  viteConfigPath: string,
+  source: string,
+  start: number,
+  configKey: ToolKey,
+): { ignorePatterns: Array<string> } | undefined {
   try {
-    const existing = findInjectedBlock(viteConfigPath, value.source, value.start);
+    const existing = findInjectedBlock(viteConfigPath, source, start);
     if (!existing) {
       return undefined;
     }
