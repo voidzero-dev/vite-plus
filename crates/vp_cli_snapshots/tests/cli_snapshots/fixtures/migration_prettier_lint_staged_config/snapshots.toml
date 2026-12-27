@@ -37,3 +37,25 @@ steps = [
   { argv = ["vp", "exec", "lint-staged", "--quiet"], comment = "the command of the Husky hook" },
   { argv = ["git", "show", ":packages/app/index.ts"], comment = "the staged code has no semicolon" },
 ]
+
+[[case]]
+name = "migration_prettier_lint_staged_config_unsupported_files"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "Oxfmt does not support the staged files, but Prettier can format one of them with `--parser`"
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules"], snapshot = false },
+  { argv = ["vpt", "write-file", ".prettierrc.json", '{ "semi": true }'], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/.lintstagedrc.json", '{ "*": "prettier --write --ignore-unknown", ".firebaserc": "prettier --write --parser json" }'], snapshot = false },
+  ["vp", "migrate", "--full", "--no-interactive", "--no-agent"],
+  ["vpt", "print-file", "packages/app/.lintstagedrc.json"],
+  { argv = ["vpt", "write-file", "packages/app/.gitignore", "dist"], snapshot = false },
+  { argv = ["git", "add", "packages/app/.gitignore"], snapshot = false },
+  { argv = ["vp", "exec", "lint-staged", "--quiet"], comment = "the hook passes if it has nothing to format" },
+  { argv = ["vpt", "write-file", "packages/app/.firebaserc", '{"projects":   {}}'], snapshot = false },
+  { argv = ["git", "add", "packages/app/.firebaserc"], snapshot = false },
+  ["vp", "exec", "lint-staged", "--quiet"],
+  { argv = ["git", "show", ":packages/app/.firebaserc"], comment = "Prettier still formats the file" },
+]

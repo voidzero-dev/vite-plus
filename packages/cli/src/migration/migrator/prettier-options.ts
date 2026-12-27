@@ -2,6 +2,8 @@ import path from 'node:path';
 import type { ParseArgsConfig } from 'node:util';
 import { parseArgs } from 'node:util';
 
+import { braceExpand, minimatch } from 'minimatch';
+
 import { listShellCommands, readLiteralConfig, rewritePrettier } from '../../../binding/index.js';
 import type { JsonObject, JsonValue } from '../../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../../utils/json-value.ts';
@@ -43,8 +45,24 @@ const OPTION_NAMES = new Map(
   ]),
 );
 
+/** The other options of the Prettier CLI that have a value. */
+const VALUE_OPTIONS = [
+  'cache-location',
+  'cache-strategy',
+  'config',
+  'config-precedence',
+  'cursor-offset',
+  'ignore-path',
+  'log-level',
+  'parser',
+  'plugin',
+  'range-end',
+  'range-start',
+  'stdin-filepath',
+];
+
 const CLI_OPTIONS: ParseArgsConfig['options'] = {
-  config: { type: 'string' },
+  ...Object.fromEntries(VALUE_OPTIONS.map((name) => [name, { type: 'string' }])),
   ...Object.fromEntries(
     Array.from(OPTION_NAMES, ([flag, name]) => [
       flag,
@@ -52,6 +70,43 @@ const CLI_OPTIONS: ParseArgsConfig['options'] = {
     ]),
   ),
 };
+
+const JS_FILES = ['.js', '.cjs', '.mjs', '.jsx'];
+const TS_FILES = ['.ts', '.cts', '.mts', '.tsx'];
+
+/** The files for which Oxfmt always selects the same parser as `prettier --parser <name>`. */
+const PARSER_FILES = new Map([
+  ['acorn', JS_FILES],
+  ['angular', ['.component.html']],
+  ['babel', JS_FILES],
+  ['babel-ts', TS_FILES],
+  ['css', ['.css', '.pcss', '.postcss']],
+  ['espree', JS_FILES],
+  ['glimmer', ['.hbs', '.handlebars']],
+  ['graphql', ['.graphql', '.gql', '.graphqls']],
+  ['json', ['.json']],
+  ['json5', ['.json5']],
+  ['jsonc', ['.jsonc']],
+  ['less', ['.less']],
+  ['markdown', ['.md', '.markdown']],
+  ['mdx', ['.mdx']],
+  ['meriyah', JS_FILES],
+  ['mjml', ['.mjml']],
+  ['scss', ['.scss']],
+  ['typescript', TS_FILES],
+  ['vue', ['.vue']],
+  ['yaml', ['.yml', '.yaml']],
+]);
+
+/** JSON files that Oxfmt formats with `json-stringify`, as Prettier does without `--parser`. */
+const MANIFESTS = ['package.json', 'composer.json'];
+
+/** Where a command is. */
+export interface CommandSource {
+  file: string;
+  /** The files of a lint-staged rule. A script has none. */
+  pattern?: string;
+}
 
 /** The Prettier config that became the `fmt` settings of the root. */
 export interface ConvertedConfig {
@@ -64,11 +119,11 @@ export interface ConvertedConfig {
 
 /**
  * Find out why `vp fmt` formats differently from a Prettier command that migration can rewrite.
- * `file` has the command. Without a reason, the result is `undefined`.
+ * Without a reason, the result is `undefined`.
  */
 export function findFormatDifference(
   command: string,
-  file: string,
+  { file, pattern }: CommandSource,
   converted: ConvertedConfig,
 ): string | undefined {
   if (!rewritePrettier(JSON.stringify({ command }))) {
@@ -89,6 +144,12 @@ export function findFormatDifference(
       strict: false,
       tokens: true,
     });
+    const files = tokens.flatMap((token) =>
+      token.kind === 'positional' ||
+      (token.kind === 'option' && token.name === 'stdin-filepath' && token.value)
+        ? [token.value]
+        : [],
+    );
     for (const token of tokens) {
       if (token.kind !== 'option') {
         continue;
@@ -100,6 +161,8 @@ export function findFormatDifference(
         if (!hasSetting(converted.rootDir, option, setting)) {
           return `has no ${rawName}, and the fmt settings differ from it`;
         }
+      } else if (name === 'parser' && !usesParser(String(value), [pattern ?? [], files].flat())) {
+        return `has no --parser, and may not use the ${value} parser for these files`;
       } else if (name === 'config' && value === undefined) {
         return `has no ${rawName}`;
       } else if (
@@ -111,6 +174,22 @@ export function findFormatDifference(
     }
   }
   return undefined;
+}
+
+/** Whether Oxfmt uses this parser for all files that the patterns match. */
+function usesParser(parser: string, patterns: Array<string>): boolean {
+  // A pattern such as `!dist/**` only leaves files out.
+  const files = patterns
+    .filter((pattern) => !/^!(?!\()/.test(pattern))
+    .flatMap((pattern) => braceExpand(pattern));
+  return (
+    files.length > 0 &&
+    files.every(
+      (file) =>
+        PARSER_FILES.get(parser)?.some((ending) => file.endsWith(ending)) &&
+        !MANIFESTS.some((name) => minimatch(name, path.posix.basename(file), { nonegate: true })),
+    )
+  );
 }
 
 const isConvertedFile = (file: string, { rootDir, file: name }: ConvertedConfig) =>

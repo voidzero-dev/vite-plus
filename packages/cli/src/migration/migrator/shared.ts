@@ -807,12 +807,13 @@ export function rewriteScriptMap(
 export function rewritePackageScriptFields(
   pkg: { scripts?: Scripts; 'lint-staged'?: StagedCommands },
   rewrite: NativeScriptRewrite,
+  rewriteStaged = rewrite,
 ): boolean {
   const scripts = pkg.scripts && rewriteScriptMap(pkg.scripts, rewrite);
   if (scripts) {
     pkg.scripts = scripts;
   }
-  const staged = pkg['lint-staged'] && rewriteScriptMap(pkg['lint-staged'], rewrite);
+  const staged = pkg['lint-staged'] && rewriteScriptMap(pkg['lint-staged'], rewriteStaged);
   if (staged) {
     pkg['lint-staged'] = staged;
   }

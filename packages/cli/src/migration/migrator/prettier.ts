@@ -47,8 +47,8 @@ import {
   sourceTreeMatches,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import type { ConvertedConfig } from './prettier-options.ts';
-import type { DependencyBag } from './shared.ts';
+import type { CommandSource, ConvertedConfig } from './prettier-options.ts';
+import type { CommandRecord, DependencyBag } from './shared.ts';
 import {
   isPlainRecord,
   lintStagedJsonFiles,
@@ -361,8 +361,8 @@ export async function migratePrettierToOxfmt(
     keepPackagesLoadedByName(usage, retained);
   }
   retained.report('Prettier', options?.report);
-  const rewriteIn = (file: string) => (serialized: string) =>
-    rewritePrettierCommands(serialized, file, converted);
+  const rewriteIn = (file: string, field?: CommandRecord['field']) => (serialized: string) =>
+    rewritePrettierCommands(serialized, { file, field }, converted);
   // The warning about a shared config that stays already names its package.
   for (const { file, name } of sharedConfigs) {
     retained.keepFor(file, name);
@@ -371,7 +371,7 @@ export async function migratePrettierToOxfmt(
     const packageJsonPath = path.join(dir, 'package.json');
     rewritePrettierPackageJson(
       packageJsonPath,
-      rewriteIn(packageJsonPath),
+      (field) => rewriteIn(packageJsonPath, field),
       isReplaced,
       retained.get(dir),
     );
@@ -425,11 +425,13 @@ function findKeptPrettierCommands(
 ): Array<{ name: string; reason: string }> {
   const kept: Array<{ name: string; reason: string }> = [];
   const records = getWorkspaceProjectPaths(workspace).flatMap(readCommandRecords);
-  for (const { file, field, record } of records) {
-    const label = [displayRelative(file, workspace.rootDir), field].filter(Boolean).join(' ');
+  for (const { record, ...source } of records) {
+    const label = [displayRelative(source.file, workspace.rootDir), source.field]
+      .filter(Boolean)
+      .join(' ');
     for (const key of Object.keys(record)) {
       const reason = recordCommands({ [key]: record[key] })
-        .map((command) => findKeepReason(command, file, converted))
+        .map((command) => findKeepReason(command, commandSource(source, key), converted))
         .find(Boolean);
       if (reason) {
         kept.push({ name: `${label} "${key}"`, reason });
@@ -439,12 +441,18 @@ function findKeptPrettierCommands(
   return kept;
 }
 
+/** The key of a lint-staged rule is the pattern of its files. */
+const commandSource = (
+  { file, field }: Omit<CommandRecord, 'record'>,
+  key: string,
+): CommandSource => ({ file, pattern: field === 'scripts' ? undefined : key });
+
 function findKeepReason(
   command: string,
-  file: string,
+  source: CommandSource,
   converted: ConvertedConfig,
 ): string | undefined {
-  const difference = findFormatDifference(command, file, converted);
+  const difference = findFormatDifference(command, source, converted);
   if (difference || !keepsPrettier(command)) {
     return difference;
   }
@@ -456,15 +464,15 @@ function findKeepReason(
 /** Rewrite the commands in a scripts or lint-staged record that `vp fmt` can replace. */
 function rewritePrettierCommands(
   serialized: string,
-  file: string,
+  source: Omit<CommandRecord, 'record'>,
   converted: ConvertedConfig,
 ): string | null {
   const record = parseJsonObject(serialized);
   let changed = false;
-  const rewrite = (command: JsonValue): JsonValue => {
+  const rewrite = (command: JsonValue, key: string): JsonValue => {
     const updated =
       typeof command === 'string' &&
-      !findFormatDifference(command, file, converted) &&
+      !findFormatDifference(command, commandSource(source, key), converted) &&
       rewritePrettier(JSON.stringify({ command }));
     if (!updated) {
       return command;
@@ -473,7 +481,9 @@ function rewritePrettierCommands(
     return parseJsonObject(updated).command ?? command;
   };
   for (const [key, value = null] of Object.entries(record)) {
-    record[key] = Array.isArray(value) ? value.map(rewrite) : rewrite(value);
+    record[key] = Array.isArray(value)
+      ? value.map((command) => rewrite(command, key))
+      : rewrite(value, key);
   }
   return changed ? JSON.stringify(record) : null;
 }
@@ -622,7 +632,7 @@ function hasOtherLintConfig(projectPath: string, packages?: Array<WorkspacePacka
 
 function rewritePrettierPackageJson(
   packageJsonPath: string,
-  rewriteCommands: (serialized: string) => string | null,
+  rewriteCommands: (field: CommandRecord['field']) => (serialized: string) => string | null,
   isReplaced: (dep: string) => boolean,
   imported?: ReadonlyMap<string, string>,
 ): void {
@@ -641,7 +651,11 @@ function rewritePrettierPackageJson(
         changed = true;
       }
     }
-    const scriptsChanged = rewritePackageScriptFields(pkg, rewriteCommands);
+    const scriptsChanged = rewritePackageScriptFields(
+      pkg,
+      rewriteCommands('scripts'),
+      rewriteCommands('lint-staged'),
+    );
     return changed || scriptsChanged ? pkg : undefined;
   });
 }
