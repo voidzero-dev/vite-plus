@@ -70,8 +70,11 @@ export interface OxcResolveOptions {
 export interface ResolveContext {
   /** Export conditions of the relevant `package.json` */
   conditions: Array<string>;
-  /** An object whose key-value pairs represent the assertions for the module to import */
-  importAttributes: Record<string, string>;
+  /**
+   * An object whose key-value pairs represent the assertions for the module to import.
+   * `mock.module()` of `node:test` sends `null` on Node.js 20, 22 and 24 before 24.11.1.
+   */
+  importAttributes: Record<string, string> | null;
   parentURL?: string;
 }
 

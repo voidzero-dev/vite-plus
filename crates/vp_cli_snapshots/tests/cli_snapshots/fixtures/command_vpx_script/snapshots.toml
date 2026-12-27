@@ -95,6 +95,17 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_script_setup_file_runs_once"
+vp = ["local", "global"]
+cwd = "commonjs"
+comment = "The package of esm/setup.ts makes it an ES module, and the file has no import or export that says so. The file that --import loaded does not run again when a compiled file requires it."
+steps = [
+  { argv = ["vpx", "--import", "./esm/setup.ts", "./setup-main.ts"], comment = "On Node.js 22.23.4" },
+  { argv = ["vpx", "--import", "./esm/setup.ts", "./setup-main.ts"], envs = [["VP_NODE_VERSION", "24.11.0"]], comment = "With the off-thread hooks" },
+  { argv = ["vpx", "--import", "./esm/setup.ts", "./setup-main.ts"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+]
+
+[[case]]
 name = "vpx_script_await_using"
 vp = ["local", "global"]
 env = { VP_NODE_VERSION = "22.18.0" }
