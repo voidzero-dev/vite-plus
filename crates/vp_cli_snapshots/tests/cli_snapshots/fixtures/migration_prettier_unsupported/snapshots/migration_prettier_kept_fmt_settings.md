@@ -1,6 +1,6 @@
 # migration_prettier_kept_fmt_settings
 
-Prettier options that need a manual merge into the `fmt` settings. The suggested command must not format with Oxfmt.
+Prettier options that need a manual merge into the `fmt` settings. The suggested command and the commit hook must not format with Oxfmt.
 
 ## `git init`
 
@@ -48,6 +48,19 @@ the suggested command
 VITE+ - The Unified Toolchain for the Web
 
 pass: Found no warnings or lint errors in 2 files (<duration>, <n> threads)
+```
+
+## `git add index.js`
+
+
+## `vp staged`
+
+the commit hook
+
+```
+⚠ Skipping backup because there’s no initial commit yet. This might result in data loss.
+
+✔ vp check --fix --no-fmt
 ```
 
 ## `vpt print-file index.js`

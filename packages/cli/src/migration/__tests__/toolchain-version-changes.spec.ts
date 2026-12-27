@@ -193,7 +193,7 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
   /** The steps for a project in `dir` that has Prettier and the workspace package `app`. */
   function suggest(
     files: Record<string, string>,
-    { dir = '', name = 'vite-plus', shellDir = process.cwd(), keptPrettier = false } = {},
+    { dir = '', name = 'vite-plus', shellDir = process.cwd(), prettier: outcome = '' } = {},
   ) {
     // On macOS and Windows, the temporary directory can have another name in `process.cwd()`.
     const rootDir = path.join(process.cwd(), dir);
@@ -204,10 +204,9 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
     }
     const report = createMigrationReport();
     report.dependencyUpgrades = [{ name, from: '0.1.21', to: '1.0.0' }];
-    suggestCheckAfterVitePlusUpdate({ rootDir, workspacePatterns: ['app'] }, report, {
-      shellDir,
-      keptPrettier,
-    });
+    report.prettierConfigKept = outcome === 'kept';
+    report.prettierMigrated = outcome === 'migrated';
+    suggestCheckAfterVitePlusUpdate({ rootDir, workspacePatterns: ['app'] }, report, shellDir);
     return report.manualSteps;
   }
 
@@ -239,6 +238,28 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
           run: { tasks: { format: { command: 'prettier "**/*.+(js|ts)" --write' } } },
         };`,
       },
+    ],
+    [
+      'a project with invalid scripts',
+      { '.prettierrc': '{}', 'app/package.json': '{ "scripts": { "x": 1 } }' },
+    ],
+    [
+      'staged files in the format of old lint-staged versions',
+      { 'package.json': '{ "lint-staged": { "linters": { "*": ["prettier --write"] } } }' },
+    ],
+    [
+      'a project with a second default hook in a comment',
+      {
+        'package.json': '{ "scripts": { "format": "npx prettier --write ." } }',
+        'vite.config.ts': `export default {
+          // staged: { '*': 'vp check --fix' },
+          staged: { '*': 'vp check --fix' },
+        };`,
+      },
+    ],
+    [
+      'a project with a comment about Oxfmt',
+      { '.prettierrc': '{}', 'vite.config.ts': 'export default {}; // TODO: vp fmt or oxfmt' },
     ],
     [
       'staged files',
@@ -285,10 +306,28 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
       '.prettierrc': '{}',
       'vite.config.ts': 'export default { fmt: { singleQuote: true } };',
     };
-    expect(suggest(files, { keptPrettier: true })).toEqual([
+    expect(suggest(files, { prettier: 'kept' })).toEqual([
       `Run \`vp check --fix --no-fmt\` for new lint issues.\n${releaseNotes}`,
     ]);
   });
+
+  it.each([
+    ['the project', 'package.json', '--write', false],
+    ['a workspace package', 'app/package.json', '-w', false],
+    ['the project', 'package.json', '--check', true],
+    ['a workspace package', 'app/package.json', '--check', true],
+  ])(
+    'after the conversion, %s in %s with a kept `prettier %s` command formats with Oxfmt: %s',
+    (_, file, option, formats) => {
+      const scripts = { fmt: `prettier ${option} --check-ignore-pragma .` };
+      const content = JSON.stringify({ scripts, devDependencies: { prettier: '^3.0.0' } });
+      expect(suggest({ [file]: content }, { prettier: 'migrated' })).toEqual([
+        formats
+          ? `Run \`vp check --fix\` for new formatting or lint issues.\n${releaseNotes}`
+          : `Run \`vp check --fix --no-fmt\` for new lint issues.\n${releaseNotes}`,
+      ]);
+    },
+  );
 
   it.each<[string, Record<string, string>]>([
     ['Prettier is only a dependency', {}],
@@ -298,6 +337,15 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
       {
         'package.json': `{
           "scripts": { "format": "vp fmt", "docs": "prettier --write docs" },
+          "devDependencies": { "prettier": "^3.0.0" }
+        }`,
+      },
+    ],
+    [
+      'a script runs an alias of Oxfmt',
+      {
+        'package.json': `{
+          "scripts": { "format": "vp -C . format", "docs": "prettier --write docs" },
           "devDependencies": { "prettier": "^3.0.0" }
         }`,
       },

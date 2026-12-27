@@ -3378,6 +3378,29 @@ function readOxcCommand(
   return tool === 'oxlint' || tool === 'oxfmt' ? { tool, index: start + 1, cwd } : undefined;
 }
 
+/**
+ * Whether a script of the package at `directory` runs Oxfmt or `vp check` with formatting, also in
+ * an argument, such as in `concurrently "vp fmt"`. `vp -C docs fmt` leaves the package out.
+ */
+export function runsOxfmt(script: string, directory: string): boolean {
+  return readScriptCommands(script, undefined).some(({ values }) =>
+    values.some((value, index) => {
+      let command = readOxcCommand(values, { start: index, cwd: directory });
+      if (!command && normalizeCommandName(value) === 'vp') {
+        const { start, cwd } = skipVpOptions(values, index + 1, directory);
+        if (values[start] === 'check' && !values.includes('--no-fmt', start)) {
+          command = { tool: 'oxfmt', index: start + 1, cwd };
+        }
+      }
+      if (command?.tool === 'oxfmt') {
+        const { cwd } = command;
+        return cwd === undefined || !path.relative(cwd, directory).startsWith('..');
+      }
+      return value !== script && /\s/.test(value) && runsOxfmt(value, directory);
+    }),
+  );
+}
+
 interface SelectedOxcConfig {
   file: string;
   /** The range of the path in the script. */
@@ -5107,6 +5130,32 @@ export function walkAstNodes(
       walkAstNodes(value, node, visit);
     }
   }
+}
+
+/**
+ * The values of the string and template literals in a JS or TS file, which can be commands.
+ * Comments, imports, and property names do not count.
+ */
+export function readStringValues(file: string, source: string): Array<string> {
+  const values: Array<string> = [];
+  let program: Node;
+  try {
+    ({ program } = parseSource(file, source));
+  } catch {
+    return values;
+  }
+  walkAstNodes(program, undefined, (node, parent) => {
+    if (node.type === 'TemplateLiteral') {
+      values.push(node.quasis.map(({ value }) => value.cooked ?? value.raw).join('${}'));
+    } else if (
+      isString(node) &&
+      !(parent && 'source' in parent && parent.source === node) &&
+      !(parent?.type === 'Property' && parent.key === node)
+    ) {
+      values.push(node.value);
+    }
+  });
+  return values;
 }
 
 function collectFunctionOwnReturnStatements(
