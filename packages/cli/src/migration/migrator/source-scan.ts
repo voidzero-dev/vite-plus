@@ -16,9 +16,9 @@ import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import {
+  ANY_TSCONFIG_FILE_RE,
   findVitestTypesConfig,
   hasVitestTypesInTsconfig,
-  TSCONFIG_FILE_RE,
   withReferencedConfigs,
 } from '../../utils/tsconfig.ts';
 import {
@@ -360,7 +360,7 @@ export function findWorkspaceTsconfigFiles(
   for (const dir of [rootDir, ...projectPaths]) {
     const configs = scannedSourceFiles(dir, {
       extensions: new Set(),
-      fileNamePattern: /^[jt]sconfig.*\.json$/i,
+      fileNamePattern: ANY_TSCONFIG_FILE_RE,
       crossPackageBoundaries: dir === rootDir,
     });
     for (const file of configs) {
@@ -568,7 +568,7 @@ function* tsconfigFilesOf(projectPath: string, scan?: PackageSourceScan): Genera
     return;
   }
   // A source scan may have stopped early. Check configs without reading more sources.
-  const options = { extensions: new Set<string>(), fileNamePattern: TSCONFIG_FILE_RE };
+  const options = { extensions: new Set<string>(), fileNamePattern: ANY_TSCONFIG_FILE_RE };
   for (const file of scannedSourceFiles(projectPath, options)) {
     yield file.path;
   }
@@ -645,7 +645,7 @@ function packageSourceScan(
   let scan = sourceScans.get(projectPath);
   if (!scan) {
     scan = {
-      files: scannedSourceFiles(projectPath, { fileNamePattern: TSCONFIG_FILE_RE }),
+      files: scannedSourceFiles(projectPath, { fileNamePattern: ANY_TSCONFIG_FILE_RE }),
       tsconfigFiles: [],
       unmatched: new Map(Object.entries(SOURCE_SIGNAL_PREDICATES)),
     };
@@ -674,7 +674,7 @@ function matchesSourceSignal(
       scan.files = undefined;
       return false;
     }
-    if (TSCONFIG_FILE_RE.test(next.value.name)) {
+    if (ANY_TSCONFIG_FILE_RE.test(next.value.name)) {
       scan.tsconfigFiles.push(next.value.path);
       continue;
     }

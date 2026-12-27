@@ -5936,6 +5936,20 @@ describe('ensureVitePlusBootstrap', () => {
       },
     },
     {
+      name: 'types in a script-only config',
+      writeReference: (projectPath: string) => {
+        const pkg = readJson(path.join(projectPath, 'package.json'));
+        writePkgAt(projectPath, {
+          ...pkg,
+          scripts: { typecheck: 'tsc -p tsconfig.unit.test.json' },
+        });
+        fs.writeFileSync(
+          path.join(projectPath, 'tsconfig.unit.test.json'),
+          JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } }),
+        );
+      },
+    },
+    {
       name: 'vitest/package.json',
       writeReference: (projectPath: string) =>
         fs.writeFileSync(
@@ -13982,6 +13996,20 @@ describe('source-tree scan read amplification (#2420)', () => {
     expect(sourceTreeReferencesRetainedVitestModule(dir, createPackageSourceScanCache())).toBe(
       expected,
     );
+  });
+
+  it.each([
+    'tsconfig.unit.test.json',
+    'tsconfig-test.json',
+    'vitest.tsconfig.json',
+    'config/jsconfig.json',
+  ])('finds the Vitest types that %s lists', (name) => {
+    const config = path.join(tmpDir, name);
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.writeFileSync(config, JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } }));
+    const sourceScans = createPackageSourceScanCache();
+    expect(sourceTreeReferencesRetainedVitestModule(tmpDir)).toBe(true);
+    expect(sourceTreeReferencesRetainedVitestModule(tmpDir, sourceScans)).toBe(true);
   });
 
   it('checks tsconfigs before reading more sources when a scan stops early', () => {

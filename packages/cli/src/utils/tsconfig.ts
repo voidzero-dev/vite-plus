@@ -42,6 +42,8 @@ export function hasBaseUrlInTsconfigFile(filePath: string): boolean {
 }
 
 export const TSCONFIG_FILE_RE = /^tsconfig(\.[\w-]+)?\.json$/i;
+/** Also matches the names of configs that only a script selects, such as `tsconfig.unit.test.json`. */
+export const ANY_TSCONFIG_FILE_RE = /[jt]sconfig.*\.json$/i;
 
 export function findTsconfigFiles(projectPath: string): Array<string> {
   try {
@@ -227,7 +229,7 @@ export function readTypeScriptProjects(tsconfigPaths: Iterable<string>): Array<T
   );
 }
 
-/** Add the configs that these reference. Their names do not need to match `TSCONFIG_FILE_RE`. */
+/** Add the configs that these reference. They can have any name. */
 export function withReferencedConfigs(tsconfigPaths: Iterable<string>): Set<string> {
   const configs = new Set(tsconfigPaths);
   for (const file of configs) {
