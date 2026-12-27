@@ -376,7 +376,8 @@ describe('script hooks', () => {
 
   it('asks Node.js for a file that oxc-node found only when another hook can see it', () => {
     const root = project({ 'package.json': '{ "type": "module" }', 'value.ts': 'export {};\n' });
-    const url = pathToFileURL(path.join(root, 'value.ts')).href;
+    // The temporary directory can be behind a symbolic link.
+    const found = { url: expect.stringMatching(/\/vpx-script-[^/]+\/value\.ts$/) };
     const context = {
       conditions: ['node', 'import'],
       importAttributes: {},
@@ -389,7 +390,7 @@ describe('script hooks', () => {
       const nextResolve = vi.fn<(specifier: string) => { url: string }>((specifier) => ({
         url: specifier,
       }));
-      expect(loadOxcNode()[name]('./value', context, nextResolve)).toMatchObject({ url });
+      expect(loadOxcNode()[name]('./value', context, nextResolve)).toMatchObject(found);
       expect(nextResolve).toHaveBeenCalledTimes(calls);
     }
   });
