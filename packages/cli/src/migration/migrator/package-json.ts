@@ -19,11 +19,12 @@ import {
   normalizeVitestPeerCatalogSpec,
   pruneLegacyWrapperAliases,
   removeManagedVitestEntry,
+  rewriteCoreScriptsObject,
   scriptRulesYamlForPackage,
   scriptsNeedTsdown,
   setDirectViteEdge,
 } from '../migrator.ts';
-import type { DependencyBag, PackageJsonDependencyField } from './shared.ts';
+import type { DependencyBag, KeptOxcTools, PackageJsonDependencyField } from './shared.ts';
 import { rewriteScriptMap } from './shared.ts';
 import {
   BROWSER_PROVIDER_PEER_DEPS,
@@ -54,8 +55,8 @@ interface PackageJsonRewriteOptions {
   retainedBundledPackages?: ReadonlySet<string>;
   // A workspace package without its own tsdown runs the one in the root.
   keepTsdown?: boolean;
-  /** The tools whose config the Vite config does not have. */
-  keptTools?: ReadonlySet<string>;
+  projectPath?: string;
+  keptTools?: KeptOxcTools;
 }
 
 export function rewritePackageJson(
@@ -77,13 +78,15 @@ export function rewritePackageJson(
     catalogAdditions = new Set(),
     retainedBundledPackages,
     keepTsdown = false,
+    projectPath = '',
     keptTools,
   }: PackageJsonRewriteOptions = {},
 ): Record<string, string | Array<string>> | null {
   if (pkg.scripts) {
-    const updated = rewriteScriptMap(pkg.scripts, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, skipStagedMigration, keptTools)),
-    );
+    const updated = rewriteCoreScriptsObject(pkg, projectPath, {
+      keepsLintStaged: !!skipStagedMigration,
+      kept: keptTools,
+    });
     if (updated) {
       pkg.scripts = updated;
     }
@@ -95,7 +98,10 @@ export function rewritePackageJson(
   if (!skipStagedMigration && pkg['lint-staged']) {
     const config = pkg['lint-staged'];
     const updated = rewriteScriptMap(config, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, false, keptTools)),
+      rewriteScripts(
+        serialized,
+        scriptRulesYamlForPackage(pkg, false, keptTools?.byProject.get(projectPath)),
+      ),
     );
     extractedStagedConfig = updated ?? config;
   }

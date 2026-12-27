@@ -116,6 +116,8 @@ export type OxcMerges = 'all' | 'root' | 'pending' | 'none';
 export interface KeptOxcTools {
   /** The tools (`oxlint`, `oxfmt`) that the commands in each project directory still need. */
   byProject: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The tools for a command in any directory of the workspace. */
+  inDirectory: (dir: string) => ReadonlySet<string> | undefined;
   warnings: ReadonlyArray<string>;
 }
 

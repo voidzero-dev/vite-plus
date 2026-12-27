@@ -90,7 +90,11 @@ describe('Oxlint and Oxfmt configs that the Vite config cannot get', () => {
     return { ...report, hasHooks };
   };
   /** The steps of `vp migrate` in an existing Vite+ project that read or change these tools. */
-  const migrateExisting = ({ full = false, packages = [] as Array<string> } = {}) => {
+  const migrateExisting = ({
+    full = false,
+    packages = [],
+    migrateTsup,
+  }: { full?: boolean; packages?: Array<string>; migrateTsup?: () => void } = {}) => {
     const report = createMigrationReport();
     const info = workspace(packages);
     if (full) {
@@ -110,10 +114,11 @@ describe('Oxlint and Oxfmt configs that the Vite config cannot get', () => {
     );
     retryPreservedOxlintConfigs(root, true, report, info.packages);
     if (full) {
+      migrateTsup?.();
       finalizeExistingVitePlusFullConfigs(info, {
         eslintMigrated: false,
         prettierMigrated: false,
-        tsupMigrated: false,
+        tsupMigrated: !!migrateTsup,
         mergeStandaloneOxc: true,
         report,
         keptTools,
@@ -312,6 +317,70 @@ export default defineConfig(({ mode }) => {
     expect(manifest('packages/lib').scripts).toHaveProperty('ci', 'vp lint && vp fmt --check');
   });
 
+  it('uses the tool of the nearest package that has a config', () => {
+    const packages = ['packages/web', 'packages/web/examples/demo', 'packages/lib/examples/demo'];
+    ['.', 'packages/lib', ...packages].forEach((dir) => writeManifest(dir));
+    write('vite.config.ts', OPAQUE);
+    write('packages/lib/vite.config.ts', OPAQUE);
+    write('.oxlintrc.json', { rules: { 'no-console': 'off' } });
+    write('packages/web/.oxlintrc.json', LINT);
+    write('packages/lib/.oxfmtrc.json', FMT);
+
+    migrate(['packages/lib', ...packages]);
+
+    for (const dir of ['packages/web', 'packages/web/examples/demo']) {
+      expect(manifest(dir).scripts).toHaveProperty('ci', 'vp lint && vp fmt --check');
+    }
+    expect(manifest().scripts).toHaveProperty('ci', 'oxlint && vp fmt --check');
+    for (const dir of ['packages/lib', 'packages/lib/examples/demo']) {
+      expect(manifest(dir).scripts).toHaveProperty('ci', 'oxlint && oxfmt --check');
+    }
+  });
+
+  it('uses the tool of the package that a script changes to', () => {
+    const moved = {
+      web: 'cd packages/web && oxlint src && oxfmt --check src',
+      src: 'cd packages/web/src && oxlint && cd ../../lib && NO_COLOR=1 oxlint',
+      lib: 'oxlint && cd "packages/lib" && oxlint src',
+      unknown: 'cd $DIR && oxlint',
+    };
+    const packages = ['packages/web', 'packages/lib'];
+    writeManifest('.', { scripts: moved });
+    packages.forEach((dir) => writeManifest(dir));
+    write('vite.config.ts', OPAQUE);
+    write('.oxlintrc.json', { rules: { 'no-console': 'off' } });
+    write('packages/web/.oxlintrc.json', LINT);
+
+    migrate(packages);
+
+    const expected = {
+      web: 'cd packages/web && vp lint src && vp fmt --check src',
+      src: 'cd packages/web/src && vp lint && cd ../../lib && NO_COLOR=1 oxlint',
+      lib: moved.lib,
+      unknown: moved.unknown,
+    };
+    expect(manifest().scripts).toEqual(expected);
+    expect(migrateExisting({ packages }).manualWarnings).toHaveLength(1);
+    expect(manifest().scripts).toEqual(expected);
+  });
+
+  it('keeps the tool in a script that changes to a package that needs it', () => {
+    writeManifest('.', { scripts: { web: 'cd packages/web && oxlint src', lint: 'oxlint' } });
+    writeManifest('packages/web', { devDependencies: {} });
+    write('.oxlintrc.json', LINT);
+    write('packages/web/vite.config.ts', OPAQUE);
+    write('packages/web/.oxlintrc.json', LINT);
+
+    migrate(['packages/web']);
+
+    expect(manifest().scripts).toMatchObject({
+      web: 'cd packages/web && oxlint src',
+      lint: 'vp lint',
+    });
+    expect(manifest().devDependencies).toHaveProperty('oxlint');
+    expect(manifest().devDependencies).not.toHaveProperty('oxfmt');
+  });
+
   it('keeps the tool in a package if the root runs it at runtime', () => {
     writeManifest('.', { devDependencies: {}, dependencies: { oxlint: '^1.60.0' } });
     writeManifest('packages/web', { devDependencies: {} });
@@ -483,6 +552,29 @@ export default defineConfig(({ command }) => {
 
       expect(read('vite.config.ts')).toContain('no-console');
       expect(manifest().scripts).toHaveProperty('lint', 'vp lint src --deny-warnings');
+    });
+
+    it('leaves the build script to the step that adds the pack block', () => {
+      const scripts = { build: 'tsup', format: 'oxfmt src' };
+      const devDependencies = { 'vite-plus': 'latest', ...TOOLS };
+      writeManifest('.', { scripts, devDependencies });
+      write('vite.config.ts', OPAQUE);
+      write('.oxfmtrc.json', FMT);
+
+      migrateExisting({
+        full: true,
+        // What `tsdown-migrate` does.
+        migrateTsup: () => {
+          writeManifest('.', {
+            scripts: { ...scripts, build: 'tsdown' },
+            devDependencies: { ...devDependencies, tsdown: '0.22.14' },
+          });
+          write('tsdown.config.ts', `export default { entry: ['src/module.ts'] };\n`);
+        },
+      });
+
+      expect(manifest().scripts).toEqual({ ...scripts, build: 'tsdown' });
+      expect(manifest().devDependencies).toHaveProperty('tsdown');
     });
 
     it('keeps the target of a symlink that a package still uses', () => {

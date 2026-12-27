@@ -815,7 +815,7 @@ type OxcWorkspace = { rootDir: string; packages?: ReadonlyArray<{ path: string }
 
 /**
  * Find the tools that a project still needs, because `vp lint` or `vp fmt` does not read the config
- * of the project. A package without a config uses the one in the root.
+ * of the project. A package without a config uses the one of the nearest project above it.
  *
  * After the merge, leave out `merges`. Set `connected` to `false` before `connectOxcConfigs` runs.
  */
@@ -826,10 +826,13 @@ export function findKeptOxcTools(
   const byProject = new Map<string, Set<string>>();
   const warnings: Array<string> = [];
   const projectPaths = getWorkspaceProjectPaths({ rootDir, packages });
+  const projects = new Set(projectPaths);
+  const inDirectory = (dir: string) =>
+    byProject.get(findUp(dir, (parent) => projects.has(parent)) ?? rootDir);
   const declared = [...collectProjectDependencyNames(rootDir, packages).values()];
   const tools = OXC_TOOLS.filter(({ name }) => declared.some((names) => names.has(name)));
   if (tools.length === 0) {
-    return { byProject, warnings };
+    return { byProject, inDirectory, warnings };
   }
   const oxlintConfigs = prepareOxlintConfigs(projectPaths);
   for (const tool of tools) {
@@ -840,8 +843,9 @@ export function findKeptOxcTools(
       ]),
     );
     const unmerged = new Set<UnmergedOxcConfig>();
-    for (const [dir, state] of states) {
-      const config = state === 'none' ? states.get(rootDir) : state;
+    const isConfigured = (dir: string) => (states.get(dir) ?? 'none') !== 'none';
+    for (const dir of projectPaths) {
+      const config = states.get(findUp(dir, isConfigured) ?? rootDir);
       // The scripts of a package that runs the tool at runtime keep it in any case.
       if (typeof config === 'object' && !packageDeclaresRuntimeDependency(dir, tool.name)) {
         byProject.set(dir, (byProject.get(dir) ?? new Set()).add(tool.name));
@@ -860,7 +864,18 @@ export function findKeptOxcTools(
       );
     }
   }
-  return { byProject, warnings };
+  return { byProject, inDirectory, warnings };
+}
+
+function findUp(dir: string, accepts: (dir: string) => boolean): string | undefined {
+  for (let current = dir; ; current = path.dirname(current)) {
+    if (accepts(current)) {
+      return current;
+    }
+    if (current === path.dirname(current)) {
+      return undefined;
+    }
+  }
 }
 
 interface UnmergedOxcConfig {

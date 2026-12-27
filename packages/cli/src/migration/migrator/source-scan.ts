@@ -16,7 +16,12 @@ import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { hasVitestTypesInTsconfig, TSCONFIG_FILE_RE } from '../../utils/tsconfig.ts';
-import { collectHookTools, findKeptOxcTools, projectUsesVitestDirectly } from '../migrator.ts';
+import {
+  collectHookTools,
+  collectToolsAfterCd,
+  findKeptOxcTools,
+  projectUsesVitestDirectly,
+} from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, OxcMerges, RetainedImportDependencies } from './shared.ts';
 import {
@@ -111,14 +116,19 @@ export function collectRetainedImportDependencies(
     }
   }
   const keptTools = findKeptOxcTools(workspace, { merges });
-  for (const [dir, tools] of keptTools.byProject) {
+  const keepsTools = keptTools.byProject.size > 0;
+  for (const dir of keepsTools ? projectPaths : []) {
+    const tools = new Set([
+      ...(keptTools.byProject.get(dir) ?? []),
+      ...collectToolsAfterCd(dir, keptTools),
+    ]);
     for (const name of [...tools, ...(tools.has('oxlint') ? ['oxlint-tsgolint'] : [])]) {
       if (!retainSuppliers(dir, name, false)) {
         declaring(name).forEach((supplier) => retainSuppliers(supplier, name, false));
       }
     }
   }
-  const result = keptTools.byProject.size > 0 ? { ...retained, keptTools } : retained;
+  const result = keepsTools ? { ...retained, keptTools } : retained;
   // Without a declaration there is nothing to keep, so skip the scan of the source tree.
   if (declaring('oxlint').length + declaring('oxfmt').length === 0) {
     return result;

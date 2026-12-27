@@ -296,7 +296,8 @@ export function rewriteStandaloneProject(
       requiredVitestPeer,
       catalogAdditions,
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
-      keptTools: retainedImportDependencies.keptTools?.byProject.get(projectPath),
+      projectPath,
+      keptTools: retainedImportDependencies.keptTools,
     });
 
     // ensure vite-plus is in devDependencies — but only when it isn't already a
@@ -764,7 +765,8 @@ export function rewriteMonorepoProject(
       requiredVitestPeer,
       catalogAdditions,
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
-      keptTools: retainedImportDependencies.keptTools?.byProject.get(projectPath),
+      projectPath,
+      keptTools: retainedImportDependencies.keptTools,
       keepTsdown:
         projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext),
     });
