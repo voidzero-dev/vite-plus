@@ -365,10 +365,11 @@ function rewritePnpmExclusions(
   }
   const yamlAge = settings?.minimumReleaseAge ?? undefined;
   const yamlList: unknown = settings?.minimumReleaseAgeExclude;
-  // pnpm 11 and later have a default age. Strict mode can reject a new release even without a list.
+  // pnpm 11 and later have a default age, which rejects a new release only in strict mode.
+  // Otherwise pnpm installs it and adds its exact version to the list.
   const yamlGate =
     yamlAge === undefined
-      ? (Array.isArray(yamlList) || String(settings?.minimumReleaseAgeStrict) === 'true') &&
+      ? String(settings?.minimumReleaseAgeStrict) === 'true' &&
         pnpmCanBeIn(pnpmVersion, '>=11.0.0-0')
       : releaseAgeEnabled(yamlAge) && pnpmCanBeIn(pnpmVersion, '>=10.16.0');
   if ((yamlAge !== undefined && !yamlGate) || (yamlList && !Array.isArray(yamlList))) {

@@ -504,16 +504,15 @@ describe('release-age list of pnpm', () => {
   });
 
   it.each(['11.28.8', '12.30.1'])(
-    'adds to the existing list for the pnpm %s default age',
+    'leaves the exact versions that pnpm %s adds for its default age',
     (version) => {
-      fs.writeFileSync(
-        path.join(project, '.pnpmfile.cjs'),
-        'module.exports = require("./policy.cjs");\n',
+      const recorded = ['@voidzero-dev/vite-plus-core@8.4.5000', 'vite-plus@1.12.0'];
+      const yaml = `minimumReleaseAgeExclude: ${JSON.stringify(recorded)}\n`;
+      expect(exemptPnpm(version, { yaml })).toMatchObject({ changed: false, yaml, warnings: [] });
+      // The install fails in strict mode, so it needs the names.
+      expect(exemptPnpm(version, { yaml: `minimumReleaseAgeStrict: true\n${yaml}` }).list).toEqual(
+        expect.arrayContaining([...recorded, 'vite-plus', '@vitest/*']),
       );
-      expect(exemptPnpm(version, { yaml: ownYaml })).toMatchObject({
-        list: ['@acme/*', ...managed],
-        warnings: [],
-      });
     },
   );
 
