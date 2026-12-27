@@ -336,8 +336,12 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
     lines.push('node_modules');
   }
 
+  const existing = gitignoreLines(content);
   const missingDotenvLines = DOTENV_GITIGNORE_LINES.filter(
-    (line) => !hasGitignoreLine(content, line),
+    (line) =>
+      !existing.includes(line) ||
+      // A new .env.* rule takes precedence over an earlier example exception.
+      (line === '!.env.example' && !existing.includes('.env.*')),
   );
   if (missingDotenvLines.length > 0) {
     const startsDotenvSection = missingDotenvLines[0] === DOTENV_GITIGNORE_LINES[0];
@@ -361,9 +365,7 @@ export function ensureGitignoreFolder(projectDir: string, name: string): void {
   } catch {
     // No existing .gitignore — we'll write a fresh one below.
   }
-  const listed = content
-    .split(/\r?\n/)
-    .some((entry) => entry.trim().replaceAll(/^\/|\/$/g, '') === name);
+  const listed = gitignoreLines(content).some((entry) => entry.replaceAll(/^\/|\/$/g, '') === name);
   if (!listed) {
     appendGitignoreLines(gitignorePath, content, [`/${name}/`]);
   }
@@ -371,15 +373,15 @@ export function ensureGitignoreFolder(projectDir: string, name: string): void {
 
 // Git ignores a byte order mark, trailing spaces, and the CR of a CRLF line
 // ending. Other whitespace is part of the pattern, so that line has no effect.
-function hasNodeModulesGitignoreLine(content: string): boolean {
+function gitignoreLines(content: string): Array<string> {
   return content
     .replace(/^\uFEFF/, '')
     .split('\n')
-    .some((line) => /^(?:\*\*\/)?node_modules\/? *\r?$/.test(line));
+    .map((line) => line.replace(/ *\r?$/, ''));
 }
 
-function hasGitignoreLine(content: string, line: string): boolean {
-  return content.split(/\r?\n/).some((entry) => entry.trim() === line);
+function hasNodeModulesGitignoreLine(content: string): boolean {
+  return gitignoreLines(content).some((line) => /^(?:\*\*\/)?node_modules\/?$/.test(line));
 }
 
 function appendGitignoreLines(
@@ -406,7 +408,7 @@ export function appendMissingGitignorePatterns(
   nestedExamples: ReadonlyArray<string> = [],
 ): Array<string> {
   const content = fs.readFileSync(gitignorePath, 'utf8');
-  const existing = new Set(content.split(/\r?\n/).map((entry) => entry.trim()));
+  const existing = new Set(gitignoreLines(content));
   const hasNodeModules = hasNodeModulesGitignoreLine(content);
   const hasCoverage = [...existing].some((entry) =>
     /^!?(?:\*\*\/|\/)?coverage(?:\/|$)/.test(entry),

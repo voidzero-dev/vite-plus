@@ -211,6 +211,15 @@ describe('mergeIntoTarget', () => {
     },
   );
 
+  it('adds working dotenv rules after indented rules in an existing .gitignore', () => {
+    write(sourceDir, '.gitignore', '.env\n.env.*\n');
+    write(targetDir, '.gitignore', '  .env\n  .env.*\n');
+
+    expect(mergeIntoTarget(sourceDir, targetDir).gitignorePatterns).toEqual([
+      { path: '.gitignore', patterns: ['.env', '.env.*'] },
+    ]);
+  });
+
   it('leaves out negations that would re-include an existing entry', () => {
     write(
       sourceDir,
