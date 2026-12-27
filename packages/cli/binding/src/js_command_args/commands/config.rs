@@ -1,6 +1,6 @@
 use clap::{ArgAction, Args, Command};
 use napi_derive::napi;
-use vp_cli_help::{HelpRow, HelpSection, help_doc_from_command, print_help_doc};
+use vp_cli_help::{help_doc_from_command, print_help_doc};
 
 use super::common::boolean_option;
 use crate::js_command_args::parser::{CliParseError, ParseResult, help_arg, parse_args};
@@ -89,13 +89,7 @@ pub fn parse_config_args(argv: Vec<String>) -> ParseConfigArgsOutcome {
                 *command,
                 Some(vp_shared::documentation_url("/guide/commit-hooks").into()),
             );
-            doc.sections.push(HelpSection::Rows {
-                title: "Environment".into(),
-                rows: vec![HelpRow {
-                    label: "VP_GIT_HOOKS=0".into(),
-                    description: vec!["Skip hook dispatcher installation".into()],
-                }],
-            });
+            doc.add_environment_variable("VP_GIT_HOOKS=0", "Skip hook dispatcher installation");
             print_help_doc(&doc);
             ParseConfigArgsOutcome::Exit { code: 0 }
         }

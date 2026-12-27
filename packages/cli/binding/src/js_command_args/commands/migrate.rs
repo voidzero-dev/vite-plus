@@ -169,6 +169,7 @@ pub enum ParseMigrateArgsOutcome {
 fn migrate_help_doc(command: Command) -> vp_cli_help::HelpDoc {
     let mut doc =
         help_doc_from_command(command, Some(vp_shared::documentation_url("/guide/migrate").into()));
+    doc.add_environment_variable("VP_GIT_HOOKS=0", "Skip Git hooks setup");
     let cwd = std::env::current_dir().ok();
     doc.sections.push(HelpSection::Lines {
         title: "Before You Start".into(),
