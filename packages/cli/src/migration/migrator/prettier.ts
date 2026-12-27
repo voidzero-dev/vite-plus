@@ -106,6 +106,19 @@ export function detectPrettierProject(projectPath: string, packages?: Array<Work
 }
 
 const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
+const RUNS_PRETTIER = /(^|[\s"'(;&/])prettier(@\S+)?\s/m;
+
+/** The formatter in the scripts of the package at `packagePath`. Oxfmt counts if they run both. */
+export function getScriptFormatter(packagePath: string): 'oxfmt' | 'prettier' | undefined {
+  const pkg: { scripts?: Record<string, string> } = readJsonFile(
+    path.join(packagePath, 'package.json'),
+  );
+  const scripts = Object.values(pkg.scripts ?? {}).join('\n');
+  if (RUNS_OXFMT.test(scripts)) {
+    return 'oxfmt';
+  }
+  return RUNS_PRETTIER.test(scripts) ? 'prettier' : undefined;
+}
 
 /**
  * Whether the package at `packagePath` has a Prettier config or script, and no script, task, or
@@ -113,14 +126,8 @@ const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
  */
 export function usesPrettier(packagePath: string): boolean {
   const { prettierConfig, viteConfig } = detectConfigs(packagePath);
-  const pkg: { scripts?: Record<string, string> } = readJsonFile(
-    path.join(packagePath, 'package.json'),
-  );
-  const scripts = Object.values(pkg.scripts ?? {}).join('\n');
-  if (
-    !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
-    RUNS_OXFMT.test(scripts)
-  ) {
+  const scriptFormatter = getScriptFormatter(packagePath);
+  if (scriptFormatter === 'oxfmt' || !(scriptFormatter || prettierConfig)) {
     return false;
   }
   if (!viteConfig) {

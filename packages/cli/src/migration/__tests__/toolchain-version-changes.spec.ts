@@ -193,7 +193,7 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
   /** The steps for a project in `dir` that has Prettier and the workspace package `app`. */
   function suggest(
     files: Record<string, string>,
-    { dir = '', name = 'vite-plus', shellDir = process.cwd() } = {},
+    { dir = '', name = 'vite-plus', shellDir = process.cwd(), keptPrettier = false } = {},
   ) {
     // On macOS and Windows, the temporary directory can have another name in `process.cwd()`.
     const rootDir = path.join(process.cwd(), dir);
@@ -206,6 +206,7 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
     report.dependencyUpgrades = [{ name, from: '0.1.21', to: '1.0.0' }];
     suggestCheckAfterVitePlusUpdate({ rootDir, workspacePatterns: ['app'] }, report, {
       shellDir,
+      keptPrettier,
     });
     return report.manualSteps;
   }
@@ -220,6 +221,16 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
     [
       'a workspace package next to Oxfmt',
       { 'app/.prettierrc': '{}', 'vite.config.ts': 'export default { fmt: { semi: false } };' },
+    ],
+    [
+      'a project next to Oxfmt settings and the default hook',
+      {
+        'package.json': '{ "scripts": { "format": "npx prettier --write ." } }',
+        'vite.config.ts': `export default {
+          fmt: { singleQuote: true },
+          staged: { '*': 'vp check --fix' },
+        };`,
+      },
     ],
     [
       'a project without static settings',
@@ -253,6 +264,16 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
     ],
   ])('skips formatting if Prettier formats %s', (_, files) => {
     expect(suggest(files)).toEqual([
+      `Run \`vp check --fix --no-fmt\` for new lint issues.\n${releaseNotes}`,
+    ]);
+  });
+
+  it('skips formatting if the migration kept Prettier', () => {
+    const files = {
+      '.prettierrc': '{}',
+      'vite.config.ts': 'export default { fmt: { singleQuote: true } };',
+    };
+    expect(suggest(files, { keptPrettier: true })).toEqual([
       `Run \`vp check --fix --no-fmt\` for new lint issues.\n${releaseNotes}`,
     ]);
   });

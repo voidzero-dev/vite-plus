@@ -2075,6 +2075,11 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       clearMigrationProgress();
       suggestCheckAfterVitePlusUpdate(workspaceInfoOptional, report, {
         shellDir: invocationDir,
+        keptPrettier:
+          fullSetup &&
+          prettierProject.hasDependency &&
+          !!prettierProject.configFile &&
+          !prettierMigrated,
       });
       showMigrationSummary({
         projectRoot: workspaceInfoOptional.rootDir,

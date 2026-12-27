@@ -75,6 +75,7 @@ import {
   yarnrcSatisfiesVitePlus,
   yarnSupportsPreapprovedPackages,
   scriptsNeedTsdown,
+  getScriptFormatter,
   usesPrettier,
 } from '../migrator.ts';
 import type { DependencyVersionChange, MigrationReport } from '../report.ts';
@@ -1549,10 +1550,10 @@ export async function collectToolchainVersionChanges(
  * The arguments of the `vp` command that applies the new Oxfmt and Oxlint versions to the project,
  * or `undefined` if that command would run no check.
  */
-function getCheckFixArgs({
-  rootDir,
-  workspacePatterns,
-}: Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'>): string | undefined {
+function getCheckFixArgs(
+  { rootDir, workspacePatterns }: Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'>,
+  keptPrettier: boolean,
+): string | undefined {
   const { viteConfig } = detectConfigs(rootDir);
   // Without running the config, unreadable settings count as not set.
   const readSettings = (field: 'check' | 'lint'): JsonObject => {
@@ -1571,9 +1572,13 @@ function getCheckFixArgs({
   // `packages` lacks the packages without a name, but `vp check` formats them too.
   const packageJsonPaths = findPackageJsonFilesFromPatterns(workspacePatterns, rootDir);
   const dirs = [rootDir, ...packageJsonPaths.map((file) => path.dirname(file))];
-  const keepsPrettier =
-    dirs.some((dir) => detectPrettierProject(dir).hasDependency) && dirs.some(usesPrettier);
-  if (keepsPrettier) {
+  const needsPrettier =
+    keptPrettier ||
+    // A Prettier script counts even if `fmt` settings or the default commit hook make
+    // `usesPrettier` false.
+    dirs.some((dir) => getScriptFormatter(dir) === 'prettier') ||
+    (dirs.some((dir) => detectPrettierProject(dir).hasDependency) && dirs.some(usesPrettier));
+  if (needsPrettier) {
     return lints ? 'check --fix --no-fmt' : undefined;
   }
   return lints || check.fmt !== false ? 'check --fix' : undefined;
@@ -1583,18 +1588,19 @@ function getCheckFixArgs({
  * Suggest `vp check --fix` when the migration updates `vite-plus`, because the new
  * Oxfmt and Oxlint versions can format or lint unchanged files differently.
  *
- * `shellDir` is the directory in which the user would run the command.
+ * `shellDir` is the directory in which the user would run the command. `keptPrettier` means that
+ * this migration did not convert the Prettier config, so Oxfmt does not have its options.
  */
 export function suggestCheckAfterVitePlusUpdate(
   workspace: Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'>,
   report: MigrationReport,
-  { shellDir }: { shellDir?: string } = {},
+  { shellDir, keptPrettier = false }: { shellDir?: string; keptPrettier?: boolean } = {},
 ): void {
   if (!report.dependencyUpgrades.some((change) => change.name === VITE_PLUS_NAME)) {
     return;
   }
   const releaseNotes = 'Release notes: https://github.com/voidzero-dev/vite-plus/releases';
-  const args = getCheckFixArgs(workspace);
+  const args = getCheckFixArgs(workspace, keptPrettier);
   if (!args) {
     addManualStep(report, `Review the formatting and lint changes.\n${releaseNotes}`);
     return;
