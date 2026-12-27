@@ -26,7 +26,7 @@ steps = [
 [[case]]
 name = "migration_prettier_kept_fmt_settings"
 vp = "global"
-comment = "Prettier options that need a manual merge into the `fmt` settings. The suggested command must not format with Oxfmt."
+comment = "Prettier options that need a manual merge into the `fmt` settings. The suggested command and the commit hook must not format with Oxfmt."
 steps = [
   { argv = ["git", "init"], snapshot = false },
   ["vpt", "rm", ".prettierrc.yml"],
@@ -35,6 +35,8 @@ steps = [
   { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "latest"], snapshot = false },
   ["vp", "migrate", "--full", "--no-interactive", "--no-agent"],
   { argv = ["vp", "check", "--fix", "--no-fmt"], comment = "the suggested command" },
+  { argv = ["git", "add", "index.js"], snapshot = false },
+  { argv = ["vp", "staged"], comment = "the commit hook" },
   ["vpt", "print-file", "index.js"],
 ]
 

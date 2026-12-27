@@ -17,8 +17,10 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "--with-node-modules",
         "--require-pragma",
         "--insert-pragma",
+        "--bracket-spacing",
         "--no-bracket-spacing",
         "--single-quote",
+        "--semi",
         "--no-semi",
         "--jsx-single-quote",
         "--bracket-same-line",
@@ -33,8 +35,7 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "--debug-benchmark",
         "--debug-repeat",
         "--experimental-cli",
-        "--ignore-unknown",
-        "-u",
+        "--ignore-unknown=false",
         "--no-color",
         "--no-plugin-search",
         "--stdin",
@@ -77,6 +78,13 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
             target_flag: "--list-different",
             dedup_flag: "--list-different",
             overridden_by: &["--write", "-w", "--check", "-c"],
+        },
+        // Oxfmt skips unsupported files, but fails when that leaves nothing to format.
+        FlagConversion {
+            source_flags: &["--ignore-unknown", "--ignore-unknown=true", "-u"],
+            target_flag: "--no-error-on-unmatched-pattern",
+            dedup_flag: "--no-error-on-unmatched-pattern",
+            overridden_by: &[],
         },
     ],
     keeps_command: needs_prettier,
@@ -153,6 +161,10 @@ mod tests {
         // Styling flags stripped
         assert_eq!(
             rewrite_prettier_script("prettier --write --single-quote --tab-width 4 ."),
+            "vp fmt ."
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --semi --bracket-spacing ."),
             "vp fmt ."
         );
         assert_eq!(rewrite_prettier_script("prettier --cache --write ."), "vp fmt .");
@@ -358,12 +370,11 @@ mod tests {
             ("-w -l", "vp fmt ."),
             ("-c --single-quote -w", "vp fmt ."),
             // Combined short flags
-            ("-uc", "vp fmt --check ."),
-            ("-lu", "vp fmt --list-different ."),
-            ("-uw", "vp fmt ."),
             ("-cw", "vp fmt ."),
-            ("-uwl --cache", "vp fmt ."),
-            ("--write -lu", "vp fmt ."),
+            ("--write -lc", "vp fmt ."),
+            ("-uc", "vp fmt --no-error-on-unmatched-pattern --check ."),
+            ("-lu", "vp fmt --list-different --no-error-on-unmatched-pattern ."),
+            ("-uwl --cache", "vp fmt --no-error-on-unmatched-pattern ."),
         ] {
             assert_eq!(
                 rewrite_prettier_script(&format!("prettier {flags} .")),
@@ -378,21 +389,26 @@ mod tests {
     }
 
     #[test]
-    fn test_rewrite_prettier_ignore_unknown_stripped() {
-        // --ignore-unknown is a prettier-only flag, should be stripped
-        assert_eq!(
-            rewrite_prettier_script(
-                "prettier . --cache --write --ignore-unknown --experimental-cli"
+    fn test_rewrite_prettier_ignore_unknown() {
+        for (script, expected) in [
+            (
+                "prettier . --cache --write --ignore-unknown --experimental-cli",
+                "vp fmt . --no-error-on-unmatched-pattern",
             ),
-            "vp fmt ."
-        );
-        // -u is short for --ignore-unknown
-        assert_eq!(rewrite_prettier_script("prettier --write -u ."), "vp fmt .");
-        // --ignore-unknown with --check
-        assert_eq!(
-            rewrite_prettier_script("prettier --ignore-unknown --check ."),
-            "vp fmt --check ."
-        );
+            ("prettier --write -u .", "vp fmt --no-error-on-unmatched-pattern ."),
+            (
+                "prettier --ignore-unknown --check .",
+                "vp fmt --no-error-on-unmatched-pattern --check .",
+            ),
+            (
+                "prettier -u --no-error-on-unmatched-pattern -l .",
+                "vp fmt --no-error-on-unmatched-pattern --list-different .",
+            ),
+            ("prettier --ignore-unknown=true .", "vp fmt --no-error-on-unmatched-pattern ."),
+            ("prettier --ignore-unknown=false .", "vp fmt ."),
+        ] {
+            assert_eq!(rewrite_prettier_script(script), expected);
+        }
         // --no-color stripped
         assert_eq!(rewrite_prettier_script("prettier --no-color --write ."), "vp fmt .");
         // --no-plugin-search stripped

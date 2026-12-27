@@ -514,7 +514,7 @@ pub(crate) fn split_combined_flags(word: &str, combinable_flags: &str) -> Vec<St
 /// Whether `val` is a boolean flag, alone or with an explicit `=true`/`=false`.
 fn is_boolean_flag(val: &str, config: &ScriptRewriteConfig) -> bool {
     let name = val.strip_suffix("=true").or_else(|| val.strip_suffix("=false")).unwrap_or(val);
-    config.boolean_flags.contains(&name)
+    config.boolean_flags.contains(&name) || config.boolean_flags.contains(&val)
 }
 
 /// Strip tool-specific flags from the suffix, starting at `start_idx`.
