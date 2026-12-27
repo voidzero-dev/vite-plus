@@ -608,7 +608,7 @@ When an ESLint flat config (`eslint.config.{js,mjs,cjs,ts,mts,cts}`) and `eslint
 3. Delete the ESLint config file
 4. Remove `eslint` from `devDependencies`
 5. Rewrite `eslint` scripts in `package.json` to `vp lint`, stripping ESLint-only flags
-6. Rewrite `eslint` references in lint-staged configs (package.json `lint-staged` field and standalone config files like `.lintstagedrc.json`), and add `--no-error-on-unmatched-pattern`: Oxlint fails without it when it ignores all staged files
+6. Rewrite `eslint` references in lint-staged configs (package.json `lint-staged` field and standalone config files like `.lintstagedrc.json`), and add `--no-error-on-unmatched-pattern`: Oxlint fails without it when it ignores all staged files. Keep ESLint and its config for a rule that names a file type that the ESLint config covers and Oxlint does not support, such as `*.json`
 7. The existing migration flow picks up `.oxlintrc.json` and merges it into `vite.config.ts`
 
 **Script Rewriting** (powered by [brush-parser](https://github.com/reubeno/brush) for shell AST parsing):
@@ -659,7 +659,7 @@ When a Prettier configuration file (`.prettierrc*`, `prettier.config.*`, or `"pr
 3. Remove `"prettier"` key from package.json if present
 4. Remove `prettier`, its plugins, its shareable configs, and `@types/prettier` from `devDependencies`, unless project files import them, or import Prettier and can load them by name. Remove `"prettier"` from workspace packages that load the same shared config file as the root, unless code still reads it
 5. Rewrite `prettier` scripts in `package.json` to `vp fmt`, stripping Prettier-only flags
-6. Rewrite `prettier` references in lint-staged configs, and add `--no-error-on-unmatched-pattern`: Oxfmt fails without it when it ignores all staged files
+6. Rewrite `prettier` references in lint-staged configs, and add `--no-error-on-unmatched-pattern`: Oxfmt fails without it when it ignores all staged files. Keep Prettier and its config for a rule that names a file type that Oxfmt does not support, such as `*.wxs`
 7. Warn about `.prettierignore` if present (Oxfmt supports it, but `ignorePatterns` is recommended)
 8. The existing migration flow picks up `.oxfmtrc.json` and merges it into `vite.config.ts`
 

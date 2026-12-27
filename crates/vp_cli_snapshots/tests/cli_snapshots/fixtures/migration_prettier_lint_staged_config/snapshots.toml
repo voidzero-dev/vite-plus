@@ -77,3 +77,21 @@ steps = [
   { argv = ["git", "add", "packages/app/index.ts"], snapshot = false },
   { argv = ["vp", "exec", "lint-staged", "--quiet"], comment = "the hook passes, also without `--ignore-unknown`" },
 ]
+
+[[case]]
+name = "migration_prettier_lint_staged_config_syntax_error"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "Oxfmt does not support `.wxs` files, so the rule must stay on Prettier to check them"
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules"], snapshot = false },
+  { argv = ["vpt", "write-file", ".prettierrc.json", '{ "semi": true }'], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/.lintstagedrc.json", '{ "*.{ts,wxs}": "prettier --write", "*.json": "prettier --write" }'], snapshot = false },
+  ["vp", "migrate", "--full", "--no-interactive", "--no-agent"],
+  ["vpt", "print-file", "packages/app/.lintstagedrc.json"],
+  { argv = ["vpt", "write-file", "packages/app/col.wxs", "var a = ;\n"], snapshot = false },
+  { argv = ["git", "add", "packages/app/col.wxs"], snapshot = false },
+  { argv = ["vp", "exec", "lint-staged", "--quiet"], comment = "the hook rejects the invalid file" },
+]

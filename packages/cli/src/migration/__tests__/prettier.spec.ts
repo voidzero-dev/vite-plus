@@ -935,6 +935,47 @@ describe('Prettier migration', () => {
       );
     });
 
+    it.each([
+      ['*.wxs', '*.wxs'],
+      ['src/**/*.{js, wxml, wxs}', '*.wxml, *.wxs'],
+      ['*.@(ts|wxs)', '*.wxs'],
+      ['*.@([jt]s?(x)|wx[ms])', '*.wxm, *.wxs'],
+      ['resources/**/*.blade.php', '*.blade.php'],
+      ['.firebaserc', '.firebaserc'],
+    ])('keeps a rule for %s, because Oxfmt does not support %s', async (pattern, types) => {
+      const { commands, report } = await migrateCommand('prettier --write src', {}, pattern);
+
+      expect(commands).toEqual([
+        { format: 'vp fmt src' },
+        { [pattern]: ['eslint', 'prettier --write src'] },
+        { [pattern]: 'prettier --write src' },
+      ]);
+      expect(readDevDependencies()).toEqual(['prettier']);
+      expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+      expect(report.warnings).toEqual(
+        ['package.json lint-staged', '.lintstagedrc.json'].map(
+          (name) =>
+            `Kept prettier and its config for packages/app/${name} "${pattern}", because vp fmt does not support ${types} files.`,
+        ),
+      );
+    });
+
+    it.each(['*', '*.*', 'src/**', '!*.wxs', '!(*.wxs)', '*.?([cm])[jt]s?(x)', '*.component.html'])(
+      'rewrites a rule for %s, which names no unsupported type',
+      async (pattern) => {
+        const { commands, report } = await migrateCommand('prettier --write', {}, pattern);
+
+        const expected = 'vp fmt --no-error-on-unmatched-pattern';
+        expect(commands.slice(1)).toEqual([
+          { [pattern]: ['eslint', expected] },
+          { [pattern]: expected },
+        ]);
+        expect(report.warnings).toEqual([
+          expect.stringContaining('packages/app/package.json scripts "format"'),
+        ]);
+      },
+    );
+
     it('keeps a script with --parser and no files', async () => {
       const { commands } = await migrateCommand('prettier --write --parser typescript', {});
       expect(commands).toEqual([
@@ -1230,6 +1271,31 @@ describe('Prettier migration', () => {
       });
       expect(fs.readFileSync(path.join(projectPath, file), 'utf8')).toBe(content);
       expect(report.warnings).toEqual([stillInstalled]);
+    });
+
+    it('keeps Prettier for an ESLint that stays for a lint-staged rule', async () => {
+      const pkg = {
+        devDependencies: { ...prettierPlugin, eslint: '^9.0.0' },
+        'lint-staged': { '*.json': 'eslint --fix' },
+      };
+      writeProjectFile('package.json', pkg);
+      writeProjectFile('.oxlintrc.json', {
+        jsPlugins: ['eslint-plugin-prettier'],
+        rules: { 'prettier/prettier': 'error' },
+      });
+      const report = createMigrationReport();
+      const options = { silent: true, report };
+
+      await migrateEslintToOxlint(projectPath, false, undefined, undefined, options);
+      await migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, options);
+
+      expect(readJsonFile(path.join(projectPath, 'package.json'))).toEqual(pkg);
+      expect(readJsonFile(path.join(projectPath, '.oxlintrc.json'))).toEqual({ rules: {} });
+      expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+      expect(report.warnings).toEqual([
+        'Kept eslint and its config for package.json lint-staged "*.json", because vp lint does not support *.json files.',
+        expect.stringContaining('Kept prettier and its config because ESLint still uses them'),
+      ]);
     });
 
     it('keeps the plugin when an override uses it under another name', async () => {
