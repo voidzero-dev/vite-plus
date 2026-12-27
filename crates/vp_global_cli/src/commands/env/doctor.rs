@@ -1427,6 +1427,16 @@ fn is_updated_from_registry(package: &PackageMetadata) -> bool {
         && package.non_registry_spec().is_none()
 }
 
+/// Returns whether this folder or one above it has a `package.json`. The home folder can have one too.
+fn is_in_project(folder: &Path) -> bool {
+    let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let home = real(vp_shared::EnvConfig::get().user_home.as_path());
+    real(folder)
+        .ancestors()
+        .take_while(|dir| *dir != home)
+        .any(|dir| dir.join("package.json").is_file())
+}
+
 fn npm_prefixes() -> Vec<PathBuf> {
     let mut prefixes: Vec<_> = list_installed_versions(JsRuntime::managed_dir(Node).as_path())
         .into_iter()
@@ -1442,12 +1452,15 @@ fn npm_prefixes() -> Vec<PathBuf> {
             // By default, npm's prefix is two folders above the real file of `node`.
             let real = dunce::canonicalize(bin.join("node")).ok();
             let default_prefix = real.as_deref().and_then(Path::parent).and_then(Path::parent);
-            prefixes.extend(default_prefix.into_iter().chain(bin.parent()).map(Path::to_path_buf));
+            let parent = bin.parent().filter(|parent| !is_in_project(parent));
+            prefixes.extend(default_prefix.into_iter().chain(parent).map(Path::to_path_buf));
         }
         #[cfg(windows)]
         // Scoop makes `bin` the npm prefix of its Node.js.
-        if d.file_name().is_some_and(|n| ["bin", "npm"].iter().any(|s| n.eq_ignore_ascii_case(s)))
-            || d.join("node.exe").is_file()
+        if d.join("node.exe").is_file()
+            || d.file_name()
+                .is_some_and(|n| ["bin", "npm"].iter().any(|s| n.eq_ignore_ascii_case(s)))
+                && !is_in_project(&d)
         {
             prefixes.push(d);
         }
@@ -2748,6 +2761,7 @@ mod tests {
             std::fs::create_dir_all(root.join(prefix).join(bin)).unwrap();
         }
         let path = std::env::join_paths(["a", "b"].map(|dir| root.join(dir).join(bin))).unwrap();
+        std::fs::write(root.join("package.json"), "{}").unwrap();
         #[cfg(not(windows))]
         {
             std::fs::create_dir_all(npm[0].join("piped")).unwrap();
@@ -2756,6 +2770,8 @@ mod tests {
         }
         let vars = [
             (env_vars::VP_HOME, Some(vp_home.as_os_str())),
+            ("HOME", Some(root.as_os_str())),
+            ("USERPROFILE", Some(root.as_os_str())),
             ("PATH", Some(path.as_os_str())),
             ("npm_config_prefix", None),
             ("Npm_Config_Prefix", None),
@@ -2782,7 +2798,8 @@ mod tests {
                 link_command(&bin.join("piped"), "piped/cli.js");
             }
             // A project can link its own command.
-            let project_files = ["../package.json", ".package-lock.json", ".bin"];
+            let project_files =
+                ["../../package.json", "../package.json", ".package-lock.json", ".bin"];
             for file in project_files.map(|file| npm[0].join(file)) {
                 assert_eq!(newer_npm_copies().await[NAME].2, npm[0]);
                 std::fs::write(&file, "{}").unwrap();
