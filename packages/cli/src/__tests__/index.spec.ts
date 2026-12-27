@@ -19,8 +19,9 @@ afterEach(() => {
   }
 });
 
-// lazyPlugins tests — plugins load by default, and are skipped only while a
-// config-metadata resolution is in progress (withConfigMetadataResolution).
+// lazyPlugins tests — plugins load by default, and are skipped only inside a
+// config-metadata resolution (withConfigMetadataResolution), or in a process
+// that sets VP_RESOLVING_CONFIG_METADATA, such as oxlint or oxfmt.
 // The decision does not depend on which command is running, so a build spawned
 // by a `vp run` verbatim task or a `vp exec` child keeps its plugins.
 
@@ -29,7 +30,7 @@ test('lazyPlugins executes the callback by default', () => {
   expect(result).toEqual([{ name: 'test' }]);
 });
 
-test('lazyPlugins returns an empty array during a config-metadata resolution', () => {
+test('lazyPlugins returns an empty array when the metadata variable is set', () => {
   process.env.VP_RESOLVING_CONFIG_METADATA = '1';
   const cb = vi.fn<() => Array<PluginOption>>(() => [{ name: 'my-plugin' }]);
   const result = lazyPlugins(cb);
@@ -37,42 +38,51 @@ test('lazyPlugins returns an empty array during a config-metadata resolution', (
   expect(cb).not.toHaveBeenCalled();
 });
 
-test('withConfigMetadataResolution skips plugins during the resolution and restores after', async () => {
+// Vite awaits the plugin entries when it flattens the list.
+async function flattenPlugins(plugins: Array<PluginOption>): Promise<Array<PluginOption>> {
+  return (await Promise.all(plugins)).flat();
+}
+
+test('withConfigMetadataResolution skips plugins only inside the resolution', async () => {
   const cb = vi.fn<() => Array<PluginOption>>(() => [{ name: 'my-plugin' }]);
-  const during = await withConfigMetadataResolution(async () => lazyPlugins(cb));
+  const during = await withConfigMetadataResolution(async () => {
+    // The environment is shared with builds and child processes of this process.
+    expect(process.env.VP_RESOLVING_CONFIG_METADATA).toBeUndefined();
+    return flattenPlugins(lazyPlugins(cb));
+  });
   expect(during).toEqual([]);
   expect(cb).not.toHaveBeenCalled();
-  // marker cleared after → plugins load again
   expect(lazyPlugins(() => [{ name: 'after' }])).toEqual([{ name: 'after' }]);
 });
 
-test('withConfigMetadataResolution restores a pre-existing marker (nesting)', async () => {
-  process.env.VP_RESOLVING_CONFIG_METADATA = '1';
-  await withConfigMetadataResolution(async () => {
-    expect(process.env.VP_RESOLVING_CONFIG_METADATA).toBe('1');
+test('withConfigMetadataResolution keeps skipping plugins after a nested resolution', async () => {
+  const cb = vi.fn<() => Array<PluginOption>>(() => [{ name: 'my-plugin' }]);
+  const during = await withConfigMetadataResolution(async () => {
+    await withConfigMetadataResolution(async () => {});
+    return flattenPlugins(lazyPlugins(cb));
   });
-  expect(process.env.VP_RESOLVING_CONFIG_METADATA).toBe('1');
+  expect(during).toEqual([]);
+  expect(cb).not.toHaveBeenCalled();
 });
 
-test('withConfigMetadataResolution keeps the marker set across overlapping resolutions', async () => {
+test('withConfigMetadataResolution isolates overlapping resolutions', async () => {
   let releaseFirst!: () => void;
   const firstPending = new Promise<void>((resolve) => {
     releaseFirst = resolve;
   });
-  // Two metadata resolutions overlap; the second finishes while the first is
-  // still awaiting. The marker must stay set until BOTH complete.
+  const cb = vi.fn<() => Array<PluginOption>>(() => [{ name: 'my-plugin' }]);
   const first = withConfigMetadataResolution(async () => {
     await firstPending;
-    return 'first';
+    return flattenPlugins(lazyPlugins(cb));
   });
   const second = withConfigMetadataResolution(async () => 'second');
   expect(await second).toBe('second');
-  // first is still in flight → lazyPlugins must still skip
-  expect(lazyPlugins(() => [{ name: 'plugin' }])).toEqual([]);
+  // The first resolution is still pending, but this code runs outside it.
+  expect(lazyPlugins(() => [{ name: 'build' }])).toEqual([{ name: 'build' }]);
   releaseFirst();
-  expect(await first).toBe('first');
-  // both done → marker cleared, plugins load again
-  expect(lazyPlugins(() => [{ name: 'after' }])).toEqual([{ name: 'after' }]);
+  // The end of the second resolution does not affect the first.
+  expect(await first).toEqual([]);
+  expect(cb).not.toHaveBeenCalled();
 });
 
 test('lazyPlugins supports async callback', async () => {
@@ -84,7 +94,7 @@ test('lazyPlugins supports async callback', async () => {
   expect(await Promise.all(result)).toEqual([[{ name: 'async-plugin' }]]);
 });
 
-test('lazyPlugins returns an empty array for async callback during metadata resolution', () => {
+test('lazyPlugins returns an empty array for async callback when the metadata variable is set', () => {
   process.env.VP_RESOLVING_CONFIG_METADATA = '1';
   const result = lazyPlugins(async () => {
     return [{ name: 'async-plugin' }];
@@ -139,7 +149,7 @@ test('lazyPlugins async return type satisfies plugins field', async () => {
   expect(await Promise.all(userPlugins(config.plugins))).toEqual([[{ name: 'async-type-test' }]]);
 });
 
-test('lazyPlugins empty-array return during metadata resolution satisfies plugins field', () => {
+test('lazyPlugins empty-array return with the metadata variable set satisfies plugins field', () => {
   process.env.VP_RESOLVING_CONFIG_METADATA = '1';
   const config = defineConfig({
     plugins: lazyPlugins(() => [{ name: 'skipped' }]),
