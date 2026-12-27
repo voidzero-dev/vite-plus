@@ -34,7 +34,7 @@ import {
 import type { PackageDependencies } from '../utils/types.ts';
 import { detectWorkspace } from '../utils/workspace.ts';
 import { builtInMinifiers } from './compat/esbuild-minify.ts';
-import { checkRolldownCompatibility } from './compat/runner.ts';
+import { checkProjects, checkRolldownCompatibility } from './compat/runner.ts';
 import { detectMigrationWarnings } from './detector.ts';
 import { canFormatWithOxfmt, collectChangedFormatPaths, formatMigratedProject } from './format.ts';
 import {
@@ -295,8 +295,9 @@ async function checkWorkspaceRolldownCompatibility(
   esbuildMinifierPlan?: EsbuildMinifierPlan,
 ): Promise<void> {
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
-  const progress = (message: string, index: number, projectPath: string) => {
-    const counter = projectPaths.length > 1 ? ` (${index + 1}/${projectPaths.length})` : '';
+  const progress = (message: string, projectPath: string) => {
+    const position = projectPaths.indexOf(projectPath) + 1;
+    const counter = projectPaths.length > 1 ? ` (${position}/${projectPaths.length})` : '';
     // Empty for the root (displayRelative(rootDir, rootDir) === ''), else the
     // package's relative path.
     const label = displayRelative(projectPath, workspaceInfo.rootDir);
@@ -305,8 +306,8 @@ async function checkWorkspaceRolldownCompatibility(
   const beforeSwitch = await resolveBeforeEsbuildSwitch(
     projectPaths,
     esbuildMinifierPlan,
-    (projectPath, index) => {
-      progress('Checking esbuild minification', index, projectPath);
+    (projectPath) => {
+      progress('Checking esbuild minification', projectPath);
       return checkRolldownCompatibility(projectPath);
     },
   );
@@ -325,15 +326,19 @@ async function checkWorkspaceRolldownCompatibility(
         ),
     ]),
   );
-  for (const [index, projectPath] of projectPaths.entries()) {
+  const afterSwitch = await checkProjects(projectPaths, async (projectPath) => {
     // The switch only replaces esbuild minifiers, so a project that resolved
     // without one before the switch resolves the same after it.
     const before = beforeSwitch.get(projectPath);
-    let after = before;
-    if (!before || before.esbuild.minifiers.length > 0) {
-      progress('Checking config compatibility', index, projectPath);
-      after = await checkRolldownCompatibility(projectPath);
+    if (before?.esbuild.minifiers.length === 0) {
+      return before;
     }
+    progress('Checking config compatibility', projectPath);
+    return checkRolldownCompatibility(projectPath);
+  });
+  for (const projectPath of projectPaths) {
+    const before = beforeSwitch.get(projectPath);
+    const after = afterSwitch.get(projectPath);
     for (const warning of after?.warnings ?? []) {
       addMigrationWarning(report, warning);
     }
@@ -1060,18 +1065,28 @@ async function executeMigrationPlan(
     }
   }
 
+  // Preserve lint-staged and the tools that the hooks run whenever hook setup is
+  // disabled/unsafe or existing project-owned hooks remain authoritative.
+  const skipStagedMigration = shouldSkipStagedMigrationForHooks(
+    workspaceInfo.rootDir,
+    plan.shouldSetupHooks,
+    plan.packageManager,
+    workspaceInfo.packages,
+  );
+
   // 6c. tsx → vpx (before main rewrite so rewritten lint-staged tasks get merged)
+  const runnerOptions = { keepsHooks: skipStagedMigration };
   if (plan.migrateTsx) {
     updateMigrationProgress('Migrating tsx scripts');
-    migrateTsxToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report);
+    migrateTsxToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report, runnerOptions);
   }
   if (plan.migrateOxnode) {
     updateMigrationProgress('Migrating oxnode scripts');
-    migrateOxnodeToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report);
+    migrateOxnodeToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report, runnerOptions);
   }
   if (plan.migrateTsNode) {
     updateMigrationProgress('Migrating ts-node scripts');
-    migrateTsNodeToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report);
+    migrateTsNodeToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report, runnerOptions);
   }
 
   // Earlier setup and tool migrations can abort or change the preflight inputs.
@@ -1087,15 +1102,6 @@ async function executeMigrationPlan(
     report,
     updateMigrationProgress,
     plan.esbuildMinifiers,
-  );
-
-  // Preserve lint-staged whenever hook setup is disabled/unsafe or existing
-  // project-owned hooks remain authoritative.
-  const skipStagedMigration = shouldSkipStagedMigrationForHooks(
-    workspaceInfo.rootDir,
-    plan.shouldSetupHooks,
-    plan.packageManager,
-    workspaceInfo.packages,
   );
 
   // 7. Rewrite configs
@@ -1717,6 +1723,12 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       }
     }
 
+    const keepsHooks = shouldSkipStagedMigrationForHooks(
+      workspaceInfoOptional.rootDir,
+      plan.shouldSetupHooks,
+      packageManager,
+      workspaceInfoOptional.packages,
+    );
     if (
       fullSetup &&
       detectTsxProject(workspaceInfoOptional.rootDir, workspaceInfoOptional.packages)
@@ -1732,6 +1744,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           workspaceInfoOptional.rootDir,
           workspaceInfoOptional.packages,
           report,
+          { keepsHooks },
         );
         didMigrate ||= tsxResult.changed;
         needsInstall ||= tsxResult.dependencyRemoved;
@@ -1751,6 +1764,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           workspaceInfoOptional.rootDir,
           workspaceInfoOptional.packages,
           report,
+          { keepsHooks },
         );
         didMigrate ||= oxnodeResult.changed;
         needsInstall ||= oxnodeResult.dependencyRemoved;
@@ -1770,6 +1784,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           workspaceInfoOptional.rootDir,
           workspaceInfoOptional.packages,
           report,
+          { keepsHooks },
         );
         didMigrate ||= tsNodeResult.changed;
         needsInstall ||= tsNodeResult.dependencyRemoved;
@@ -1839,6 +1854,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         prettierMigrated,
         tsupMigrated,
         mergeStandaloneOxc: fullSetup,
+        keepsHooks,
         report,
         importRuleConfig,
         oxlintOwnerDirs,
@@ -1868,7 +1884,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       ) {
         didMigrate = true;
         needsInstall = true;
-        // Only the lint-staged commands that moved to `vp staged` can have needed a tool.
+        // Only the replaced hooks and lint-staged commands can have needed a tool.
         retainedImportDependencies = collectRetainedImportDependencies(
           workspaceInfoOptional,
           importRuleConfig,

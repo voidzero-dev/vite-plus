@@ -40,6 +40,9 @@ Options:
   --concurrency <CONCURRENCY>  Number of global package installs to run in parallel (only with -g)
   -h, --help                   Print help
 
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
+
 Documentation: https://viteplus.dev/guide/package-management/
 ```
 
@@ -84,6 +87,9 @@ Options:
   --concurrency <CONCURRENCY>         Number of global package installs to run in parallel (only with -g)
   -h, --help                          Print help
 
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
+
 Documentation: https://viteplus.dev/guide/package-management/
 ```
 
@@ -110,6 +116,9 @@ Options:
   -g, --global          Remove global packages
   --dry-run             Preview what would be removed without actually removing (only with -g)
   -h, --help            Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 
 Documentation: https://viteplus.dev/guide/package-management/
 ```
@@ -144,6 +153,9 @@ Options:
   --workspace                  Only update if package exists in workspace (pnpm-specific)
   -h, --help                   Print help
 
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
+
 Documentation: https://viteplus.dev/guide/package-management/
 ```
 
@@ -162,6 +174,9 @@ Arguments:
 
 Options:
   -h, --help  Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 
 Documentation: https://viteplus.dev/guide/package-management/
 ```
@@ -182,6 +197,9 @@ Arguments:
 Options:
   -r, --recursive  Unlink in every workspace package
   -h, --help       Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 
 Documentation: https://viteplus.dev/guide/package-management/
 ```
@@ -206,6 +224,9 @@ Options:
   --ignore-scripts  Do not run lifecycle scripts
   --silent          Suppress Vite+ output and request native quiet output
   -h, --help        Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 
 Documentation: https://viteplus.dev/guide/package-management/
 ```
@@ -238,6 +259,9 @@ Options:
   --concurrency <CONCURRENCY>  Number of global package checks to run in parallel (only with -g)
   -h, --help                   Print help
 
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
+
 Documentation: https://viteplus.dev/guide/package-management/
 ```
 
@@ -269,6 +293,9 @@ Options:
   --find-by <FINDER_NAME>  Use a finder function defined in .pnpmfile.cjs
   -h, --help               Print help
 
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
+
 Documentation: https://viteplus.dev/guide/package-management/
 ```
 
@@ -289,6 +316,9 @@ Options:
   -c, --shell-mode      Execute within a shell environment
   -s, --silent          Suppress all output except the executed command's output
   -h, --help            Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 
 Documentation: https://viteplus.dev/guide/package-management/dlx
 ```

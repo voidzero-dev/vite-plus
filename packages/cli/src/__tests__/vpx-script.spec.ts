@@ -1,4 +1,5 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { ResolveFnOutput } from 'node:module';
 import Module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,7 +17,9 @@ import {
   HELPER_MODULE_NAME,
   hideCjsHandler,
   isSupportedNodeVersion,
+  loadOxcNode,
   rejectLostFieldName,
+  resolveWithOxcNode,
   withRequireAsyncModuleCode,
   runtimeHelperSpecifier,
   SUPPORTED_NODE_RANGE,
@@ -382,6 +385,71 @@ describe('script hooks', () => {
     expect(path.isAbsolute(helper ?? '')).toBe(true);
     expect(resolve('./local')).toBeUndefined();
     expect(resolve('@oxc-node/core/helpers/defineProperty')).toBeUndefined();
+  });
+
+  it('looks up a required helper once, and again after a failed lookup', () => {
+    const resolveFilename = vi
+      .fn<ResolveFilename>()
+      .mockImplementationOnce(() => {
+        throw new Error('not found');
+      })
+      .mockImplementation((request) => `/runtime/${request}`);
+    const resolveHelper = createHelperResolver(resolveFilename);
+    const resolve = (name: string, filename: string) =>
+      resolveHelper(`${HELPER_MODULE_NAME}/helpers/${name}`, { filename, paths: [] }, false);
+
+    expect(() => resolve('decorate', '/project/a.cts')).toThrow('not found');
+    const file = '/runtime/@oxc-project/runtime/helpers/decorate';
+    expect(resolve('decorate', '/project/a.cts')).toBe(file);
+    expect(resolve('decorate', '/project/b/c.cts')).toBe(file);
+    expect(resolveFilename).toHaveBeenCalledTimes(2);
+    expect(resolve('decorateParam', '/project/a.cts')).toBe(`${file}Param`);
+    expect(resolveFilename).toHaveBeenCalledTimes(3);
+  });
+
+  // The two hook paths: `module.registerHooks()` calls the hook in the thread of the script, and
+  // `module.register()` calls it with a `nextResolve` that returns a promise.
+  type Resolved = ResolveFnOutput | Promise<ResolveFnOutput>;
+  it.each<[string, (result: () => ResolveFnOutput) => Resolved]>([
+    ['in-thread', (result) => result()],
+    ['off-thread', async (result) => result()],
+  ])('looks up an imported helper once with %s hooks', async (mode, settle) => {
+    const binding = loadOxcNode();
+    let error: Error | undefined = new Error('not found');
+    const nextResolve = vi.fn<(specifier: string, context?: unknown) => Resolved>((specifier) =>
+      settle(() => {
+        if (error) {
+          throw error;
+        }
+        return { url: `file:///runtime/${specifier}`, format: 'commonjs' };
+      }),
+    );
+    // The loader keeps the results for the whole thread, so each case has its own helper.
+    const helper = `helpers/${mode}`;
+    const resolve = async (parentURL: string) =>
+      resolveWithOxcNode(
+        binding,
+        `${HELPER_MODULE_NAME}/${helper}`,
+        { conditions: [], importAttributes: {}, parentURL },
+        nextResolve,
+      );
+
+    // A failed lookup is not kept.
+    await expect(resolve('file:///project/a.ts')).rejects.toThrow('not found');
+    error = undefined;
+    const url = `file:///runtime/@oxc-project/runtime/${helper}`;
+    const first = await resolve('file:///project/a.ts');
+    expect(first).toEqual({ url, format: 'commonjs' });
+    expect(nextResolve).toHaveBeenCalledTimes(2);
+
+    // A hook of the user can change what it gets.
+    first.url += '?changed';
+    const second = await resolve('file:///project/b.ts');
+    // Without `nextResolve`, Node.js needs `shortCircuit`.
+    expect(second).toEqual({ url, format: 'commonjs', shortCircuit: true });
+    second.url += '?changed';
+    expect((await resolve('file:///project/c.ts')).url).toBe(url);
+    expect(nextResolve).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a decorated field whose name the transform loses', () => {

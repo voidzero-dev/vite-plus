@@ -4,11 +4,14 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import type { JsonObject } from '../json.ts';
+import { readJsonFile } from '../json.ts';
 import {
   findTsconfigFiles,
   hasTypesToRewriteInTsconfig,
   includePatternCoversDotFiles,
   removeDeprecatedTsconfigFalseOption,
+  replaceFileInTsconfig,
   widenTsconfigInclude,
   rewriteTypesInTsconfig,
 } from '../tsconfig.ts';
@@ -538,6 +541,126 @@ describe('widenTsconfigInclude', () => {
 
     expect(widenTsconfigInclude(tmpDir)).toBe(false);
     expect(readTsconfig()).toBe(tsconfig);
+  });
+});
+
+describe('replaceFileInTsconfig', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsconfig-test-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function replace(config: object, extension: string): JsonObject {
+    const file = path.join(tmpDir, 'tsconfig.json');
+    fs.writeFileSync(file, JSON.stringify(config));
+    const viteConfig = (name: string) => path.join(tmpDir, `vite.config.${name}`);
+    replaceFileInTsconfig(file, viteConfig('ts'), viteConfig(extension));
+    return readJsonFile(file);
+  }
+
+  it.each([
+    ['a path', { include: ['vite.config.ts'] }, { include: ['vite.config.mts'] }],
+    ['a relative path', { include: ['./vite.config.ts'] }, { include: ['./vite.config.mts'] }],
+    [
+      'each list',
+      { files: ['vite.config.ts'], include: ['src'], exclude: ['dist', 'vite.config.ts'] },
+      { files: ['vite.config.mts'], include: ['src'], exclude: ['dist', 'vite.config.mts'] },
+    ],
+    [
+      'a pattern that covers only the old name',
+      { include: ['*.config.ts'] },
+      { include: ['*.config.ts', 'vite.config.mts'] },
+    ],
+    [
+      'an excluded pattern that covers only the old name',
+      { exclude: ['*.config.ts'] },
+      { exclude: ['*.config.ts', 'vite.config.mts'] },
+    ],
+  ])('replaces the file in %s', (_, config, expected) => {
+    expect(replace(config, 'mts')).toEqual(expected);
+  });
+
+  it.each([
+    ['a pattern that covers both names', { include: ['vite.config.*'] }],
+    ['no lists', { compilerOptions: { strict: true } }],
+    ['other files', { include: ['src', 'vitest.config.ts', 'packages/ui/vite.config.ts'] }],
+  ])('leaves a tsconfig with %s unchanged', (_, config) => {
+    expect(replace(config, 'mts')).toEqual(config);
+  });
+
+  it.each([
+    [{ include: ['vite.config.ts'] }, { include: ['vite.config.js'] }],
+    [{ include: ['vite.config.*'] }, { include: ['vite.config.*'] }],
+    [
+      { include: ['vite.config.ts', 'vitest.config.ts'] },
+      { include: ['vite.config.js', 'vitest.config.ts'] },
+    ],
+    [{ files: ['src/main.ts', 'vite.config.ts'] }, { files: ['src/main.ts', 'vite.config.js'] }],
+  ])('allows a JavaScript file that %j needs', (config, expected) => {
+    const compilerOptions = { noEmit: true };
+    expect(replace({ ...config, compilerOptions }, 'js')).toEqual({
+      ...expected,
+      compilerOptions: { ...compilerOptions, allowJs: true },
+    });
+  });
+
+  it.each([
+    [{ include: ['src', 'vite.config.ts'] }, { include: ['src', 'vite.config.js'] }],
+    [{ include: ['**/*.ts'] }, { include: ['**/*.ts'] }],
+    [{ exclude: ['vite.config.ts'] }, { exclude: ['vite.config.js'] }],
+  ])('does not allow JavaScript in the other files of %j', (config, expected) => {
+    expect(replace(config, 'js')).toEqual(expected);
+  });
+
+  // TypeScript reports TS5055 if the output of a JavaScript file replaces the file.
+  it.each([
+    [{ composite: true }, { composite: true, emitDeclarationOnly: true }],
+    [{ strict: true }, { strict: true, noEmit: true }],
+    [
+      { composite: true, outDir: 'dist' },
+      { composite: true, outDir: 'dist' },
+    ],
+    [
+      { composite: true, noEmit: true },
+      { composite: true, noEmit: true },
+    ],
+  ])('does not write over a JavaScript file with %j', (compilerOptions, expected) => {
+    expect(replace({ compilerOptions, include: ['vite.config.ts'] }, 'js')).toEqual({
+      compilerOptions: { ...expected, allowJs: true },
+      include: ['vite.config.js'],
+    });
+    expect(replace({ compilerOptions, include: ['vite.config.ts'] }, 'mts')).toEqual({
+      compilerOptions,
+      include: ['vite.config.mts'],
+    });
+  });
+
+  it('keeps an `allowJs` option from a base', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.base.json'),
+      '{ "compilerOptions": { "allowJs": true } }',
+    );
+    const config = { extends: './tsconfig.base.json', include: ['vite.config.ts'] };
+
+    expect(replace(config, 'js')).toEqual({ ...config, include: ['vite.config.js'] });
+  });
+
+  it('ignores an invalid tsconfig', () => {
+    const file = path.join(tmpDir, 'tsconfig.json');
+    fs.writeFileSync(file, '{ "include": ["vite.config.ts"');
+
+    replaceFileInTsconfig(
+      file,
+      path.join(tmpDir, 'vite.config.ts'),
+      path.join(tmpDir, 'vite.config.mts'),
+    );
+
+    expect(fs.readFileSync(file, 'utf8')).toBe('{ "include": ["vite.config.ts"');
   });
 });
 
