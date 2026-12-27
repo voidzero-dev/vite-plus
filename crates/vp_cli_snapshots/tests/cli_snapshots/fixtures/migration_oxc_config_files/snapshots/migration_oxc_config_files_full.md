@@ -29,8 +29,6 @@ export default defineConfig({
 ```
 VITE+ - The Unified Toolchain for the Web
 
-● Formatting code...
-● Code formatted
 ◇ Updated . to Vite+ <version>
 • Node <version>  pnpm <version>
 • Dependencies:
@@ -39,8 +37,11 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Dependencies installed in <duration>
 • Package manager settings configured
 • Skipped editor, hooks, and lint setup. Run `vp migrate --full` to apply them.
+! Warnings:
+  - Kept oxlint because `vp lint` does not read oxlint.config.ts. Scripts that use it still run oxlint. Run `vp migrate --full` to merge it.
+  - Kept oxfmt because `vp fmt` does not read oxfmt.config.ts. Scripts that use it still run oxfmt. Run `vp migrate --full` to merge it.
 → Manual follow-up:
-  - Run `vp check --fix` for new formatting or lint issues.
+  - Review the formatting and lint changes.
     Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 

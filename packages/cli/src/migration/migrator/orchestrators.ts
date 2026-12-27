@@ -87,7 +87,16 @@ import type {
   PreparedOxlintConfigs,
   RetainedImportDependencies,
 } from './shared.ts';
-import { PROVIDER_OVERRIDE_DROP_NAMES, pnpmMajor, updateInstalledPackageCounts } from './shared.ts';
+import {
+  PROVIDER_OVERRIDE_DROP_NAMES,
+  pnpmMajor,
+  updateInstalledPackageCounts,
+  warnMigration,
+} from './shared.ts';
+
+function warnKeptTools({ keptTools }: RetainedImportDependencies, report?: MigrationReport): void {
+  keptTools?.warnings.forEach((warning) => warnMigration(warning, report));
+}
 
 export function rewriteStandaloneProject(
   projectPath: string,
@@ -134,8 +143,9 @@ export function rewriteStandaloneProject(
     { rootDir: projectPath },
     importRuleConfig,
     report,
-    { keepsHooks: !!skipStagedMigration },
+    { keepsHooks: !!skipStagedMigration, merges: 'all' },
   );
+  warnKeptTools(retainedImportDependencies, report);
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
     sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
@@ -286,6 +296,7 @@ export function rewriteStandaloneProject(
       requiredVitestPeer,
       catalogAdditions,
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
+      keptTools: retainedImportDependencies.keptTools?.byProject.get(projectPath),
     });
 
     // ensure vite-plus is in devDependencies — but only when it isn't already a
@@ -469,8 +480,9 @@ export function rewriteMonorepo(
     workspaceInfo,
     importRuleConfig,
     report,
-    { keepsHooks: !!skipStagedMigration },
+    { keepsHooks: !!skipStagedMigration, merges: 'all' },
   );
+  warnKeptTools(retainedImportDependencies, report);
   const workspaceUsesVitest = workspaceUsesVitestDirectly(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
@@ -713,6 +725,9 @@ export function rewriteMonorepoProject(
     collectRetainedImportDependencies({ rootDir: projectPath }, undefined, report, {
       keepsHooks: !!skipStagedMigration,
     });
+  if (isSinglePackage) {
+    warnKeptTools(retainedImportDependencies, report);
+  }
   let extractedStagedConfig: Record<string, string | Array<string>> | null = null;
   editJsonFile<{
     devDependencies?: Record<string, string>;
@@ -749,6 +764,7 @@ export function rewriteMonorepoProject(
       requiredVitestPeer,
       catalogAdditions,
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
+      keptTools: retainedImportDependencies.keptTools?.byProject.get(projectPath),
       keepTsdown:
         projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext),
     });

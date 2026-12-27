@@ -353,6 +353,14 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
     expect(suggest(files)).toEqual([`Review the formatting and lint changes.\n${releaseNotes}`]);
   });
 
+  it('links only the release notes if `vp check` cannot read the Oxfmt settings', () => {
+    const files = {
+      'package.json': '{ "devDependencies": { "oxfmt": "^0.60.0" } }',
+      '.oxfmtrc.json': '{ "semi": false }',
+    };
+    expect(suggest(files)).toEqual([`Review the formatting and lint changes.\n${releaseNotes}`]);
+  });
+
   it.each<[string, Record<string, string>, string]>([
     ['my-app', {}, 'Run `vp -C my-app check --fix`'],
     ['my-app', { '.prettierrc': '{}' }, 'Run `vp -C my-app check --fix --no-fmt`'],

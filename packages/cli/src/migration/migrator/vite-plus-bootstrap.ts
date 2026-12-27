@@ -24,6 +24,7 @@ import { detectConfigs } from '../detector.ts';
 import type { PackageSourceScanCache, PnpmPeerDependencyRuleKeys } from '../migrator.ts';
 import {
   alignVitestEcosystemPackages,
+  checkIgnoresSettings,
   ensurePnpmVitestVitePeer,
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
@@ -1546,14 +1547,20 @@ export async function collectToolchainVersionChanges(
   return changes;
 }
 
+type CheckWorkspace = Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'> &
+  Partial<Pick<WorkspaceInfo, 'packages'>>;
+
 /**
  * The arguments of the `vp` command that applies the new Oxfmt and Oxlint versions to the project,
- * or `undefined` if that command would run no check.
+ * or `undefined` if that command would run no check or ignore settings.
  */
 function getCheckFixArgs(
-  { rootDir, workspacePatterns }: Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'>,
+  { rootDir, workspacePatterns, packages }: CheckWorkspace,
   keptPrettier: boolean,
 ): string | undefined {
+  if (checkIgnoresSettings({ rootDir, packages })) {
+    return undefined;
+  }
   const { viteConfig } = detectConfigs(rootDir);
   // Without running the config, unreadable settings count as not set.
   const readSettings = (field: 'check' | 'lint'): JsonObject => {
@@ -1591,7 +1598,7 @@ function getCheckFixArgs(
  * this migration did not convert the Prettier config, so Oxfmt does not have its options.
  */
 export function suggestCheckAfterVitePlusUpdate(
-  workspace: Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'>,
+  workspace: CheckWorkspace,
   report: MigrationReport,
   { shellDir, keptPrettier = false }: { shellDir?: string; keptPrettier?: boolean } = {},
 ): void {

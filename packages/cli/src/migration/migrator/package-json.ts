@@ -54,6 +54,8 @@ interface PackageJsonRewriteOptions {
   retainedBundledPackages?: ReadonlySet<string>;
   // A workspace package without its own tsdown runs the one in the root.
   keepTsdown?: boolean;
+  /** The tools whose config the Vite config does not have. */
+  keptTools?: ReadonlySet<string>;
 }
 
 export function rewritePackageJson(
@@ -75,11 +77,12 @@ export function rewritePackageJson(
     catalogAdditions = new Set(),
     retainedBundledPackages,
     keepTsdown = false,
+    keptTools,
   }: PackageJsonRewriteOptions = {},
 ): Record<string, string | Array<string>> | null {
   if (pkg.scripts) {
     const updated = rewriteScriptMap(pkg.scripts, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, skipStagedMigration)),
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, skipStagedMigration, keptTools)),
     );
     if (updated) {
       pkg.scripts = updated;
@@ -92,7 +95,7 @@ export function rewritePackageJson(
   if (!skipStagedMigration && pkg['lint-staged']) {
     const config = pkg['lint-staged'];
     const updated = rewriteScriptMap(config, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, false, keptTools)),
     );
     extractedStagedConfig = updated ?? config;
   }

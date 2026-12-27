@@ -42,6 +42,8 @@ VITE+ - The Unified Toolchain for the Web
 • 2 config updates applied
 • Prettier migrated to Oxfmt
 • Package manager settings configured
+! Warnings:
+  - Kept oxlint because `vp lint` does not read packages/a/.oxlintrc.json, packages/b/.oxlintrc.json. Scripts that use them still run oxlint. Move the settings to the `lint` block of the Vite config in the same directory, then run `vp migrate` again.
 ```
 
 ## `vpt print-file vite.config.mjs`
