@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { readLiteralConfig } from '../../../binding/index.js';
 import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
@@ -11,11 +12,15 @@ import {
   VITE_PLUS_VERSION,
   isForceOverrideMode,
 } from '../../utils/constants.ts';
+import { isObjectValue, parseJsonObject } from '../../utils/json-value.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
+import { displayRelative } from '../../utils/path.ts';
 import type { NpmWorkspaces } from '../../utils/workspace.ts';
+import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import type { YamlDocument } from '../../utils/yaml.ts';
 import { editYamlFile, readYamlFile } from '../../utils/yaml.ts';
+import { detectConfigs } from '../detector.ts';
 import type { PackageSourceScanCache, PnpmPeerDependencyRuleKeys } from '../migrator.ts';
 import {
   alignVitestEcosystemPackages,
@@ -26,6 +31,7 @@ import {
   collectVitestEcosystemInstallDependencyNames,
   createCatalogDependencyResolver,
   createPackageSourceScanCache,
+  detectPrettierProject,
   ensurePackageJsonOverrides,
   ensurePnpmWorkspacePackages,
   findYarnWorkspaceHoisting,
@@ -41,6 +47,7 @@ import {
   keepVitePress1Vite,
   migratePnpmSettingsToWorkspaceYaml,
   normalizeVitestPeerCatalogSpec,
+  oxlintConfigLayers,
   pnpmPackageJsonSettingsPending,
   pnpmSupportsWorkspaceSettings,
   supportsCatalog,
@@ -48,6 +55,7 @@ import {
   pnpmWorkspaceMinimumReleaseAgeExemptionsPending,
   projectUsesVitestDirectly,
   pruneLegacyWrapperAliases,
+  quoteArgument,
   readPnpmWorkspaceCatalogDependencyResolver,
   readPnpmWorkspaceOverrides,
   readPnpmWorkspacePeerDependencyRules,
@@ -67,7 +75,7 @@ import {
   yarnrcSatisfiesVitePlus,
   yarnSupportsPreapprovedPackages,
   scriptsNeedTsdown,
-  formatsWithPrettier,
+  usesPrettier,
 } from '../migrator.ts';
 import type { DependencyVersionChange, MigrationReport } from '../report.ts';
 import { addManualStep } from '../report.ts';
@@ -1538,22 +1546,66 @@ export async function collectToolchainVersionChanges(
 }
 
 /**
+ * The arguments of the `vp` command that applies the new Oxfmt and Oxlint versions to the project,
+ * or `undefined` if that command would run no check.
+ */
+function getCheckFixArgs({
+  rootDir,
+  workspacePatterns,
+}: Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'>): string | undefined {
+  const { viteConfig } = detectConfigs(rootDir);
+  // Without running the config, unreadable settings count as not set.
+  const readSettings = (field: 'check' | 'lint'): JsonObject => {
+    const json = viteConfig && readLiteralConfig(path.join(rootDir, viteConfig), [field]);
+    const settings = json ? parseJsonObject(json)[field] : undefined;
+    return isObjectValue(settings) ? settings : {};
+  };
+  const check = readSettings('check');
+  const lintLayers = oxlintConfigLayers(readSettings('lint'));
+  const isLintOptionOn = (name: 'typeAware' | 'typeCheck') =>
+    lintLayers.findLast((layer) => layer.options?.[name] !== undefined)?.options?.[name] === true;
+  // Type checks still run if `check` turns off lint.
+  const lints =
+    check.lint !== false || (isLintOptionOn('typeAware') && isLintOptionOn('typeCheck'));
+
+  // `packages` lacks the packages without a name, but `vp check` formats them too.
+  const packageJsonPaths = findPackageJsonFilesFromPatterns(workspacePatterns, rootDir);
+  const dirs = [rootDir, ...packageJsonPaths.map((file) => path.dirname(file))];
+  const keepsPrettier =
+    dirs.some((dir) => detectPrettierProject(dir).hasDependency) && dirs.some(usesPrettier);
+  if (keepsPrettier) {
+    return lints ? 'check --fix --no-fmt' : undefined;
+  }
+  return lints || check.fmt !== false ? 'check --fix' : undefined;
+}
+
+/**
  * Suggest `vp check --fix` when the migration updates `vite-plus`, because the new
  * Oxfmt and Oxlint versions can format or lint unchanged files differently.
  */
 export function suggestCheckAfterVitePlusUpdate(
-  projectPath: string,
+  workspace: Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'>,
   report: MigrationReport,
 ): void {
   if (!report.dependencyUpgrades.some((change) => change.name === VITE_PLUS_NAME)) {
     return;
   }
-  const pkg = readJsonFile(path.join(projectPath, 'package.json')) as BootstrapPackageJson;
-  const command = formatsWithPrettier(projectPath, pkg)
-    ? 'vp check --fix --no-fmt'
-    : 'vp check --fix';
-  addManualStep(
-    report,
-    `Run \`${command}\`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases`,
-  );
+  const reason = 'since this update can change format and lint results';
+  const releaseNotes = 'https://github.com/voidzero-dev/vite-plus/releases';
+  const args = getCheckFixArgs(workspace);
+  if (!args) {
+    addManualStep(report, `Read the release notes, ${reason}: ${releaseNotes}`);
+    return;
+  }
+  // `vp migrate my-app` leaves the shell in the parent directory, where the command would change
+  // files outside the project. `./` keeps shells and `vp` from giving a leading `-` or `@` a meaning.
+  const dir = displayRelative(workspace.rootDir).replace(/^(?=[-@])/, './');
+  const quotedDir = quoteArgument(dir);
+  let run = `Run \`vp ${args}\``;
+  if (quotedDir) {
+    run = `Run \`vp -C ${quotedDir} ${args}\``;
+  } else if (dir) {
+    run = `In ${dir}, run \`vp ${args}\``;
+  }
+  addManualStep(report, `${run}, ${reason}. Release notes: ${releaseNotes}`);
 }

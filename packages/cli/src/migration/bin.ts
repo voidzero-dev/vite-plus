@@ -2072,7 +2072,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     warnRemovedToolUses(initialDependencies, report);
     if (didMigrate || hasMigrationWarnings(report)) {
       clearMigrationProgress();
-      suggestCheckAfterVitePlusUpdate(workspaceInfoOptional.rootDir, report);
+      suggestCheckAfterVitePlusUpdate(workspaceInfoOptional, report);
       showMigrationSummary({
         projectRoot: workspaceInfoOptional.rootDir,
         packageManager: packageManager ?? resolvedPackageManager,

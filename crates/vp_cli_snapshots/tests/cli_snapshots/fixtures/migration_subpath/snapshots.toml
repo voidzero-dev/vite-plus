@@ -9,3 +9,14 @@ steps = [
   { argv = ["vpt", "stat-file", ".vite-hooks", "--assert-not", "dir"], comment = "root git hooks are NOT set up for a subdirectory migration", continue-on-failure = true },
   { argv = ["vpt", "print-file", "foo/pnpm-workspace.yaml"], comment = "check pnpm-workspace.yaml has overrides and catalog", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_subpath_check_fix"
+vp = "global"
+comment = "An independent Vite+ project inside another one. The suggested command must not change files of the outer project."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  ["vp", "migrate", "foo", "--no-interactive"],
+  { argv = ["vp", "-C", "foo", "check", "--fix"], comment = "the suggested command" },
+  ["vpt", "print-file", "foo/index.ts", "neighbor/index.ts"],
+]

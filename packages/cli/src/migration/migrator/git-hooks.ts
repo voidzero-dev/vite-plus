@@ -31,10 +31,10 @@ import { detectConfigs } from '../detector.ts';
 import {
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
-  readInjectedDefaults,
   removeLintStagedFromPackageJson,
   rewriteLintStagedConfigFile,
   scriptRulesYamlForPackage,
+  usesPrettier,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
@@ -916,38 +916,22 @@ function hasUnsupportedLintStagedConfig(projectPath: string): boolean {
 
 const DEFAULT_STAGED_CONFIG = { '*': 'vp check --fix' };
 const NO_FMT_STAGED_CONFIG = { '*': 'vp check --fix --no-fmt' };
-const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
 
 /** Whether Prettier still formats the root project, and nothing in it sets up Oxfmt or `vp check`. */
-export function formatsWithPrettier(
-  projectPath: string,
-  pkg: DependencyBag & { scripts?: Record<string, string> },
-): boolean {
-  const { prettierConfig, viteConfig } = detectConfigs(projectPath);
-  const scripts = Object.values(pkg.scripts ?? {}).join('\n');
+function formatsWithPrettier(projectPath: string, pkg: DependencyBag): boolean {
   if (
     !(pkg.devDependencies?.prettier || pkg.dependencies?.prettier) ||
-    !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
-    RUNS_OXFMT.test(scripts)
+    !usesPrettier(projectPath)
   ) {
     return false;
   }
+  const { viteConfig } = detectConfigs(projectPath);
   if (!viteConfig) {
     return true;
   }
-  const viteConfigPath = path.join(projectPath, viteConfig);
-  // A task in `run.tasks` can run Oxfmt too.
-  if (RUNS_OXFMT.test(fs.readFileSync(viteConfigPath, 'utf8'))) {
-    return false;
-  }
-  const settings = readLiteralConfig(viteConfigPath, ['check', 'fmt']);
+  const settings = readLiteralConfig(path.join(projectPath, viteConfig), ['check', 'fmt']);
   // `null`: only running the config tells what it sets. `--no-fmt` fails if `check` turns off lint.
-  return (
-    settings === '{}' ||
-    (settings !== null &&
-      !('check' in JSON.parse(settings)) &&
-      !!readInjectedDefaults(viteConfigPath, 'fmt'))
-  );
+  return settings !== null && !('check' in JSON.parse(settings));
 }
 
 export function createPreCommitHook(projectPath: string, dir = '.vite-hooks'): void {

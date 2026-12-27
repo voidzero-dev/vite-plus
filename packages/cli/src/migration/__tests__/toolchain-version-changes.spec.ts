@@ -173,45 +173,137 @@ describe('collectToolchainVersionChanges', () => {
 });
 
 describe('suggestCheckAfterVitePlusUpdate', () => {
-  let projectPath: string;
+  const initialCwd = process.cwd();
+  const prettier = '{ "devDependencies": { "prettier": "^3.0.0" } }';
+  const lintOff = 'export default { check: { lint: false } };';
+  let tmpDir: string;
 
   beforeEach(() => {
-    projectPath = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-suggest-check-'));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-suggest-check-'));
+    process.chdir(tmpDir);
   });
 
   afterEach(() => {
-    fs.rmSync(projectPath, { recursive: true, force: true });
+    process.chdir(initialCwd);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  function suggest(name: string, scripts: Record<string, string> = {}, viteConfig = '{}') {
-    fs.writeFileSync(
-      path.join(projectPath, 'package.json'),
-      JSON.stringify({ scripts, devDependencies: { prettier: '^3.0.0' } }),
-    );
-    fs.writeFileSync(path.join(projectPath, 'vite.config.ts'), `export default ${viteConfig};\n`);
+  /** The steps for a project in `dir` that has Prettier and the workspace package `app`. */
+  function suggest(files: Record<string, string>, { dir = '', name = 'vite-plus' } = {}) {
+    // On macOS and Windows, the temporary directory can have another name in `process.cwd()`.
+    const rootDir = path.join(process.cwd(), dir);
+    const project = { 'package.json': prettier, 'app/package.json': '{}', ...files };
+    for (const [file, content] of Object.entries(project)) {
+      fs.mkdirSync(path.dirname(path.join(rootDir, file)), { recursive: true });
+      fs.writeFileSync(path.join(rootDir, file), content);
+    }
     const report = createMigrationReport();
     report.dependencyUpgrades = [{ name, from: '0.1.21', to: '1.0.0' }];
-    suggestCheckAfterVitePlusUpdate(projectPath, report);
+    suggestCheckAfterVitePlusUpdate({ rootDir, workspacePatterns: ['app'] }, report);
     return report.manualSteps;
   }
 
-  it('skips formatting if Prettier still formats the project', () => {
-    expect(suggest('vite-plus', { format: 'prettier --write .' })).toEqual([
-      expect.stringMatching(/^Run `vp check --fix --no-fmt`, since/),
+  it.each<[string, Record<string, string>]>([
+    ['the project', { '.prettierrc': '{}' }],
+    ['a workspace package', { 'app/.prettierrc': '{}' }],
+    [
+      'a workspace package through a script',
+      { 'app/package.json': '{ "scripts": { "format": "prettier --write ." } }' },
+    ],
+    [
+      'a workspace package next to Oxfmt',
+      { 'app/.prettierrc': '{}', 'vite.config.ts': 'export default { fmt: { semi: false } };' },
+    ],
+    [
+      'a project without static settings',
+      {
+        '.prettierrc': '{}',
+        'vite.config.ts': "import base from './base.ts';\nexport default { ...base };",
+      },
+    ],
+    [
+      'a project with the Oxfmt defaults in a conditional config',
+      {
+        '.prettierrc': '{}',
+        'vite.config.ts': `import { defineConfig } from 'vite-plus';
+        export default defineConfig(({ command }) => {
+          if (command === 'serve') {
+            return { fmt: {} };
+          }
+          return { fmt: { ignorePatterns: ['src/routeTree.gen.ts'] } };
+        });`,
+      },
+    ],
+    [
+      'a project that only checks types',
+      {
+        '.prettierrc': '{}',
+        'vite.config.ts': `export default {
+          check: { lint: false },
+          lint: { extends: [{ options: { typeAware: true } }], options: { typeCheck: true } },
+        };`,
+      },
+    ],
+  ])('skips formatting if Prettier formats %s', (_, files) => {
+    expect(suggest(files)).toEqual([
+      expect.stringMatching(/^Run `vp check --fix --no-fmt`, since .* Release notes: https:/),
     ]);
   });
 
-  it.each([
-    ['Prettier is only a dependency', {}, '{ fmt: { svelte: true } }'],
-    ['a script runs Oxfmt', { format: 'vp fmt', docs: 'prettier --write docs' }, '{}'],
-    ['lint is off', { format: 'prettier --write .' }, '{ check: { lint: false } }'],
-  ])('keeps formatting if %s', (_, scripts, viteConfig) => {
-    expect(suggest('vite-plus', scripts, viteConfig)).toEqual([
-      expect.stringMatching(/^Run `vp check --fix`, since/),
+  it.each<[string, Record<string, string>]>([
+    ['Prettier is only a dependency', {}],
+    ['only a Prettier config is left', { 'package.json': '{}', 'app/.prettierrc': '{}' }],
+    [
+      'a script runs Oxfmt',
+      {
+        'package.json': `{
+          "scripts": { "format": "vp fmt", "docs": "prettier --write docs" },
+          "devDependencies": { "prettier": "^3.0.0" }
+        }`,
+      },
+    ],
+    [
+      'the project has Oxfmt settings',
+      { '.prettierrc': '{}', 'vite.config.ts': 'export default { fmt: { semi: false } };' },
+    ],
+    [
+      'the project imports its Oxfmt settings',
+      {
+        '.prettierrc': '{}',
+        'vite.config.ts': "import fmt from './fmt.ts';\nexport default { fmt };",
+      },
+    ],
+    ['only Oxfmt runs', { 'vite.config.ts': lintOff }],
+  ])('keeps formatting if %s', (_, files) => {
+    expect(suggest(files)).toEqual([
+      expect.stringMatching(/^Run `vp check --fix`, since .* Release notes: https:/),
     ]);
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ['Prettier formats the project', { '.prettierrc': '{}', 'vite.config.ts': lintOff }],
+    ['Prettier formats a package', { 'app/.prettierrc': '{}', 'vite.config.ts': lintOff }],
+    [
+      'formatting is off too',
+      { 'vite.config.ts': 'export default { check: { fmt: false, lint: false } };' },
+    ],
+  ])('links only the release notes if lint is off and %s', (_, files) => {
+    expect(suggest(files)).toEqual([
+      expect.stringMatching(/^Read the release notes, since .*: https:/),
+    ]);
+  });
+
+  it.each<[string, Record<string, string>, string]>([
+    ['my-app', {}, 'Run `vp -C my-app check --fix`'],
+    ['my-app', { '.prettierrc': '{}' }, 'Run `vp -C my-app check --fix --no-fmt`'],
+    ['apps/my app', {}, 'Run `vp -C "apps/my app" check --fix`'],
+    ['@scope/app', {}, 'Run `vp -C ./@scope/app check --fix`'],
+    ['$app', {}, 'In $app, run `vp check --fix`'],
+  ])('points the command at %s', (dir, files, command) => {
+    expect(suggest(files, { dir })).toEqual([expect.stringContaining(`${command}, since`)]);
   });
 
   it('suggests nothing if vite-plus stays', () => {
-    expect(suggest('vitest')).toEqual([]);
+    expect(suggest({}, { name: 'vitest' })).toEqual([]);
   });
 });

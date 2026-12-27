@@ -34,6 +34,7 @@ import {
   collectWorkspaceDirs,
   createEsmViteConfig,
   getWorkspaceProjectPaths,
+  hasOnlyInjectedDefaults,
   keepPackagesLoadedByName,
   readInjectedDefaults,
   removeEslintPeers,
@@ -102,6 +103,41 @@ export function detectPrettierProject(projectPath: string, packages?: Array<Work
   }
 
   return { hasDependency, configFile };
+}
+
+const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
+
+/**
+ * Whether the package at `packagePath` has a Prettier config or script, and no script, task, or
+ * `fmt` settings for Oxfmt. The caller checks that the project still has Prettier.
+ */
+export function usesPrettier(packagePath: string): boolean {
+  const { prettierConfig, viteConfig } = detectConfigs(packagePath);
+  const pkg: { scripts?: Record<string, string> } = readJsonFile(
+    path.join(packagePath, 'package.json'),
+  );
+  const scripts = Object.values(pkg.scripts ?? {}).join('\n');
+  if (
+    !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
+    RUNS_OXFMT.test(scripts)
+  ) {
+    return false;
+  }
+  if (!viteConfig) {
+    return true;
+  }
+  const viteConfigPath = path.join(packagePath, viteConfig);
+  // A task in `run.tasks` can run Oxfmt too.
+  if (RUNS_OXFMT.test(fs.readFileSync(viteConfigPath, 'utf8'))) {
+    return false;
+  }
+  const settings = readLiteralConfig(viteConfigPath, ['fmt']);
+  return (
+    settings === '{}' ||
+    hasOnlyInjectedDefaults(viteConfigPath, 'fmt') ||
+    // `null`: only running the config tells what it sets.
+    (settings === null && !hasConfigKey(viteConfigPath, 'fmt'))
+  );
 }
 
 /**

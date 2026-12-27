@@ -16,7 +16,7 @@ vp migrate
 
 On a project that is already on Vite+, migrate does a toolchain version upgrade only: it re-pins `vite-plus`, the `vite` -> `@voidzero-dev/vite-plus-core` alias, and the `vitest` pin to the versions bundled with the CLI running the migration, across every workspace package. It skips the first-time setup steps (git hooks, editor and agent files, lint migration), so a version bump does not re-touch things you already configured. Pass `--full` to also run that setup.
 
-An update can include new Oxfmt and Oxlint versions that format or lint unchanged files differently. When migrate updates `vite-plus`, it suggests running `vp check --fix`, or `vp check --fix --no-fmt` if the project still [formats with Prettier](/guide/migrate#git-hook-tools). To opt out of a change instead, check the [release notes](https://github.com/voidzero-dev/vite-plus/releases) and adjust your config, for example by adding `**/*.svelte` to [`fmt.ignorePatterns`](/config/fmt).
+An update can include new Oxfmt and Oxlint versions that format or lint unchanged files differently. When migrate updates `vite-plus`, it suggests running `vp check --fix`, or `vp check --fix --no-fmt` if Prettier still formats the project or one of its workspace packages. If you passed a directory to migrate, the command includes it, such as `vp -C my-app check --fix`. If your [`check` settings](/config/check) leave nothing to run, migrate only links to the release notes. To opt out of a change instead, check the [release notes](https://github.com/voidzero-dev/vite-plus/releases) and adjust your config, for example by adding `**/*.svelte` to [`fmt.ignorePatterns`](/config/fmt).
 
 ## Manually Updating
 
