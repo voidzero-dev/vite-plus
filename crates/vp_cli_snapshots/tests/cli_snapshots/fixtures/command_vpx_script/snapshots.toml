@@ -126,6 +126,27 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_script_register"
+vp = ["local", "global"]
+cwd = "module-hooks"
+comment = "Hooks that a script gives to module.register() run before the hooks of the loader, as on Node.js 24.11.0, where the loader itself uses module.register()."
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "node_modules/client"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/client/package.json", "{ \"name\": \"client\", \"type\": \"module\", \"exports\": \"./index.js\" }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/client/index.js", "console.log('the real client runs');\nexport const message = 'from the real client';\n"], snapshot = false },
+  { argv = ["vpx", "--no-warnings", "./redirect.ts"], comment = "A resolve hook in TypeScript gets the name of the package, so the package never runs, on Node.js 22.23.4" },
+  { argv = ["vpx", "--no-warnings", "./redirect.ts"], envs = [["VP_NODE_VERSION", "24.11.0"]] },
+  { argv = ["vpx", "--no-warnings", "./redirect.ts"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+  { argv = ["vpx", "--no-warnings", "./redirect.ts"], envs = [["VP_NODE_VERSION", "26.12.1"]] },
+  { argv = ["vpx", "--no-warnings", "../commonjs/register.mts"], comment = "A load hook gets the format commonjs for a file that compiles to CommonJS" },
+  { argv = ["vpx", "--no-warnings", "../commonjs/register.mts"], envs = [["VP_NODE_VERSION", "24.11.0"]] },
+  { argv = ["vpx", "--no-warnings", "../commonjs/register.mts"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+  { argv = ["vpx", "--no-warnings", "../commonjs/register.mts"], envs = [["VP_NODE_VERSION", "26.12.1"]] },
+  { argv = ["vpx", "--no-warnings", "--require", "./setup.ts", "./register.ts"], envs = [["VP_NODE_VERSION", "24.22.1"]], comment = "Node.js runs a preload again on the thread of the hooks, where its import of ./setup-dependency.js also finds the .ts file" },
+  { argv = ["vpx", "--no-warnings", "--require", "./setup.ts", "./register.ts"], envs = [["VP_NODE_VERSION", "26.12.1"]] },
+]
+
+[[case]]
 name = "vpx_script_await_using"
 vp = ["local", "global"]
 env = { VP_NODE_VERSION = "22.18.0" }

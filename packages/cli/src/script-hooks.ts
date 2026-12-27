@@ -2,7 +2,7 @@
  * Shared pieces of the `vpx <script>` loader (see `script-preload.ts`).
  */
 
-import type { LoadHook, LoadHookSync, LoadFnOutput, ResolveFnOutput } from 'node:module';
+import type { LoadHook, LoadHookSync, LoadFnOutput, register, ResolveFnOutput } from 'node:module';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,9 @@ import type {
   CjsResolveBinding,
   ResolveFilename,
 } from '../../../oxc-node/packages/core/cjs-resolve.mjs';
+import { adaptRegister } from '../../../oxc-node/packages/core/compiled-file.mjs';
 import type { WatchGlob } from '../../../oxc-node/packages/core/watch-report.mjs';
+import { createRelay, watchSink } from '../../../oxc-node/packages/core/watch-report.mjs';
 import type { FrozenTsconfig, oxcNode } from '../binding/index.js';
 
 // oxc-node's watch reporting for a loader of its own (`@oxc-node/core/watch-report`),
@@ -20,13 +22,8 @@ import type { FrozenTsconfig, oxcNode } from '../binding/index.js';
 // `signal-ack.mjs`, `cjs-resolve.mjs`, and `compiled-file.mjs` this way. The preload and the
 // `--import` entry are separate bundles, and `watchSink()` gives both the one sink of their
 // thread.
-export {
-  createRelay,
-  flush,
-  reportLoads,
-  watchSink,
-  withFlush,
-} from '../../../oxc-node/packages/core/watch-report.mjs';
+export { flush, reportLoads, withFlush } from '../../../oxc-node/packages/core/watch-report.mjs';
+export { watchSink };
 
 // The generated N-API types merge Node's synchronous and asynchronous hooks.
 // The native functions follow nextLoad/nextResolve and preserve their return mode.
@@ -138,6 +135,53 @@ export function canRegisterSyncHooks(version: string): boolean {
     return minor > 11 || (minor === 11 && patch >= 1);
   }
   return major >= 26;
+}
+
+/**
+ * Whether Node.js runs the CommonJS source that a load hook returns without a defect
+ * (nodejs/node#62920, in 24.18 and 26.2). Before that, the CommonJS loader has to run it: see
+ * `runWithCommonJsLoader` for the in-thread hooks and `withLoader` for the off-thread ones.
+ */
+export function runsCommonJsSource(version: string): boolean {
+  const [major = 0, minor = 0] = version.split('.').map(Number);
+  return major > 26 || (major === 26 && minor >= 2) || (major === 24 && minor >= 18);
+}
+
+/**
+ * Whether the thread of `module.register()` can resolve and load without a promise
+ * (nodejs/node#60380, in 24.12). `require()` of an ES module that has imports needs that, and so
+ * do in-thread hooks on that thread. Other releases throw `ERR_METHOD_NOT_IMPLEMENTED`.
+ */
+export function hooksThreadLoadsSync(version: string): boolean {
+  const [major = 0, minor = 0] = version.split('.').map(Number);
+  return major >= 26 || (major === 24 && minor >= 12);
+}
+
+/**
+ * Register the off-thread ESM hooks with Node.js' own `module.register()`, and return the function
+ * that the program must call in its place. That one hides the format that `withLoader` gives a
+ * compiled file from the hooks of the program.
+ *
+ * The native loader context is thread-local. Freeze the tsconfig and the dependency policy here,
+ * so ESM uses the same ones as the CommonJS preload.
+ */
+export function registerOffThreadHooks(registerHook: typeof register): typeof register {
+  const oxcNode = loadOxcNode();
+  // The hooks thread has no IPC channel, so under watch mode its reports come back
+  // through this port, and this thread passes them on.
+  const watch = watchSink();
+  const watchPort = watch
+    ? createRelay(watch, oxcNode.takeWatchDependencies, oxcNode.takeWatchGlobs)
+    : undefined;
+  registerHook(new URL('./script-esm-hooks.js', import.meta.url), {
+    data: {
+      tsconfig: oxcNode.freezeTsconfig(process.cwd()),
+      transformDeps: oxcNode.freezeTransformDeps(),
+      watchPort,
+    },
+    transferList: watchPort ? [watchPort] : [],
+  });
+  return runsCommonJsSource(process.versions.node) ? registerHook : adaptRegister(registerHook);
 }
 
 /**

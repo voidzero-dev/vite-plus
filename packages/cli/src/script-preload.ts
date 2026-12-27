@@ -6,7 +6,7 @@
  * `--require ./setup.ts` preload works too. It checks the Node.js version, installs the
  * CommonJS resolver and hook, and registers the in-thread ESM hooks where
  * `canRegisterSyncHooks` allows; elsewhere `script-register.js` registers off-thread ESM
- * hooks instead.
+ * hooks instead. A program that calls `module.register()` gets the off-thread hooks too.
  *
  * It uses the oxc-node hooks compiled into the Vite+ native binding (exported as
  * `oxcNode`). Adapted from oxc-node's `packages/core/register.mjs`; keep them in sync
@@ -35,13 +35,16 @@ import {
   flush,
   HELPER_MODULE_NAME,
   hideCjsHandler,
+  hooksThreadLoadsSync,
   isCommonJsRequire,
   isCompiledToCommonJs,
   isSupportedNodeVersion,
   loadOxcNode,
+  registerOffThreadHooks,
   rejectLostFieldName,
   reportLoads,
   resolveWithOxcNode,
+  runsCommonJsSource,
   runWithCommonJsLoader,
   SUPPORTED_NODE_RANGE,
   threadScriptConfig,
@@ -218,14 +221,50 @@ const load: LoadHookSync = (url, context, nextLoad) => {
   return runWithCommonJsLoader(result);
 };
 
+/** `register` is missing once Node.js removes the deprecated API (DEP0205). */
+const NodeModule: Omit<typeof Module, 'register'> & Partial<Pick<typeof Module, 'register'>> =
+  Module;
+
+/**
+ * Has the first `module.register()` call of the program move the in-thread hooks to the thread of
+ * its hooks, as oxc-node's `register.mjs` does.
+ *
+ * Node.js runs all in-thread hooks before the off-thread ones. A `resolve` hook of the program
+ * would get the URL of the file that `resolve` found in place of the specifier. In-thread hooks do
+ * not see the hook files either, so nothing would compile one in TypeScript. Off-thread, the hooks
+ * of the program run first, because they are registered last.
+ */
+function moveHooksOnRegister(hooks: ReturnType<typeof registerHooks>): void {
+  const { register } = NodeModule;
+  if (!register) {
+    return;
+  }
+  let registerHook: typeof register | undefined;
+  NodeModule.register = new Proxy(register, {
+    apply(_target, _this, args: Parameters<typeof register>) {
+      if (!registerHook) {
+        // First, because it throws when Node.js cannot start that thread.
+        registerHook = registerOffThreadHooks(register);
+        hooks.deregister();
+      }
+      registerHook(...args);
+    },
+  });
+  syncBuiltinESMExports();
+}
+
 // Node.js runs this preload again on the thread that `module.register()` starts for the hooks of
-// the program. In-thread hooks do nothing for the program there: Node.js 24.12 and later do not
-// call them, and 22.22.3 and later 22.x and 24.11.1 fail with `ERR_METHOD_NOT_IMPLEMENTED`.
-if (!workerThreads.isInternalThread && canRegisterSyncHooks(process.versions.node)) {
+// the program. There, in-thread hooks serve only the imports of an ES module that a later
+// `--require` preload loads. Without `hooksThreadLoadsSync`, Node.js cannot load such a preload
+// on that thread, and in-thread hooks make the thread fail for every program.
+if (
+  canRegisterSyncHooks(process.versions.node) &&
+  (!workerThreads.isInternalThread || hooksThreadLoadsSync(process.versions.node))
+) {
   // Each hook reports what it read or looked for, even when it throws. Only a load
   // expands globs. It also reports the file before it loads it: Node.js can miss one with
   // an error or one that a worker thread loads.
-  registerHooks(
+  const hooks = registerHooks(
     watch
       ? {
           resolve: withFlush(resolve, watch, oxcNode.takeWatchDependencies),
@@ -238,12 +277,16 @@ if (!workerThreads.isInternalThread && canRegisterSyncHooks(process.versions.nod
         }
       : { resolve, load },
   );
+  // A hook module that registers more hooks has the off-thread hooks already.
+  if (!workerThreads.isInternalThread) {
+    moveHooksOnRegister(hooks);
+  }
 }
 
-// Node.js 24.11 to 24.13 show the hooks of the program how the CommonJS loader gets a compiled
-// file: 24.11.0 with the format from `script-esm-hooks.ts`, and all of them with a second
-// `resolve` request. Hide both from the hooks that the program registers after this point.
-if (/^24\.1[123]\./.test(process.versions.node)) {
+// Where `withLoader` changes the format of a compiled file, the off-thread hooks show it to the
+// in-thread hooks of the program. Node.js 24.11 to 24.13 also send a second `resolve` request for
+// such a file. Hide both from the hooks that the program registers after this point.
+if (!runsCommonJsSource(process.versions.node)) {
   const { registerHooks: register } = Module;
   Module.registerHooks = (hooks) => register(adaptHooks(hooks));
   syncBuiltinESMExports();

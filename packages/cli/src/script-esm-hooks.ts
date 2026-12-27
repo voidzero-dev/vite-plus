@@ -1,6 +1,7 @@
 /**
  * Off-thread ESM hooks for `vpx <script>`, registered by `script-register.ts` through
- * `module.register()` where `canRegisterSyncHooks` rules out the in-thread hooks.
+ * `module.register()` where `canRegisterSyncHooks` rules out the in-thread hooks, and by
+ * `script-preload.ts` when the program calls `module.register()`.
  * Adapted from oxc-node's `packages/core/esm.mjs`.
  */
 
@@ -8,7 +9,11 @@ import type { InitializeHook, LoadHook, ResolveHook } from 'node:module';
 import type { MessagePort } from 'node:worker_threads';
 import { isMainThread, MessageChannel } from 'node:worker_threads';
 
-import { withLoader } from '../../../oxc-node/packages/core/compiled-file.mjs';
+import {
+  adaptResolve,
+  installOnHookThread,
+  withLoader,
+} from '../../../oxc-node/packages/core/compiled-file.mjs';
 import type { FrozenTsconfig } from '../binding/index.js';
 import {
   HELPER_MODULE_NAME,
@@ -16,6 +21,7 @@ import {
   rejectLostFieldName,
   reportLoads,
   resolveWithOxcNode,
+  runsCommonJsSource,
   withFlush,
 } from './script-hooks.ts';
 
@@ -29,13 +35,14 @@ if (!isMainThread) {
 const resolveHook: ResolveHook = (specifier, context, nextResolve) =>
   resolveWithOxcNode(oxcNode, specifier, context, nextResolve);
 
-// `withLoader` matters on Node.js 24.11.0 only: the other releases that use these hooks keep ES
-// modules. It does what `runWithCommonJsLoader` does for the in-thread hooks.
-const loadHook: LoadHook = withLoader(async (url, context, nextLoad) => {
+const compile: LoadHook = async (url, context, nextLoad) => {
   const result = await oxcNode.load(url, context, nextLoad, HELPER_MODULE_NAME);
   rejectLostFieldName(url, result.source);
   return result;
-});
+};
+
+// `withLoader` does what `runWithCommonJsLoader` does for the in-thread hooks.
+const loadHook = runsCommonJsSource(process.versions.node) ? compile : withLoader(compile);
 
 /** Under watch mode, the hooks wrapped to report what each call read or looked for. */
 let watchHooks: { resolve: ResolveHook; load: LoadHook } | undefined;
@@ -52,6 +59,9 @@ export const initialize: InitializeHook<{
   oxcNode.setTransformDeps(data.transformDeps);
   // The switch is per thread, as in `script-preload.ts`.
   oxcNode.setImportGlob(true);
+  if (!runsCommonJsSource(process.versions.node)) {
+    installOnHookThread();
+  }
   const port = data.watchPort;
   if (port) {
     port.unref();
@@ -71,8 +81,9 @@ export const initialize: InitializeHook<{
   }
 };
 
-export const resolve: ResolveHook = (specifier, context, nextResolve) =>
-  (watchHooks?.resolve ?? resolveHook)(specifier, context, nextResolve);
+export const resolve: ResolveHook = adaptResolve((specifier, context, nextResolve) =>
+  (watchHooks?.resolve ?? resolveHook)(specifier, context, nextResolve),
+);
 
 export const load: LoadHook = (url, context, nextLoad) =>
   (watchHooks?.load ?? loadHook)(url, context, nextLoad);

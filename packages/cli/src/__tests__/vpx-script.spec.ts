@@ -17,12 +17,14 @@ import {
   createHelperResolver,
   HELPER_MODULE_NAME,
   hideCjsHandler,
+  hooksThreadLoadsSync,
   isCompiledToCommonJs,
   isSupportedNodeVersion,
   loadOxcNode,
   rejectLostFieldName,
   resolveWithOxcNode,
   withRequireAsyncModuleCode,
+  runsCommonJsSource,
   runtimeHelperSpecifier,
   runWithCommonJsLoader,
   SUPPORTED_NODE_RANGE,
@@ -353,6 +355,21 @@ describe('script hooks', () => {
     expect(canRegisterSyncHooks('24.11.1')).toBe(true);
     expect(canRegisterSyncHooks('24.12.0')).toBe(true);
     expect(canRegisterSyncHooks('26.0.0')).toBe(true);
+  });
+
+  it('knows which releases load without a promise on the thread of module.register()', () => {
+    expect(hooksThreadLoadsSync('22.24.0')).toBe(false);
+    expect(hooksThreadLoadsSync('24.11.1')).toBe(false);
+    expect(hooksThreadLoadsSync('24.12.0')).toBe(true);
+    expect(hooksThreadLoadsSync('26.0.0')).toBe(true);
+  });
+
+  it('knows which releases run the CommonJS source of a load hook', () => {
+    expect(runsCommonJsSource('22.24.0')).toBe(false);
+    expect(runsCommonJsSource('24.17.0')).toBe(false);
+    expect(runsCommonJsSource('24.18.0')).toBe(true);
+    expect(runsCommonJsSource('26.1.0')).toBe(false);
+    expect(runsCommonJsSource('26.2.0')).toBe(true);
   });
 
   it('maps oxc-node runtime helpers to @oxc-project/runtime', () => {
