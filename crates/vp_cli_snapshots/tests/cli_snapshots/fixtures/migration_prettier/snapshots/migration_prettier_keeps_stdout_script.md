@@ -36,6 +36,8 @@ VITE+ - The Unified Toolchain for the Web
     "dev": "vp dev",
     "format": "vp fmt .",
     "format:check": "vp fmt --check .",
+    "format:ci": "vp fmt --list-different .",
+    "format:list": "vp fmt .",
     "generate": "node generate.js | vp fmt --stdin-filepath types.ts > src/types.ts",
     "schema": "prettier src/schema.json > dist/schema.json"
   }
