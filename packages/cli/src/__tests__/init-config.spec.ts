@@ -246,6 +246,8 @@ export default defineConfig({
       viteConfigPath,
       "import { shared } from './shared.ts';\nexport default { ...shared };\n",
     );
+    // `vp fmt` loads the config.
+    fs.writeFileSync(path.join(projectPath, 'shared.ts'), 'export const shared = {};\n');
     const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
     const inspection = inspectInitCommand('fmt', [flag], projectPath);
     fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), '{ "semi": false }\n');
