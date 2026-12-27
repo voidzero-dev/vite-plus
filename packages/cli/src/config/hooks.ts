@@ -489,7 +489,7 @@ function buildHooksLocation(
   return { toplevel: git.toplevel, baseDir, dir: hooksDir, prefix, target };
 }
 
-function isVitePlusDispatcherScript(dispatcherDir: string): boolean {
+export function isVitePlusDispatcherScript(dispatcherDir: string): boolean {
   const dispatcherPath = join(dispatcherDir, 'h');
   try {
     const stats = lstatSync(dispatcherPath, { throwIfNoEntry: false });
@@ -582,7 +582,7 @@ function resolveHooksLocationWithConfig(
   };
 }
 
-function validateHooksDir(dir: string): InstallResult | null {
+export function validateHooksDir(dir: string): InstallResult | null {
   if (dir.includes('..')) {
     return { message: '.. not allowed', isError: true };
   }

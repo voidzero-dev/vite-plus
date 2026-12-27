@@ -880,6 +880,20 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
       expect(tools()).toEqual(['oxfmt']);
     });
 
+    it.each(['prepare', 'postinstall'])(
+      'reads the hooks in the directory of `vp config` in the %s script before the first install',
+      (name) => {
+        const pkg = JSON.parse(read('package.json'));
+        const scripts = { [name]: 'vp config --hooks-dir .config/hooks' };
+        write('package.json', { ...pkg, scripts });
+        writeHook('.config/hooks/pre-commit', 'oxlint .\n', 0o644);
+
+        rewriteStandaloneProject(root, workspace(), true, true);
+
+        expect(tools()).toEqual(['oxlint']);
+      },
+    );
+
     it('keeps the tool in the workspace package that it runs in', () => {
       write('packages/app/package.json', { name: 'app', devDependencies: { oxfmt: '^0.84.0' } });
       writeHook('.git/hooks/pre-commit', '#!/bin/sh\ncd packages/app\nnpx oxfmt --check .\n');
