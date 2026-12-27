@@ -14,7 +14,7 @@
  */
 
 import type { LoadFnOutput, LoadHookSync, ResolveHookSync } from 'node:module';
-import Module, { registerHooks, setSourceMapsSupport } from 'node:module';
+import Module, { registerHooks, setSourceMapsSupport, syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isMainThread } from 'node:worker_threads';
@@ -22,6 +22,11 @@ import { isMainThread } from 'node:worker_threads';
 import { addHook } from 'pirates';
 
 import { createResolveFilename } from '../../../oxc-node/packages/core/cjs-resolve.mjs';
+import {
+  adaptHooks,
+  isComplete,
+  keepPath,
+} from '../../../oxc-node/packages/core/compiled-file.mjs';
 import { installSignalAck } from '../../../oxc-node/packages/core/signal-ack.mjs';
 import type { CommonJsLookup } from './script-hooks.ts';
 import {
@@ -31,11 +36,13 @@ import {
   HELPER_MODULE_NAME,
   hideCjsHandler,
   isCommonJsRequire,
+  isCompiledToCommonJs,
   isSupportedNodeVersion,
   loadOxcNode,
   rejectLostFieldName,
   reportLoads,
   resolveWithOxcNode,
+  runWithCommonJsLoader,
   SUPPORTED_NODE_RANGE,
   threadScriptConfig,
   unsupportedNodeHint,
@@ -90,16 +97,20 @@ setSourceMapsSupport(true, { nodeModules: true, generatedCode: true });
 const CommonJsModule: CommonJsLookup = Module;
 /* oxlint-disable no-underscore-dangle -- Node.js' CommonJS resolver */
 const resolveFilename = CommonJsModule._resolveFilename;
-CommonJsModule._resolveFilename = createResolveFilename(resolveFilename, {
-  // Only oxc-node's own binding takes options before the specifier.
-  createResolve: (_options, specifier, context, nextResolve) =>
-    oxcNode.createResolve(specifier, context, nextResolve),
-  resolveHelper: createHelperResolver(resolveFilename),
-  takeWatchDependencies: oxcNode.takeWatchDependencies,
-  transformsDep: oxcNode.transformsDep,
-  tsconfigPathCandidates: oxcNode.tsconfigPathCandidates,
-  watch,
-});
+// `keepPath`: for an ES module that imports a CommonJS file, the CommonJS loader resolves the
+// path of that file again. It must find the module that Node.js created for the path.
+CommonJsModule._resolveFilename = keepPath(
+  createResolveFilename(resolveFilename, {
+    // Only oxc-node's own binding takes options before the specifier.
+    createResolve: (_options, specifier, context, nextResolve) =>
+      oxcNode.createResolve(specifier, context, nextResolve),
+    resolveHelper: createHelperResolver(resolveFilename),
+    takeWatchDependencies: oxcNode.takeWatchDependencies,
+    transformsDep: oxcNode.transformsDep,
+    tsconfigPathCandidates: oxcNode.tsconfigPathCandidates,
+    watch,
+  }),
+);
 /* oxlint-enable no-underscore-dangle */
 
 const EXTENSIONS = ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts', '.cjs', '.cts', '.es6', '.es'];
@@ -113,6 +124,9 @@ const earlierCjsHandler = CommonJsModule._extensions['.cjs'];
 
 addHook(
   (code, filename) => {
+    if (isCompiledToCommonJs(code) || isComplete(code)) {
+      return code;
+    }
     let output;
     try {
       output = transformer.transform(filename, code);
@@ -170,7 +184,7 @@ const load: LoadHookSync = (url, context, nextLoad) => {
     };
     return commonJs;
   }
-  return result;
+  return runWithCommonJsLoader(result);
 };
 
 if (canRegisterSyncHooks(process.versions.node)) {
@@ -190,4 +204,13 @@ if (canRegisterSyncHooks(process.versions.node)) {
         }
       : { resolve, load },
   );
+}
+
+// Node.js 24.11 to 24.13 show the hooks of the program how the CommonJS loader gets a compiled
+// file: 24.11.0 with the format from `script-esm-hooks.ts`, and all of them with a second
+// `resolve` request. Hide both from the hooks that the program registers after this point.
+if (/^24\.1[123]\./.test(process.versions.node)) {
+  const { registerHooks: register } = Module;
+  Module.registerHooks = (hooks) => register(adaptHooks(hooks));
+  syncBuiltinESMExports();
 }

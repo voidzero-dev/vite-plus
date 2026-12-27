@@ -16,10 +16,10 @@ import type { WatchGlob } from '../../../oxc-node/packages/core/watch-report.mjs
 import type { FrozenTsconfig, oxcNode } from '../binding/index.js';
 
 // oxc-node's watch reporting for a loader of its own (`@oxc-node/core/watch-report`),
-// bundled from the vendored source, so it matches the binding. `script-preload.ts` also
-// imports `@oxc-node/core/signal-ack` and `@oxc-node/core/cjs-resolve` this way. The preload
-// and the `--import` entry are separate bundles, and `watchSink()` gives both the one sink of
-// their thread.
+// bundled from the vendored source, so it matches the binding. The loader files also import
+// `signal-ack.mjs`, `cjs-resolve.mjs`, and `compiled-file.mjs` this way. The preload and the
+// `--import` entry are separate bundles, and `watchSink()` gives both the one sink of their
+// thread.
 export {
   createRelay,
   flush,
@@ -124,10 +124,10 @@ export function unsupportedNodeHint(version: string, execPath: string): string {
  * The in-thread hooks need two fixes: a sync resolve hook had its `conditions`
  * overridden (nodejs/node#59011, in 22.19 and 24.5), and a sync load hook could not
  * return a null source for CommonJS (nodejs/node#59929, in 22.22.3 and 24.11.1). tsx
- * switches at the same releases. Upstream oxc-node waits for 26.2 for a third fix,
- * nodejs/node#62920 (also in 24.18.0), which only matters when a load hook returns
- * CommonJS source. These hooks return it only for source another hook supplied, so
- * without that fix `require()` inside such a module can fail.
+ * switches at the same releases. Upstream oxc-node waits for a third fix,
+ * nodejs/node#62920 (in 24.18.0 and 26.2.0), which only matters when a load hook returns
+ * CommonJS source. Without that fix, `runWithCommonJsLoader` covers the files that oxc-node
+ * compiled, and `require()` can fail inside a module whose source another hook supplied.
  */
 export function canRegisterSyncHooks(version: string): boolean {
   const [major = 0, minor = 0, patch = 0] = version.split('.').map(Number);
@@ -217,6 +217,47 @@ export function createHelperResolver(
     }
     return file;
   };
+}
+
+/**
+ * `COMPILED_BY_LOAD_HOOK` in oxc-node's `src/lib.rs`. It ends an ES module that the load hook
+ * compiled to CommonJS, after the source map.
+ */
+const COMPILED_BY_LOAD_HOOK = '\n// Compiled by @oxc-node/core';
+
+/**
+ * Whether oxc-node's load hook compiled this source from an ES module to CommonJS. The
+ * CommonJS loader gives the source of a hook to `pirates`, and to compile it again would lose
+ * the columns of its source map. A hook of the user can have added code at the end. Mirrors
+ * `compiled_by_load_hook()`, which oxc-node's own `transformForRequire()` calls.
+ */
+export function isCompiledToCommonJs(source: unknown): boolean {
+  if (typeof source !== 'string') {
+    return false;
+  }
+  const end = source.lastIndexOf(COMPILED_BY_LOAD_HOOK);
+  // A file of the user can contain the comment, but not after a source map.
+  return (
+    end > 0 &&
+    source.startsWith('//# sourceMappingURL=data:', source.lastIndexOf('\n', end - 1) + 1)
+  );
+}
+
+/**
+ * Has Node.js' CommonJS loader run a file that oxc-node compiled from an ES module.
+ *
+ * Node.js reads the named exports from the source that a load hook returns. Before
+ * nodejs/node#62920 (24.18.0 and 26.2.0) it then runs that source outside the CommonJS loader,
+ * with a `require()` that cannot link an ES module that has imports (nodejs/node#60380, before
+ * 24.12) and that runs the TypeScript text on the disk.
+ *
+ * Node.js' default load step sets this property for a CommonJS file that no hook changed. The
+ * CommonJS loader then runs the source of the hook. Releases with the fix ignore the property.
+ */
+export function runWithCommonJsLoader(result: LoadFnOutput): LoadFnOutput {
+  return result.format === 'commonjs' && isCompiledToCommonJs(result.source)
+    ? Object.assign(result, { shouldBeReloadedByCJSLoader: true })
+    : result;
 }
 
 /**
