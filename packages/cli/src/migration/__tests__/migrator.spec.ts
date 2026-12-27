@@ -13203,6 +13203,27 @@ export default { define: { RULES: JSON.stringify(rules) } };
   );
 
   it.each([
+    ['object', `export default { staged: { '*.md': 'vp fmt' } };\n`],
+    ['function', `export default () => ({ staged: { '*.md': 'vp fmt' } });\n`],
+  ])('keeps package.json rules when an exported %s already has staged rules', (_, viteConfig) => {
+    const pkg = {
+      scripts: { 'check-staged': 'lint-staged' },
+      devDependencies: { 'lint-staged': '^16.2.7', 'vite-plus': 'latest' },
+      'lint-staged': { '*.ts': 'vp check --fix' },
+    };
+    const pkgPath = writePkgAt(tmpDir, pkg);
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    const report = createMigrationReport();
+
+    expect(installGitHooks(tmpDir, true, report)).toBe(false);
+    expect(report.warnings).toEqual([expect.stringContaining('Merge the rules manually')]);
+    expect(readJson(pkgPath)).toEqual(pkg);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
+  });
+
+  it.each([
     'lint-staged --config docs.json',
     'npm run staged -- --config docs.json',
     'pnpm staged --config docs.json',
