@@ -79,6 +79,8 @@ VITE+ - The Unified Toolchain for the Web
   - Kept ts-node in package.json scripts "env-type-check": this ts-node command type-checks before execution; `vpx` does not type-check. Keep a separate type-check command before changing this script.
   - Kept ts-node in package.json scripts "type-check": this ts-node command type-checks before execution; `vpx` does not type-check. Keep a separate type-check command before changing this script.
   - Kept the ts-node devDependency in package.json: `scripts` in package.json still uses ts-node.
+→ Manual follow-up:
+  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json`

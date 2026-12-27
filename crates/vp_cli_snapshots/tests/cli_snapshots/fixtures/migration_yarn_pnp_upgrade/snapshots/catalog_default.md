@@ -26,5 +26,7 @@ VITE+ - The Unified Toolchain for the Web
     vite              → <version>
 ✓ Dependencies installed in <duration>
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
 Preserved catalog:
 ```

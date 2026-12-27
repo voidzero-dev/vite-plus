@@ -37,6 +37,8 @@ VITE+ - The Unified Toolchain for the Web
   - Kept tsx in package.json scripts "generate": `bad.cts` uses import or export, which `vpx` does not compile to CommonJS; rename it to .mts.
   - Kept tsx in package.json scripts "inherited": `bad.cts` uses import or export, which `vpx` does not compile to CommonJS; rename it to .mts.
   - Kept the tsx devDependency in package.json: `scripts` in package.json still uses tsx.
+→ Manual follow-up:
+  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json`

@@ -26,6 +26,8 @@ VITE+ - The Unified Toolchain for the Web
     vite       8.0.0 → <version>
 • 2 files had imports rewritten
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file apps/server-v2/vite.config.ts`

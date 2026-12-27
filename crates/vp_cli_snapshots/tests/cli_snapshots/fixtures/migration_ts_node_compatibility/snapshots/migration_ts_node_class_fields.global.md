@@ -39,6 +39,8 @@ VITE+ - The Unified Toolchain for the Web
   - Kept ts-node in package.json scripts "cli": the ts-node config defaults to assignment class fields, while the Vite+ loader defaults to define semantics; set compilerOptions.useDefineForClassFields explicitly before migrating.
   - Kept ts-node in package.json scripts "register": the ts-node config defaults to assignment class fields, while the Vite+ loader defaults to define semantics; set compilerOptions.useDefineForClassFields explicitly before migrating.
   - Kept the ts-node devDependency in package.json: `scripts` in package.json still uses ts-node.
+→ Manual follow-up:
+  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json tsconfig.json`

@@ -14,6 +14,8 @@ VITE+ - The Unified Toolchain for the Web
     vite              → <version>
 • Package manager settings configured
 • Skipped editor, hooks, and lint setup. Run `vp migrate --full` to apply them.
+→ Manual follow-up:
+  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file lint-staged.config.mjs`

@@ -15,6 +15,8 @@ VITE+ - The Unified Toolchain for the Web
     vitest               0.1.20 → <version>
     @vitest/coverage-v8  4.1.6  → <version>
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json`

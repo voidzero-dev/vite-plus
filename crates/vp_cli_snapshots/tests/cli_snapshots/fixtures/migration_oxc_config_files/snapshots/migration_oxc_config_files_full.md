@@ -39,6 +39,8 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Dependencies installed in <duration>
 • Package manager settings configured
 • Skipped editor, hooks, and lint setup. Run `vp migrate --full` to apply them.
+→ Manual follow-up:
+  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vp migrate --full --no-interactive --no-hooks --no-agent --no-editor`

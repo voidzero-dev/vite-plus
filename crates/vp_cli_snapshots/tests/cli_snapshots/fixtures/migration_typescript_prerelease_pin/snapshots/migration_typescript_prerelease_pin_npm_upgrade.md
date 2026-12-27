@@ -19,6 +19,8 @@ VITE+ - The Unified Toolchain for the Web
     typescript  7.1.0-beta → 7.1.2
 ✓ Dependencies installed in <duration>
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `npm install --ignore-scripts`

@@ -45,6 +45,8 @@ VITE+ - The Unified Toolchain for the Web
     vite              → <version>
 • oxnode scripts migrated to Vite+
 • Package manager settings configured
+→ Manual follow-up:
+  - Run `vp check --fix`, since this update can change format and lint results. Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file package.json scripts/build-assets.tsx bin/build-assets`
