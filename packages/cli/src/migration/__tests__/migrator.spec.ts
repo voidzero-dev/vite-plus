@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseAllDocuments, parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
 import { readLiteralConfig, rewriteScripts } from '../../../binding/index.js';
+import { hookScript } from '../../config/hooks.ts';
 import { loadUserConfig } from '../../load-user-config.ts';
 import type { WorkspaceInfo } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
@@ -93,6 +94,7 @@ const {
   detectIncompatibleEslintIntegration,
   checkElectronViteVersion,
   hasExistingViteHooksPolicy,
+  isViteHooksSetupComplete,
   installGitHooks,
   mergeStagedConfigToViteConfig,
   preflightGitHooksSetup,
@@ -13396,6 +13398,71 @@ export default defineConfig({ plugins: [{ config: () => ({ staged: rules }) }], 
         expect(report.manualSteps).toEqual([]);
         expect(hooksPath()).toBe('');
         expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
+      });
+
+      it('completes the setup in the directory of --hooks-dir after an edit of the rules', () => {
+        const pkg = JSON.stringify({ scripts: { prepare: 'vp config --hooks-dir .config/hooks' } });
+        fs.writeFileSync(path.join(tmpDir, 'package.json'), pkg);
+        expect(installGitHooks(tmpDir, true)).toBe(true);
+        expect(isViteHooksSetupComplete(tmpDir)).toBe(true);
+
+        const viteConfig = `export default { staged: ${RULES} };\n`;
+        fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
+        const report = createMigrationReport();
+        expect(isViteHooksSetupComplete(tmpDir)).toBe(false);
+        expect(installGitHooks(tmpDir, true, report)).toBe(true);
+
+        expect(report.warnings).toEqual([]);
+        expect(hooksPath()).toBe('.config/hooks/_');
+        expect(fs.readFileSync(path.join(tmpDir, '.config/hooks/pre-commit'), 'utf8')).toBe(
+          'vp staged\n',
+        );
+        expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
+        expect(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8')).toBe(pkg);
+        expect(isViteHooksSetupComplete(tmpDir)).toBe(true);
+      });
+
+      it('completes the setup of existing hooks in the directory of --hooks-dir', () => {
+        writeScripts({ prepare: 'vp config --hooks-dir .config/hooks' });
+        fs.mkdirSync(path.join(tmpDir, '.config/hooks'), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, '.config/hooks/pre-commit'), 'npm test\n');
+        const report = createMigrationReport();
+
+        expect(hasExistingViteHooksPolicy(tmpDir)).toBe(true);
+        expect(installGitHooks(tmpDir, true, report)).toBe(true);
+
+        expect(report.warnings).toEqual([]);
+        expect(report.manualSteps).toEqual([]);
+        expect(hooksPath()).toBe('.config/hooks/_');
+        expect(fs.readFileSync(path.join(tmpDir, '.config/hooks/pre-commit'), 'utf8')).toBe(
+          'npm test\n',
+        );
+      });
+
+      it.each([
+        ['has no Vite+ dispatcher', '.config/hooks/_', '.config/hooks'],
+        ['is not the directory of the script', '.other-hooks/_', '.other-hooks'],
+      ])('keeps a hooks path that %s', (_name, configured, directory) => {
+        writeScripts({ prepare: 'vp config --hooks-dir .config/hooks' });
+        const isOther = directory === '.other-hooks';
+        const dispatcher = path.join(tmpDir, configured, 'h');
+        fs.mkdirSync(path.dirname(dispatcher), { recursive: true });
+        fs.writeFileSync(dispatcher, isOther ? hookScript(directory) : '#!/bin/sh\n');
+        execFileSync('git', ['config', 'core.hooksPath', configured], { cwd: tmpDir });
+
+        expect(preflightGitHooksSetup(tmpDir)).toContain(
+          `core.hooksPath is already set to "${configured}"`,
+        );
+        expect(installGitHooks(tmpDir, true, createMigrationReport())).toBe(false);
+        expect(fs.readdirSync(path.join(tmpDir, configured))).toEqual(['h']);
+      });
+
+      it.each(['../hooks', '/hooks', '.'])('installs nothing in %j', (hooksDir) => {
+        writeScripts({ prepare: `vp config --hooks-dir ${hooksDir}` });
+
+        expect(preflightGitHooksSetup(tmpDir)).toContain('`staged` in vite.config.ts');
+        expect(installGitHooks(tmpDir, true, createMigrationReport())).toBe(false);
+        expect(hooksPath()).toBe('');
       });
 
       it('installs nothing outside a Git repository', () => {

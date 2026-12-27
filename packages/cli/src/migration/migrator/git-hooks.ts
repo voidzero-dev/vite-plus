@@ -14,10 +14,13 @@ import {
   rewriteScripts,
 } from '../../../binding/index.js';
 import {
+  DEFAULT_HOOKS_DIR,
   findUnsafeHookInstallPath,
   HOOK_STUB_SCRIPT,
   hookScript,
+  isVitePlusDispatcherScript,
   SUPPORTED_GIT_HOOK_NAMES,
+  validateHooksDir,
 } from '../../config/hooks.ts';
 import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
@@ -118,7 +121,7 @@ function hasHuskySetup(
 }
 
 export function hasExistingViteHooksPolicy(projectPath: string): boolean {
-  const hooksDir = path.join(projectPath, '.vite-hooks');
+  const hooksDir = path.join(projectPath, findHooksDir(projectPath));
   const stats = fs.lstatSync(hooksDir, { throwIfNoEntry: false });
   if (!stats?.isDirectory()) {
     return false;
@@ -129,10 +132,9 @@ export function hasExistingViteHooksPolicy(projectPath: string): boolean {
 }
 
 /**
- * List the supported hook files present in `.vite-hooks/`, in canonical order.
+ * List the supported hook files present in the hooks directory, in canonical order.
  */
-export function listExistingViteHookNames(projectPath: string): Array<string> {
-  const hooksDir = path.join(projectPath, '.vite-hooks');
+function listExistingViteHookNames(hooksDir: string): Array<string> {
   return SUPPORTED_GIT_HOOK_NAMES.filter((hookName) =>
     fs.lstatSync(path.join(hooksDir, hookName), { throwIfNoEntry: false })?.isFile(),
   );
@@ -150,21 +152,22 @@ export function isViteHooksSetupComplete(projectPath: string): boolean {
     return false;
   }
   const pkg = readJsonFile(packageJsonPath) as { scripts?: Record<string, string> };
-  if (!hasVpConfigLifecycleScript(pkg.scripts)) {
+  const hooksDir = findHooksDir(projectPath);
+  if (!hasVpConfigLifecycleScript(pkg.scripts, hooksDir)) {
     return false;
   }
   const gitRoot = findGitRoot(projectPath);
   if (!gitRoot || path.resolve(projectPath) !== path.resolve(gitRoot)) {
     return false;
   }
-  if (normalizeGitHooksPath(getConfiguredHooksPath(projectPath)) !== '.vite-hooks/_') {
+  if (normalizeGitHooksPath(getConfiguredHooksPath(projectPath)) !== `${hooksDir}/_`) {
     return false;
   }
-  if (findUnsafeHookInstallPath(projectPath, '.vite-hooks')) {
+  if (findUnsafeHookInstallPath(projectPath, hooksDir)) {
     return false;
   }
-  const dispatcherDir = path.join(projectPath, '.vite-hooks', '_');
-  for (const name of ['h', ...listExistingViteHookNames(projectPath)]) {
+  const dispatcherDir = path.join(projectPath, hooksDir, '_');
+  for (const name of ['h', ...listExistingViteHookNames(path.join(projectPath, hooksDir))]) {
     const filePath = path.join(dispatcherDir, name);
     const stats = fs.lstatSync(filePath, { throwIfNoEntry: false });
     if (!stats?.isFile()) {
@@ -175,7 +178,7 @@ export function isViteHooksSetupComplete(projectPath: string): boolean {
     if (process.platform !== 'win32' && (stats.mode & 0o111) === 0) {
       return false;
     }
-    const expectedContent = name === 'h' ? hookScript('.vite-hooks') : HOOK_STUB_SCRIPT;
+    const expectedContent = name === 'h' ? hookScript(hooksDir) : HOOK_STUB_SCRIPT;
     if (fs.readFileSync(filePath, 'utf8') !== expectedContent) {
       return false;
     }
@@ -183,9 +186,14 @@ export function isViteHooksSetupComplete(projectPath: string): boolean {
   return true;
 }
 
-function hasVpConfigLifecycleScript(scripts: Record<string, string> | undefined): boolean {
+function hasVpConfigLifecycleScript(
+  scripts: Record<string, string> | undefined,
+  hooksDir: string,
+): boolean {
   return [scripts?.prepare, scripts?.postinstall].some((script) =>
-    vpConfigHookCommands(script).some((command) => command.hooksEnabled),
+    vpConfigHookCommands(script).some(
+      (command) => command.hooksEnabled && command.hooksDir === hooksDir,
+    ),
   );
 }
 
@@ -193,16 +201,13 @@ interface VpConfigHookCommand {
   args: Array<LiteralCommandToken>;
   /** Where the command ends in the script. */
   end: number;
-  hooksDir?: string;
+  hooksDir: string;
   hooksEnabled: boolean;
 }
 
 /** Only recognize literal invocations in the project directory. Text passed
  * to echo, node, or another command must not count as a dispatcher refresh. */
-function vpConfigHookCommands(
-  script: string | undefined,
-  { anyHooksDir = false }: { anyHooksDir?: boolean } = {},
-): Array<VpConfigHookCommand> {
+function vpConfigHookCommands(script: string | undefined): Array<VpConfigHookCommand> {
   if (!script) {
     return [];
   }
@@ -239,16 +244,11 @@ function vpConfigHookCommands(
       continue;
     }
     const parsed = parseConfigArgs(args.map(({ value }) => value));
-    if (
-      parsed.status === 'ok' &&
-      (anyHooksDir ||
-        parsed.value.hooksDir === undefined ||
-        normalizeGitHooksPath(parsed.value.hooksDir) === '.vite-hooks')
-    ) {
+    if (parsed.status === 'ok') {
       result.push({
         args,
         end: tokens.at(-1)?.end ?? 0,
-        hooksDir: parsed.value.hooksDir,
+        hooksDir: normalizeGitHooksPath(parsed.value.hooksDir ?? DEFAULT_HOOKS_DIR),
         hooksEnabled: parsed.value.hooks !== false,
       });
     }
@@ -257,13 +257,13 @@ function vpConfigHookCommands(
 }
 
 /**
- * Drop `--no-hooks` from every `vp config` invocation in a script, keeping
+ * Drop `--no-hooks` from every `vp config` for the default directory in a script, keeping
  * other commands and flags intact. Returns null when the script has no
  * `vp config` invocation to rewrite.
  */
 function enableVpConfigHooks(script: string): string | null {
-  const flags = vpConfigHookCommands(script).flatMap(({ args }) =>
-    args.filter(({ value }) => value === '--no-hooks'),
+  const flags = vpConfigHookCommands(script).flatMap(({ args, hooksDir }) =>
+    hooksDir === DEFAULT_HOOKS_DIR ? args.filter(({ value }) => value === '--no-hooks') : [],
   );
   if (!flags.length) {
     return null;
@@ -277,17 +277,37 @@ function enableVpConfigHooks(script: string): string | null {
 const HOOK_LIFECYCLE_SCRIPTS = ['prepare', 'postinstall'];
 
 /**
- * Find the `vp config` with which the project installs the hook dispatcher itself. The
- * installs of a migration skip it, but a later command in the script can need
- * `core.hooksPath`, so migration must do the same setup.
+ * Find the directory in which the project's own `vp config` installs the hook dispatcher.
+ * The installs of a migration skip that command, but a later command in the script can
+ * need `core.hooksPath`, so migration must do the same setup.
  */
-function findProjectHooksCommand(projectPath: string): VpConfigHookCommand | undefined {
-  const { scripts }: { scripts?: Record<string, string> } = readJsonFile(
-    path.join(projectPath, 'package.json'),
-  );
-  return HOOK_LIFECYCLE_SCRIPTS.flatMap((name) =>
-    vpConfigHookCommands(scripts?.[name], { anyHooksDir: true }),
-  ).find(({ hooksEnabled }) => hooksEnabled);
+function findProjectHooksDir(projectPath: string): string | undefined {
+  const packageJsonPath = path.join(projectPath, 'package.json');
+  if (!fs.existsSync(packageJsonPath)) {
+    return undefined;
+  }
+  const { scripts }: { scripts?: Record<string, string> } = readJsonFile(packageJsonPath);
+  return HOOK_LIFECYCLE_SCRIPTS.flatMap((name) => vpConfigHookCommands(scripts?.[name])).find(
+    ({ hooksDir, hooksEnabled }) => hooksEnabled && !validateHooksDir(hooksDir),
+  )?.hooksDir;
+}
+
+/**
+ * Find the directory for the Vite+ hooks of the project. `vp config` leaves another
+ * `core.hooksPath` unchanged, so a custom directory applies only if that is not set, or if
+ * it already selects the Vite+ dispatcher in this directory.
+ */
+function findHooksDir(projectPath: string): string {
+  const hooksDir = findProjectHooksDir(projectPath) ?? DEFAULT_HOOKS_DIR;
+  if (hooksDir === DEFAULT_HOOKS_DIR) {
+    return hooksDir;
+  }
+  const configuredHooksPath = getConfiguredHooksPath(projectPath);
+  const canUse =
+    !configuredHooksPath ||
+    (normalizeGitHooksPath(configuredHooksPath) === `${hooksDir}/_` &&
+      isVitePlusDispatcherScript(path.join(projectPath, hooksDir, '_')));
+  return canUse ? hooksDir : DEFAULT_HOOKS_DIR;
 }
 
 /**
@@ -305,14 +325,12 @@ export function disableLifecycleHooksSetup(
       const { scripts = {} } = pkg;
       let changed = false;
       for (const name of HOOK_LIFECYCLE_SCRIPTS) {
-        const userCommands = vpConfigHookCommands(userScripts[name], { anyHooksDir: true });
+        const userCommands = vpConfigHookCommands(userScripts[name]);
         if (userCommands.some(({ hooksEnabled }) => hooksEnabled)) {
           continue;
         }
         // The last command comes first, so that the positions of the others stay correct.
-        for (const command of vpConfigHookCommands(scripts[name], {
-          anyHooksDir: true,
-        }).toReversed()) {
+        for (const command of vpConfigHookCommands(scripts[name]).toReversed()) {
           if (command.hooksEnabled) {
             const script = scripts[name];
             scripts[name] =
@@ -364,12 +382,12 @@ export function keepRepositoryHooks(
   }
 }
 
-function findNonRegularViteHookPath(projectPath: string): string | null {
+function findNonRegularViteHookPath(projectPath: string, hooksDir: string): string | null {
   for (const hookName of SUPPORTED_GIT_HOOK_NAMES) {
-    const hookPath = path.join(projectPath, '.vite-hooks', hookName);
+    const hookPath = path.join(projectPath, hooksDir, hookName);
     const stats = fs.lstatSync(hookPath, { throwIfNoEntry: false });
     if (stats && !stats.isFile()) {
-      return path.join('.vite-hooks', hookName);
+      return path.join(hooksDir, hookName);
     }
   }
   return null;
@@ -456,7 +474,9 @@ function listGitHookFiles(hooksDir: string): Array<string> {
 export function findGitHookScripts(projectPath: string): Array<string> {
   const activeHooks = findActiveGitHooks(projectPath);
   // A new clone does not have `core.hooksPath` before the first install.
-  const directories = ['.husky', '.vite-hooks'].map((dir) => path.join(projectPath, dir));
+  const directories = ['.husky', DEFAULT_HOOKS_DIR, findHooksDir(projectPath)].map((dir) =>
+    path.join(projectPath, dir),
+  );
   for (const hooksDir of activeHooks.map((file) => path.dirname(file))) {
     if (path.basename(hooksDir) === '_') {
       directories.push(path.dirname(hooksDir));
@@ -557,14 +577,15 @@ export function preflightGitHooksSetup(
   if (disabledHooksEnvironment) {
     return `Git hooks are disabled through ${disabledHooksEnvironment}=0 — skipping git hooks setup.`;
   }
-  if (configuredHooksPath && normalizedHooksPath !== '.vite-hooks/_') {
+  const hooksDir = findHooksDir(projectPath);
+  if (configuredHooksPath && normalizedHooksPath !== `${hooksDir}/_`) {
     return `core.hooksPath is already set to "${configuredHooksPath}" — leaving the existing hook setup unchanged.`;
   }
-  const unsafeInstallPath = findUnsafeHookInstallPath(projectPath, '.vite-hooks');
+  const unsafeInstallPath = findUnsafeHookInstallPath(projectPath, hooksDir);
   if (unsafeInstallPath) {
     return `Git hook dispatcher path "${unsafeInstallPath.relativePath}" is unsafe — leaving the existing hook setup unchanged.`;
   }
-  const nonRegularHookPath = findNonRegularViteHookPath(projectPath);
+  const nonRegularHookPath = findNonRegularViteHookPath(projectPath, hooksDir);
   if (nonRegularHookPath) {
     return `Git hook path "${nonRegularHookPath}" is not a regular file — leaving the existing hook setup unchanged.`;
   }
@@ -575,7 +596,7 @@ export function preflightGitHooksSetup(
     ? undefined
     : findUncertainStagedConfig(projectPath);
   // The project can still need the dispatcher, but only a Git repository can have one.
-  if (uncertainConfig && !(gitRoot && findProjectHooksCommand(projectPath))) {
+  if (uncertainConfig && !(gitRoot && findProjectHooksDir(projectPath) === hooksDir)) {
     return `Skipped git hooks setup because \`staged\` in ${uncertainConfig} does not have its rules written in place. Without rules, each commit fails. Write the rules there, or add a hook that runs \`vp staged\` only when there are rules, see ${documentationUrl('/guide/commit-hooks#vp-staged')}`;
   }
   return null;
@@ -632,7 +653,7 @@ export function installGitHooks(
 
   const gitRoot = findGitRoot(projectPath);
 
-  const hooksDir = '.vite-hooks';
+  const hooksDir = findHooksDir(projectPath);
   const hasExistingHookPolicy = hasExistingViteHooksPolicy(projectPath);
 
   // The preflight accepts such a value only if the project itself installs the dispatcher.
@@ -640,7 +661,7 @@ export function installGitHooks(
     ? undefined
     : findUncertainStagedConfig(projectPath);
   if (uncertainConfig) {
-    if (!installDispatcher(projectPath, silent, report, findProjectHooksCommand(projectPath))) {
+    if (!installDispatcher(projectPath, hooksDir, silent, report)) {
       return false;
     }
     infoMigration(
@@ -724,7 +745,7 @@ export function installGitHooks(
   }>(packageJsonPath, (pkg) => {
     // Ensure the generated dispatcher is refreshed after dependency installs.
     pkg.scripts = migratedScripts ?? pkg.scripts ?? {};
-    if (!hasVpConfigLifecycleScript(pkg.scripts)) {
+    if (!hasVpConfigLifecycleScript(pkg.scripts, hooksDir)) {
       // Yarn 2+ does not run prepare on install. Consumers can run a published
       // package's postinstall, so only private packages get it. Production
       // installs run postinstall without vite-plus, so a missing vp must not fail.
@@ -757,7 +778,7 @@ export function installGitHooks(
     return true;
   }
 
-  if (!installDispatcher(projectPath, silent, report)) {
+  if (!installDispatcher(projectPath, hooksDir, silent, report)) {
     return false;
   }
   if (!hasExistingHookPolicy) {
@@ -766,19 +787,15 @@ export function installGitHooks(
   return true;
 }
 
-/** Install the hook dispatcher through `vp config`, in the directory of the project's own command. */
+/** Install the hook dispatcher through `vp config`. */
 function installDispatcher(
   projectPath: string,
+  hooksDir: string,
   silent: boolean,
   report: MigrationReport | undefined,
-  { hooksDir }: Pick<VpConfigHookCommand, 'hooksDir'> = {},
 ): boolean {
   // --no-agent skips the agent setup, which migration handles.
-  const { command, args } = getVpCommand([
-    'config',
-    '--no-agent',
-    ...(hooksDir === undefined ? [] : ['--hooks-dir', hooksDir]),
-  ]);
+  const { command, args } = getVpCommand(['config', '--no-agent', '--hooks-dir', hooksDir]);
   const configResult = spawn.sync(command, args, {
     cwd: projectPath,
     stdio: 'pipe',
@@ -1034,7 +1051,7 @@ function formatsWithPrettier(projectPath: string, migrated: boolean, configKept 
   return settings === '{}';
 }
 
-export function createPreCommitHook(projectPath: string, dir = '.vite-hooks'): void {
+export function createPreCommitHook(projectPath: string, dir = DEFAULT_HOOKS_DIR): void {
   const huskyDir = path.join(projectPath, dir);
   fs.mkdirSync(huskyDir, { recursive: true });
   const hookPath = path.join(huskyDir, 'pre-commit');
