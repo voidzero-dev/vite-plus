@@ -12,11 +12,12 @@ import { isAlias, isNode, isScalar, isSeq, parse as parseYaml, visit } from 'yam
 
 import { parseSync } from '../../../binding/index.js';
 import { PackageManager } from '../../types/index.ts';
-import { VITE_PLUS_CORE_NAME, resolveBundled } from '../../utils/constants.ts';
+import { VITE_PLUS_CORE_NAME, VITE_PLUS_NAME, resolveBundled } from '../../utils/constants.ts';
 import { parseJsonObject } from '../../utils/json-value.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { VITEST_EXACT_VERSION_PACKAGES } from '../../utils/vitest-ecosystem.ts';
 import { editYamlFile, isYamlMapping, scalarString } from '../../utils/yaml.ts';
+import { readLockedPackages } from '../install-result.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import { RELEASE_AGE_EXEMPT_PACKAGES, releaseAgeEnabled, warnMigration } from './shared.ts';
@@ -417,10 +418,19 @@ function rewritePnpmExclusions(
   const firstMatchWins = pnpmCanBeIn(pnpmVersion, '<11.23.0-0');
   const hasEarlierPin = (name: string, index = pins.length) =>
     firstMatchWins && pins.slice(0, index).some((pin) => pin && minimatch(pin, name));
-  const missing = packages.filter((name) => {
+  let missing = packages.filter((name) => {
     const index = names.indexOf(name);
     return index === -1 || hasEarlierPin(name, index);
   });
+  if (dryRun && missing.length > 0 && String(settings?.minimumReleaseAgeExcludePrune) === 'true') {
+    // After an install, pnpm removes the names that its lockfile does not have. Without them,
+    // the list is still complete. A write adds them all, because it can come before the install
+    // that locks new packages.
+    const locked = readLockedPackages(projectPath, PackageManager.pnpm);
+    if (locked?.has(VITE_PLUS_NAME)) {
+      missing = missing.filter((name) => name.includes('*') || locked.has(name));
+    }
+  }
   if (!unclearList && missing.length === 0) {
     return false;
   }

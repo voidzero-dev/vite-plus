@@ -628,6 +628,36 @@ describe('release-age list of pnpm', () => {
     expect(list).not.toContain('@vitest/eslint-plugin');
   });
 
+  it('is complete after pnpm removes the names that its lockfile does not have', () => {
+    const settings = `${yamlGate}minimumReleaseAgeExcludePrune: true\n`;
+    const toYaml = (names: ReadonlyArray<string>) =>
+      `${settings}minimumReleaseAgeExclude: ${JSON.stringify(names)}\n`;
+    const isPending = (names: ReadonlyArray<string>, locked: ReadonlyArray<string>) => {
+      const packages = locked.map((name) => `  '${name}@1.0.0': {}\n`).join('');
+      fs.writeFileSync(path.join(project, 'pnpm-lock.yaml'), `packages:\n${packages}`);
+      fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), toYaml(names));
+      return rewriteReleaseAgeExclusions(project, PackageManager.pnpm, {
+        dryRun: true,
+        pnpmVersion: '12.30.1',
+      });
+    };
+    const pin = '@vitest/eslint-plugin@1.6.28';
+    const unused = ['@vitest/coverage-istanbul', '@vitest/web-worker'];
+    const written = exemptPnpm('12.30.1', { yaml: toYaml([pin]) }).list;
+    const list = Array.isArray(written) ? written.map(String) : [];
+    expect(list).toEqual(expect.arrayContaining([pin, '@vitest/utils', ...unused]));
+
+    const pruned = list.filter((name) => !unused.includes(name));
+    const locked = pruned.filter((name) => name !== pin && !name.includes('*'));
+    expect(isPending(pruned, locked)).toBe(false);
+    // The project installs one of them.
+    expect(isPending(pruned, [...locked, unused[0]])).toBe(true);
+    // pnpm keeps patterns.
+    expect(isPending(pruned.toSpliced(pruned.indexOf('@oxlint/*'), 1), locked)).toBe(true);
+    // The lockfile is from before Vite+.
+    expect(isPending([pin], ['vite'])).toBe(true);
+  });
+
   it.each([
     { names: ['vite-plus', 'first', 'last'] },
     { names: ['first', 'vite-plus', 'last'] },
