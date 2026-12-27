@@ -50,6 +50,6 @@ VITE+ - The Unified Toolchain for the Web
 
 ```
 {
-  "*.ts": "vp fmt"
+  "*.ts": "vp fmt --no-error-on-unmatched-pattern"
 }
 ```

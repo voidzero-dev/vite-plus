@@ -1846,6 +1846,49 @@ describe('rewriteEslintPackageJson', () => {
   });
 
   it.each([
+    { type: '*.json', result: 'covers it', kept: true },
+    { type: '*.yml', result: 'covers some of the files', kept: true },
+    { type: '*.css', result: 'does not cover it', kept: false },
+    { type: '*.md', result: 'cannot be loaded', kept: true },
+  ])('handles a rule for $type if the ESLint config $result', async ({ type, kept }) => {
+    const pattern = type.replace(/\w+$/, '{ts,$&}');
+    const pkg = {
+      scripts: { lint: 'eslint .' },
+      devDependencies: { eslint: '^9.0.0', 'eslint-plugin-jsonc': '^2.0.0' },
+      'lint-staged': { [pattern]: ['eslint --fix'], '*.vue': 'eslint --fix' },
+    };
+    const pkgPath = writePkg(pkg);
+    const configPath = path.join(tmpDir, 'eslint.config.js');
+    fs.writeFileSync(
+      configPath,
+      "export default [{ files: ['src/locales/*.yml'] }, { files: ['**/*.js'] }];\n",
+    );
+    installPackage('eslint');
+    writeWorkspaceFile(
+      'node_modules/eslint/bin/eslint.js',
+      "console.log({ 'file.json': '{}', 'file.md': process.exit }[process.argv[3]]?.(2));",
+    );
+    const report = createMigrationReport();
+
+    await migrateEslintToOxlint(tmpDir, false, undefined, undefined, { silent: true, report });
+
+    const converted = 'vp lint --no-error-on-unmatched-pattern --fix';
+    expect(readJson(pkgPath)).toEqual({
+      scripts: { lint: 'vp lint .' },
+      ...(kept && { devDependencies: pkg.devDependencies }),
+      'lint-staged': { [pattern]: [kept ? 'eslint --fix' : converted], '*.vue': converted },
+    });
+    expect(fs.existsSync(configPath)).toBe(kept);
+    expect(report.warnings).toEqual(
+      kept
+        ? [
+            `Kept eslint and its config for package.json lint-staged "${pattern}", because vp lint does not support ${type} files.`,
+          ]
+        : [],
+    );
+  });
+
+  it.each([
     'eslint-plugin-acme/oxlint',
     './node_modules/eslint-plugin-acme/dist/index.js',
     'file:///repo/node_modules/.pnpm/eslint-plugin-acme@1.0.0/node_modules/eslint-plugin-acme/index.js',

@@ -4783,12 +4783,13 @@ export interface RetainedOxcImports {
  * # Arguments
  *
  * * `scripts_json` - The scripts section as a JSON string
+ * * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
  *
  * # Returns
  *
  * * `updated` - The updated scripts JSON string, or `null` if no changes were made
  */
-export declare function rewriteEslint(scriptsJson: string): string | null;
+export declare function rewriteEslint(scriptsJson: string, appendsFiles: boolean): string | null;
 
 /**
  * Rewrite imports in all TypeScript/JavaScript files under a directory

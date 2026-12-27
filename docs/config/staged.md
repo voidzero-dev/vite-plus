@@ -25,8 +25,13 @@ import { defineConfig } from 'vite-plus';
 
 export default defineConfig({
   staged: {
-    '*.{ts,js}': ['vp lint --fix', 'vp fmt'],
-    '*.{json,md}': 'vp fmt',
+    '*.{ts,js}': [
+      'vp lint --fix --no-error-on-unmatched-pattern',
+      'vp fmt --no-error-on-unmatched-pattern',
+    ],
+    '*.{json,md}': 'vp fmt --no-error-on-unmatched-pattern',
   },
 });
 ```
+
+`vp lint` and `vp fmt` fail if they ignore every staged file passed to them, such as `vp fmt` when `package-lock.json` is the only matching file. Add `--no-error-on-unmatched-pattern` to both to prevent this. `vp check --fix` doesn't need it. With this option, a rule also passes without a check if the tool doesn't support the file type, so use another tool for such files.

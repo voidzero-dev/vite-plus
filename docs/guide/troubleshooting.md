@@ -72,6 +72,7 @@ If `vp staged` fails or your pre-commit hook does not run:
 - run `vp hooks enable` (or `vp config`) to install the hook dispatcher
 - if status shows `Preference: disabled (local)`, re-enable with `vp hooks enable`
 - check whether hooks were skipped intentionally through `VP_GIT_HOOKS=0`
+- if `vp lint` or `vp fmt` reports no files, add `--no-error-on-unmatched-pattern` to the command in `staged`, because both fail if they ignore every staged file passed to them
 
 To stop hooks in this clone without deleting project policy files, run `vp hooks disable`. See the [Commit Hooks](/guide/commit-hooks) for the full workflow.
 

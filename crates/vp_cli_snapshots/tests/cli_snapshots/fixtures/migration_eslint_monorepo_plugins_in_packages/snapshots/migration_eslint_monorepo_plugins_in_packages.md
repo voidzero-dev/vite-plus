@@ -82,10 +82,10 @@ packages/app/eslint.config.mjs: missing
 
 ## `vpt print-file packages/app/.lintstagedrc.json`
 
-workspace lint-staged rewritten (eslint --fix → vp lint --fix)
+workspace lint-staged rewritten to vp lint
 
 ```
 {
-  "*.ts": "vp lint --fix"
+  "*.ts": "vp lint --no-error-on-unmatched-pattern --fix"
 }
 ```
