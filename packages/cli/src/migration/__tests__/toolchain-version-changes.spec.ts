@@ -218,6 +218,10 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
       { 'app/package.json': '{ "scripts": { "format": "prettier --write ." } }' },
     ],
     [
+      'a project through combined short options',
+      { 'package.json': '{ "scripts": { "format:check": "npx prettier -uc ." } }' },
+    ],
+    [
       'a workspace package next to Oxfmt',
       { 'app/.prettierrc': '{}', 'vite.config.ts': 'export default { fmt: { semi: false } };' },
     ],
@@ -339,6 +343,8 @@ describe('suggestCheckAfterVitePlusUpdate', () => {
   it.each([
     ['the project', 'package.json', '--write', false],
     ['a workspace package', 'app/package.json', '-w', false],
+    ['the project', 'package.json', '-uwl', false],
+    ['the project', 'package.json', '-uc', true],
     ['the project', 'package.json', '--check', true],
     ['a workspace package', 'app/package.json', '--check', true],
   ])(

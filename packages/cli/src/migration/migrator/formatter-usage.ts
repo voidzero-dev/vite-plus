@@ -19,8 +19,9 @@ const runsPrettierWith = (options: string) =>
     String.raw`(^|[\s"'(;&/])prettier(@\S+)? ("[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*?(?<=\s)(${options})\b`,
     'm',
   );
-const WRITES_WITH_PRETTIER = runsPrettierWith('-w|--write');
-const FORMATS_WITH_PRETTIER = runsPrettierWith('-[wcl]|--(write|check|list-different)');
+// Prettier also accepts combined short options, such as `-uw`.
+const WRITES_WITH_PRETTIER = runsPrettierWith('-[clu]*w[cluw]*|--write');
+const FORMATS_WITH_PRETTIER = runsPrettierWith('-u*[clw][cluw]*|--(write|check|list-different)');
 const DEFAULT_COMMIT_HOOK = /(["'])\*\1\s*:\s*(["'])vp check --fix\2/g;
 
 /** What shows the formatter of a package. Each caller decides what it means for its step. */
