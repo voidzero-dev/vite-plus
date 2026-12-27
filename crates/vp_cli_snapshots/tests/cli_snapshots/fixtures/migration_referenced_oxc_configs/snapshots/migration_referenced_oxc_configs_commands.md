@@ -10,7 +10,7 @@
 ## `vpt rm .github/workflows/ci.yml`
 
 
-## `vpt write-file package.json '{"private":true,"type":"module","scripts":{"lint":"npx oxlint src"},"devDependencies":{"oxfmt":"^0.84.0","oxlint":"^1.99.0","vite":"^8.0.0"}}'`
+## `vpt write-file package.json '{"private":true,"type":"module","scripts":{"lint":"vp exec oxlint src"},"devDependencies":{"oxfmt":"^0.84.0","oxlint":"^1.99.0","vite":"^8.0.0"}}'`
 
 
 ## `vpt write-file .oxlintrc.json '{"rules":{"no-console":"error"}}'`
@@ -43,7 +43,7 @@ VITE+ - The Unified Toolchain for the Web
 The dependency on oxlint stays
 
 ```
-{"private":true,"type":"module","scripts":{"lint":"npx oxlint src","prepare":"vp config"},"devDependencies":{"oxlint":"^1.99.0","vite":"catalog:","vite-plus":"catalog:"}}
+{"private":true,"type":"module","scripts":{"lint":"vp exec oxlint src","prepare":"vp config"},"devDependencies":{"oxlint":"^1.99.0","vite":"catalog:","vite-plus":"catalog:"}}
 ```
 
 ## `vpt stat-file .oxlintrc.json --assert file`
@@ -65,7 +65,7 @@ The script reports the rule in the kept config
 **Exit code:** 1
 
 ```
-$ npx oxlint src ⊘ cache disabled
+$ vp exec oxlint src ⊘ cache disabled
 
   × eslint(no-console): Unexpected console statement.
    ╭─[src/index.js:1:1]

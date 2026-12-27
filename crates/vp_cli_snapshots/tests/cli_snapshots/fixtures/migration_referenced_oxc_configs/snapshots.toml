@@ -73,7 +73,7 @@ steps = [
   { argv = ["git", "init"], snapshot = false },
   { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
   { argv = ["vpt", "rm", ".github/workflows/ci.yml"], snapshot = false },
-  { argv = ["vpt", "write-file", "package.json", '{"private":true,"type":"module","scripts":{"lint":"npx oxlint src"},"devDependencies":{"oxfmt":"^0.84.0","oxlint":"^1.99.0","vite":"^8.0.0"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '{"private":true,"type":"module","scripts":{"lint":"vp exec oxlint src"},"devDependencies":{"oxfmt":"^0.84.0","oxlint":"^1.99.0","vite":"^8.0.0"}}'], snapshot = false },
   { argv = ["vpt", "write-file", ".oxlintrc.json", '{"rules":{"no-console":"error"}}'], snapshot = false },
   { argv = ["vpt", "write-file", "vite.config.ts", "export default { staged: { '*.js': 'oxlint' } };\n"], snapshot = false },
   { argv = ["vp", "migrate", "--hooks", "--no-interactive", "--no-agent", "--no-editor"], comment = "The script and the staged rule still run oxlint, and nothing runs oxfmt" },
