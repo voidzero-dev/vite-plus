@@ -133,6 +133,14 @@ vp staged
 
 In a workspace where only `web/` defines `staged`, use `vp staged --cwd web` instead.
 
+`vp staged` fails if the config has no `staged` rules, and then Git stops the commit. If your config sets `staged` only under a condition, such as `process.env.CHECK_STAGED ? { ... } : undefined`, check the same condition in the hook:
+
+```sh [.vite-hooks/pre-commit]
+if [ -n "$CHECK_STAGED" ]; then
+  vp staged
+fi
+```
+
 #### Testing hooks without committing
 
 ```bash

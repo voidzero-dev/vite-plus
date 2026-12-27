@@ -1,0 +1,13 @@
+{
+  "name": "migration-hooks-uncertain-staged",
+  "devDependencies": {
+    "vite-plus": "latest"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "version": "11.16.0",
+      "onFail": "download"
+    }
+  }
+}
