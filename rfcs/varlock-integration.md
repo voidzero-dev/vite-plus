@@ -145,7 +145,7 @@ export default defineConfig({
 });
 ```
 
-With `'auto'`, Vite+ loads the schema when the root or `envDir` has `.env.schema`, or a `package.json` that sets `varlock.loadPath`. `vp run`, `vp lint`, and other commands also evaluate the config to read their settings. They set `VP_RESOLVING_CONFIG_METADATA`, and then nothing loads, so an invalid env does not break them.
+With `'auto'`, Vite+ loads the schema when the root or `envDir` has `.env.schema`, or a `package.json` that sets `varlock.loadPath`. `vp run`, `vp lint`, and other commands also evaluate the config to read their settings, without the hooks of its plugins. `vp migrate` and `resolveConfigFromFile` resolve the whole config for that, in the async scope `rawConfigScope`, where the plugin loads nothing. So an invalid env breaks none of them.
 
 When you delete the schema of a running `vp dev`, or turn it off, the server restarts and takes the values out of the process. It keeps them when the config itself loads the env with `varlock/auto-load`.
 

@@ -32,7 +32,7 @@ export function startEnvironment(): Readonly<NodeJS.ProcessEnv> {
 /**
  * Claim the config resolution of `env`, or return `false` when it has its
  * dotenv plugins. Composed configs bring several entries, and Vite passes one
- * `env` object to all hooks of a resolution.
+ * `env` object to the `apply` of all plugins in a resolution.
  */
 export function claimResolution(env: ConfigEnv): boolean {
   const { resolutions } = processState();

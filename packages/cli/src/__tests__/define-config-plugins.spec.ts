@@ -45,8 +45,9 @@ function pluginName(p: unknown): string | undefined {
   return p === dotenvEntry ? DOTENV_ENTRY_NAME : undefined;
 }
 
+/** The names of the plugins for Vitest. The dotenv plugins apply to all commands. */
 function injectedPluginNames(plugins: ReadonlyArray<Plugin>): Array<string> {
-  return plugins.flatMap(({ name }) => (name.startsWith('vite-plus:') ? [name] : []));
+  return plugins.flatMap(({ name }) => (/^vite-plus:(?!dotenv)/.test(name) ? [name] : []));
 }
 
 describe('defineConfig project plugin injection', () => {

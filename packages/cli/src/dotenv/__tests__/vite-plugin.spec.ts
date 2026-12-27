@@ -18,6 +18,7 @@ import {
 } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { withConfigMetadataResolution } from '../../config-metadata.ts';
 import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
 import { parseEnvGraph } from '../env-graph.ts';
 import { handlerOf } from '../integration-hooks.ts';
@@ -155,7 +156,8 @@ async function resolve(
     .filter(({ name }) => name.startsWith('vite-plus:dotenv'))
     .map((plugin) => {
       const set = Object.entries(plugin).filter(([, value]) => value !== undefined);
-      return [plugin.name, set.map(([key]) => key).filter((key) => !/^(name|enforce)$/.test(key))];
+      const keys = set.map(([key]) => key);
+      return [plugin.name, keys.filter((key) => !/^(name|apply|enforce)$/.test(key))];
     });
   return { ...test, hooks: Object.fromEntries(hooks) };
 }
@@ -399,6 +401,9 @@ describe('a config without a schema', () => {
   it('does not load a schema for config metadata or with `dotenv.schema: false`', async () => {
     write('.env.schema');
     expect((await resolve(defineConfig({ root, dotenv: { schema: false } }))).hooks).toEqual(IDLE);
+    const read = await withConfigMetadataResolution(() => resolve(defineConfig({ root })));
+    expect(read.hooks).toEqual(METADATA);
+    // oxlint and oxfmt load the config in their own process.
     vi.stubEnv(CONFIG_METADATA_ENV, '1');
     expect((await resolve(defineConfig({ root }))).hooks).toEqual(METADATA);
     expect(imports).toEqual([]);
@@ -541,6 +546,19 @@ describe('a config with a schema', () => {
     expect(varlock.loads.at(-1)).toMatchObject({ root, environment: 'development' });
   });
 
+  it('loads the env during a read of config metadata, which loads none', async () => {
+    write('.env.schema');
+    const build = Promise.withResolvers<void>();
+    const read = withConfigMetadataResolution(async () => {
+      await build.promise;
+      return resolve(defineConfig({ root }));
+    });
+    expect((await resolve(defineConfig({ root }))).hooks).toEqual(LOADED);
+    build.resolve();
+    expect((await read).hooks).toEqual(METADATA);
+    expect(varlock.loads).toHaveLength(1);
+  });
+
   it('lets varlock read the env files that the config copies into `process.env`', async () => {
     write('.env.schema');
     write('.env.production', 'VITE_KEY=exec("get-key")\n');
@@ -608,10 +626,15 @@ describe('a config with a schema', () => {
     expect(served.hooks['vite-plus:dotenv-scan-build-output']).toEqual(['sharedDuringBuild']);
   });
 
-  it('has one set of plugins when configs compose', async () => {
+  it.each([
+    ['build', []],
+    ['serve', []],
+    ['serve', testRun],
+  ] as const)('has one set of plugins when configs compose (%s, %j)', async (command, plugins) => {
     write('.env.schema');
-    const config = mergeConfig(defineConfig({ root }), defineConfig({}));
-    const { resolved } = await resolve(config);
+    const own = defineConfig({ root, plugins: [...plugins] });
+    const config = mergeConfig(own, defineConfig({}));
+    const { resolved } = await resolve(config, command);
     expect(resolved.plugins.filter(isActive)).toHaveLength(1);
     // Vitest warns about a plugin that a project applies twice.
     const names = resolved.plugins

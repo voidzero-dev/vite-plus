@@ -1092,7 +1092,8 @@ function vitePlusVitestCachePathsPlugin(): PluginOption {
  * an optional `test.server.deps.inline`), so a shared helper keeps the
  * wiring consistent.
  *
- * Each plugin has `apply: applyToVitest`, so `vp build` and `vp dev` skip it.
+ * Each of these plugins has `apply: applyToVitest`, so `vp build` and `vp dev` skip it.
+ * `dotenvEntry` applies to all commands.
  */
 const VITE_PLUS_TEST_PLUGIN_NAMES: ReadonlySet<string> = new Set([
   'vite-plus:vitest-resolver',

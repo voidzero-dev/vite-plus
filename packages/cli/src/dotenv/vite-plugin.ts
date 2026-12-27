@@ -9,7 +9,7 @@ import type {
   UserConfig,
 } from 'vite';
 
-import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
+import { isMetadataRead } from '../raw-config-scope.ts';
 import { hookError } from '../utils/error.ts';
 import { realPath } from '../utils/path.ts';
 import { hasOtherValues, restoreClientEnv, unloadSchema, unloadUnusedSchema } from './own-env.ts';
@@ -127,16 +127,26 @@ function checkWithoutSchema(config: ResolvedConfig, env: ConfigEnv): void {
  * hooks, which Vite reads after the `config` hooks.
  */
 function createDotenvPlugins(): Array<Plugin> {
+  let ownResolution: ConfigEnv | undefined;
+  // Vite drops the plugins of the other entries in composed configs.
+  const apply = (_config: UserConfig, env: ConfigEnv): boolean => {
+    if (claimResolution(env)) {
+      ownResolution = env;
+    }
+    return ownResolution === env;
+  };
   const plugins: DotenvPlugins = {
-    main: { name: 'vite-plus:dotenv', enforce: 'pre' },
+    main: { name: 'vite-plus:dotenv', apply, enforce: 'pre' },
     integration: {
       name: 'vite-plus:dotenv-integration',
+      apply,
       enforce: 'post',
       // The last `config` hook, for `defineClientEnv`.
       config: { order: 'post', handler: () => undefined },
     },
     scan: {
       name: 'vite-plus:dotenv-scan-build-output',
+      apply,
       // After `integration`, which ends the env of a build that a test calls. The
       // scan can fail.
       enforce: 'post',
@@ -150,7 +160,7 @@ function createDotenvPlugins(): Array<Plugin> {
     // Before the plugins that read `process.env` in their `config` hook.
     order: 'pre',
     async handler(config, env) {
-      if (process.env[CONFIG_METADATA_ENV] === '1' || !claimResolution(env)) {
+      if (isMetadataRead()) {
         return undefined;
       }
       try {

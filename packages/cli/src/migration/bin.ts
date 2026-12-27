@@ -1109,6 +1109,7 @@ async function executeMigrationPlan(
     updateMigrationProgress('Migrating ts-node scripts');
     migrateTsNodeToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report, runnerOptions);
   }
+
   // Earlier setup and tool migrations can abort or change the preflight inputs.
   // Only now apply Vitest compatibility edits, using the original runner version.
   vitestV5Plan = applyRefreshedVitestV5Migration(vitestV5Plan);

@@ -47,13 +47,13 @@ test.each([false, true])(
       'crates/vp_pm_cli/tests/package_manager_pin_verification.rs',
       'packages/cli/install-legacy.sh',
       'packages/cli/install-legacy.ps1',
-      'packages/cli/package.json',
       'docs/guide/dotenv.md',
       ...varlockManifests,
     ]) {
       mkdirSync(dirname(join(tempDir, file)), { recursive: true });
       copyFileSync(join(root, file), join(tempDir, file));
     }
+    writeJson(cliPath, { ...readJson(cliPath), peerDependencies: { varlock: '^1.26.0' } });
     const nodeVersionPath = join(tempDir, '.node-version');
     writeFileSync(nodeVersionPath, '24.9.0\n');
     const packageJsonPath = join(tempDir, 'package.json');
@@ -231,10 +231,7 @@ test.each([false, true])(
     );
     expect(readFileSync(workspacePath, 'utf8')).toContain('\n  varlock: 1.27.4\n');
     // The peer range of vite-plus, the guide, and the fixtures follow the integration.
-    expect(readJson(join(tempDir, 'packages/cli/package.json'))).toHaveProperty(
-      ['peerDependencies', 'varlock'],
-      '^1.27.0',
-    );
+    expect(readJson(cliPath)).toHaveProperty(['peerDependencies', 'varlock'], '^1.27.0');
     expect(readFileSync(join(tempDir, 'docs/guide/dotenv.md'), 'utf8')).toContain(
       '`vp add "varlock@^1.27.0"`',
     );

@@ -65,6 +65,7 @@ import {
   parseSource,
   propertyName,
   sameStaticValue,
+  unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
 import {

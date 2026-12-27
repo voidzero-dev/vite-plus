@@ -13,6 +13,11 @@ const key = Symbol.for('vite-plus:raw-config-scope');
 const host: typeof globalThis & { [key]?: AsyncLocalStorage<ConfigScope> } = globalThis;
 export const rawConfigScope = (host[key] ??= new AsyncLocalStorage<ConfigScope>());
 
+/** Whether the config is read only for its settings, in this process or for oxlint or oxfmt. */
+export function isMetadataRead(): boolean {
+  return rawConfigScope.getStore() === 'metadata' || process.env[CONFIG_METADATA_ENV] === '1';
+}
+
 // An external package can create and export its plugins at module scope. If its
 // first import is a metadata read, caching [] would also disable later builds.
 // Let Vite or tsdown initialize each factory once when it flattens the plugin list.
@@ -21,7 +26,7 @@ export function deferPlugins(
 ): Promise<Array<PluginOption>> {
   let plugins: Promise<Array<PluginOption>> | undefined;
   function load(): Promise<Array<PluginOption>> {
-    if (rawConfigScope.getStore() === 'metadata' || process.env[CONFIG_METADATA_ENV] === '1') {
+    if (isMetadataRead()) {
       return Promise.resolve([]);
     }
     return (plugins ??= Promise.resolve().then(factory));

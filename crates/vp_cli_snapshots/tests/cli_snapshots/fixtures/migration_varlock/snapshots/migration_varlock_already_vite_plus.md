@@ -20,6 +20,9 @@ VITE+ - The Unified Toolchain for the Web
 • 1 file had imports rewritten
 • Package manager settings configured
 • Skipped editor, hooks, and lint setup. Run `vp migrate --full` to apply them.
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vp migrate --no-interactive --full --no-hooks --no-agent --no-editor`

@@ -19,7 +19,7 @@ import type { JsonValue } from '../utils/json-value.ts';
 import { isObjectValue } from '../utils/json-value.ts';
 import { appendMissingJsoncArrayItems, detectFormattingOptions } from '../utils/json.ts';
 import { displayRelative, getParentDirectories, isInside } from '../utils/path.ts';
-import type { TsconfigSetting } from '../utils/tsconfig.ts';
+import type { OptionSource } from '../utils/tsconfig.ts';
 import { findTsconfigSetting, includePatternCoversDotFiles } from '../utils/tsconfig.ts';
 import { findViteConfig } from '../utils/vite-config-lookup.ts';
 import type { ConfigSource } from './config-edit.ts';
@@ -261,8 +261,8 @@ function entryFor(tsconfig: string, file: string): string {
 }
 
 interface TsconfigFiles {
-  include: TsconfigSetting | undefined;
-  files: TsconfigSetting | undefined;
+  include: OptionSource | undefined;
+  files: OptionSource | undefined;
   /** Whether the types file is one of them. */
   hasTypes: boolean;
   /** The entry of `exclude` that leaves the types file out, with its tsconfig. */
@@ -277,7 +277,7 @@ function readTsconfigFiles(tsconfig: string, typesPath: string): TsconfigFiles |
     return undefined;
   }
   const findEntry = (
-    setting: TsconfigSetting | undefined,
+    setting: OptionSource | undefined,
     covers: (entry: string, target: string) => boolean,
   ) =>
     setting === undefined || !Array.isArray(setting.value)
