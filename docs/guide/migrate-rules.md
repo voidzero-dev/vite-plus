@@ -547,6 +547,16 @@ Migration rewrites commands provided by the Vite+ toolchain in `package.json` sc
 | `oxnode`      | `vpx`, when its optional migration runs      |
 | `ts-node`     | `vpx`, for supported transpile-only commands |
 
+In a workspace root, `vp dev`, `vp build`, and `vp preview` without arguments choose where to run:
+
+1. If the Vite config sets [`defaultPackage`](/config/#defaultpackage), they run there, even if the root is an app too.
+2. Otherwise, they run in the root if the workspace has no other packages, if the root has an `index.html`, or if its Vite config directly declares `root`, `build`, `input`, `environments`, or `appType`.
+3. Otherwise, they [pick a package](/guide/monorepo#running-at-the-workspace-root) or, in CI, stop with an error. This also happens if only a plugin, such as SvelteKit's, makes the root an app.
+
+`vite` always runs in the root. In cases 1 and 3, migration therefore turns `vite` into `vp -C . dev`, `vite build` into `vp -C . build`, and `vite preview` into `vp -C . preview`. To check the result, run the script or `vp -C . build`, because `vp build` can build another package. A command with arguments always runs in the root, so `vite --port 3000` becomes `vp dev --port 3000`.
+
+Migration leaves existing `vp` commands alone. If the root is your app, change them yourself, or set `defaultPackage` to `'.'`.
+
 Migration keeps a `prettier` command that prints formatted code to a pipe or a file, such as `prettier a.json > b.json`, because `vp fmt` writes to the source files instead. A command with `--stdin-filepath` is rewritten, unless it also has `--check` or `--list-different`. With `--write`, Prettier formats the files even if the command also has `--check` or `--list-different`, so migration removes these two options. It keeps the command if `--write --list-different` sends the names of the changed files to a pipe or a file.
 
 Without a path, `prettier --write` formats nothing, but `vp fmt` formats the whole project. Migration therefore keeps a script with `--write` if it can get no path: all paths come from the caller, as in `prettier --write`, or from a variable or a command that can be empty, as in `prettier --write $(git diff --cached --name-only)`. A pattern that starts with `!` does not count as a path. Lint-staged rules always get file names, so migration rewrites them.

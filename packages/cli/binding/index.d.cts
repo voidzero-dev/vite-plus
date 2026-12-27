@@ -4268,6 +4268,12 @@ export interface BatchRewriteResult {
   warnings: Array<BatchRewriteError>;
 }
 
+/**
+ * Whether a bare `vp dev`, `vp build`, or `vp preview` can pick another package than the one in
+ * this directory, where Vite runs in place.
+ */
+export declare function canPickAnotherPackage(directory: string): boolean;
+
 /** Classify the declaration compiler used by a Vite or standalone tsdown config. */
 export declare function classifyNativePreviewPackConfig(
   source: string,
