@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 
-import type { Node, ObjectExpression, SpreadElement } from '@oxc-project/types';
+import type { Node, ObjectExpression, ReturnStatement, SpreadElement } from '@oxc-project/types';
 
 import { hasConfigKey } from '../../binding/index.js';
 import { memberName, objectProperty, propertyName, unwrapTypeExpression } from './ast-utils.ts';
@@ -72,75 +72,133 @@ function canSet(editor: SourceEditor, { argument }: SpreadElement, key: string):
   );
 }
 
-function objectLiterals(value: Node): Array<ObjectExpression> {
+/** The values that an expression can have, one for each branch of a condition. */
+function branches(value: Node): Array<Node> {
   const node = unwrapTypeExpression(value);
-  if (node.type === 'ConditionalExpression') {
-    return [node.consequent, node.alternate].flatMap(objectLiterals);
-  }
-  return node.type === 'ObjectExpression' ? [node] : [];
+  return node.type === 'ConditionalExpression'
+    ? [node.consequent, node.alternate].flatMap(branches)
+    : [node];
 }
 
-/** Whether the file writes the `key` property of a variable. */
-function writesKey(editor: SourceEditor, variable: Node, key: string): boolean {
-  const binding = editor.binding(variable);
-  if (binding?.declaration.type !== 'VariableDeclarator') {
-    return false;
-  }
-  const values = [binding.declaration.init];
-  for (const reference of binding.references) {
-    const parent = editor.parent(reference);
-    const isMember = parent?.type === 'MemberExpression' && parent.object === reference;
-    if (isMember && memberName(parent) !== key) {
-      continue;
-    }
-    const target = isMember ? parent : reference;
-    const assignment = editor.parent(target);
-    if (assignment?.type === 'AssignmentExpression' && assignment.left === target) {
-      if (isMember) {
-        return true;
-      }
-      values.push(assignment.right);
-    }
-  }
-  return values.some(
-    (value) => value && objectLiterals(value).some((object) => objectProperty(object, key)),
+function hasKey(value: Node, key: string): boolean {
+  return value.type === 'ObjectExpression' && !!objectProperty(value, key);
+}
+
+/** Whether the value is a copy of the variable, such as `{ ...config, base: '/' }`. */
+function spreadsVariable(editor: SourceEditor, value: Node, declaration: Node): boolean {
+  return (
+    value.type === 'ObjectExpression' &&
+    value.properties.some(
+      (property) =>
+        property.type === 'SpreadElement' &&
+        editor.binding(property.argument)?.declaration === declaration,
+    )
   );
 }
 
 /**
- * Whether the config function returns a variable that already has the `configKey` block. A merge
- * changes `return config` to `return { fmt, ...config }` or `return { ...config, fmt }`, so this also
- * accepts these forms.
+ * The variable that a config function returns. A merge changes `return config` to
+ * `return { fmt, ...config }` or `return { ...config, fmt }`, so this also accepts these forms.
  */
+function returnedVariable(value: Node | null): Node | null {
+  if (value?.type !== 'ObjectExpression') {
+    return value;
+  }
+  const { properties } = value;
+  const spreads = properties.filter((property) => property.type === 'SpreadElement');
+  const isMerged =
+    properties.length > 1 &&
+    properties.every(
+      (property) =>
+        property.type === 'SpreadElement' || BLOCKS.has(propertyName(property.key) ?? ''),
+    );
+  return isMerged && spreads.length === 1 ? spreads[0].argument : null;
+}
+
+/**
+ * Whether the returned variable has its own `key` block: in each path to the `return`, only in some
+ * paths, or in none.
+ */
+function findOwnBlock(
+  editor: SourceEditor,
+  { argument, start, end }: ReturnStatement,
+  key: string,
+): 'always' | 'sometimes' | 'never' {
+  const variable = returnedVariable(argument);
+  const binding = variable && editor.binding(variable);
+  if (binding?.declaration.type !== 'VariableDeclarator') {
+    return 'never';
+  }
+  let isPossible = false;
+  let isCertain = false;
+  const assign = (value: Node | null, inEachPath: boolean) => {
+    const values = value ? branches(value) : [];
+    isPossible ||= values.some((node) => hasKey(node, key));
+    isCertain =
+      (isCertain || inEachPath) &&
+      values.length > 0 &&
+      values.every(
+        (node) =>
+          hasKey(node, key) || (isCertain && spreadsVariable(editor, node, binding.declaration)),
+      );
+  };
+  assign(binding.declaration.init, true);
+  for (const reference of binding.references.toSorted((a, b) => a.start - b.start)) {
+    const parent = editor.parent(reference);
+    const isMember = parent?.type === 'MemberExpression' && parent.object === reference;
+    const target = isMember ? parent : reference;
+    const assignment = editor.parent(target);
+    if (
+      assignment?.type !== 'AssignmentExpression' ||
+      assignment.left !== target ||
+      (isMember && memberName(parent) !== key)
+    ) {
+      continue;
+    }
+    const statement = editor.parent(assignment);
+    const block = statement?.type === 'ExpressionStatement' ? editor.parent(statement) : undefined;
+    const inEachPath =
+      (block?.type === 'BlockStatement' || block?.type === 'Program') &&
+      block.start <= start &&
+      end <= block.end &&
+      assignment.end <= start;
+    if (isMember) {
+      isPossible = true;
+      isCertain ||= inEachPath;
+    } else {
+      assign(assignment.right, inEachPath);
+    }
+  }
+  return isCertain ? 'always' : isPossible ? 'sometimes' : 'never';
+}
+
+/** Whether each `return` of the config function has a variable with its own `configKey` block. */
 export function returnsBlock(file: string, configKey: string): boolean {
-  let found = false;
+  const blocks: Array<boolean> = [];
   try {
     const editor = new SourceEditor(file, fs.readFileSync(file, 'utf8'));
     editor.visit({
-      ReturnStatement({ argument }) {
-        let variable: Node | null = argument;
-        if (argument?.type === 'ObjectExpression') {
-          const { properties } = argument;
-          const spreads = properties.filter((property) => property.type === 'SpreadElement');
-          const isMerged =
-            properties.length > 1 &&
-            properties.every(
-              (property) =>
-                property.type === 'SpreadElement' || BLOCKS.has(propertyName(property.key) ?? ''),
-            );
-          variable = isMerged && spreads.length === 1 ? spreads[0].argument : null;
+      ReturnStatement(statement) {
+        if (
+          statement.argument &&
+          findConfigParent(editor, statement.argument)?.type === 'CallExpression'
+        ) {
+          blocks.push(findOwnBlock(editor, statement, configKey) === 'always');
         }
-        found ||=
-          !!argument &&
-          !!variable &&
-          findConfigParent(editor, argument)?.type === 'CallExpression' &&
-          writesKey(editor, variable, configKey);
       },
     });
   } catch {
     // CommonJS allows a top-level return that the parser rejects.
   }
-  return found;
+  return blocks.length > 0 && blocks.every(Boolean);
+}
+
+/** Whether the object is the result of a merge into `return config`, where `config` has the block. */
+function spreadsOwnBlock(editor: SourceEditor, object: Node, configKey: string): boolean {
+  const statement = editor.parent(object);
+  return (
+    statement?.type === 'ReturnStatement' && findOwnBlock(editor, statement, configKey) !== 'never'
+  );
 }
 
 /** Whether the config already has the `configKey` block, also in a returned variable. */
@@ -154,6 +212,7 @@ function hasSpread(editor: SourceEditor, configKey: string, side: 'before' | 'af
     const block = objectProperty(object, configKey);
     return (
       !!block &&
+      !(side === 'after' && spreadsOwnBlock(editor, object, configKey)) &&
       object.properties.some(
         (property) =>
           property.type === 'SpreadElement' &&
@@ -170,7 +229,12 @@ export function moveAfterSpreads(file: string, source: string, configKey: string
   for (const object of configObjects(editor)) {
     const block = objectProperty(object, configKey);
     const spread = object.properties.findLast(({ type }) => type === 'SpreadElement');
-    if (!block || !spread || spread.start < block.start) {
+    if (
+      !block ||
+      !spread ||
+      spread.start < block.start ||
+      spreadsOwnBlock(editor, object, configKey)
+    ) {
       continue;
     }
     // The merge writes a comma after the block.
@@ -192,13 +256,12 @@ export function moveAfterSpreads(file: string, source: string, configKey: string
 
 /**
  * The result of a merge of project settings. The merge adds the `configKey` block before the other
- * properties, so a spread such as `...shared` can replace it. In that case, move the block, unless
- * the present file returns a variable with its own block.
+ * properties, so a spread such as `...shared` can replace it. In that case, move the block. In
+ * `return { fmt, ...config }`, the own block of `config` stays in effect.
  */
 export function placeMergedBlock(file: string, source: string, configKey: string): string {
   try {
-    return hasSpread(new SourceEditor(file, source), configKey, 'after') &&
-      !returnsBlock(file, configKey)
+    return hasSpread(new SourceEditor(file, source), configKey, 'after')
       ? moveAfterSpreads(file, source, configKey)
       : source;
   } catch {

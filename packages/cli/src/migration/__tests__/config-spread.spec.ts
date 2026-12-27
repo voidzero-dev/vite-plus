@@ -60,11 +60,11 @@ describe('Vite configs with a spread', () => {
   }
 
   /** Run the migrated config, because the order of its properties decides which settings apply. */
-  async function load(): Promise<Config> {
+  async function load(mode = 'production'): Promise<Config> {
     const url = pathToFileURL(path.join(project, 'vite.config.mjs'));
     const { default: config }: { default: Config | ((env: { mode: string }) => Config) } =
       await import(/* @vite-ignore */ `${url.href}?${loads++}`);
-    return typeof config === 'function' ? config({ mode: 'production' }) : config;
+    return typeof config === 'function' ? config({ mode }) : config;
   }
 
   function workspace(): WorkspaceInfo {
@@ -235,9 +235,26 @@ export default defineConfig(({ mode }) => {
     staged: { '*.md': 'own' },
   }`;
 
+  const CONFIGS = ['.oxfmtrc.json', '.oxlintrc.json', 'tsdown.config.json', '.lintstagedrc.json'];
+
+  function writeConfigs(statements: string) {
+    write(
+      'vite.config.mjs',
+      `const defineConfig = (config) => config;
+
+export default defineConfig(({ mode }) => {
+${statements}
+});
+`,
+    );
+    write('.oxfmtrc.json', { semi: false });
+    write('.oxlintrc.json', { rules: { 'no-console': 'error' } });
+    write('tsdown.config.json', { entry: 'src/index.ts' });
+    write('.lintstagedrc.json', { '*.js': 'eslint' });
+  }
+
   /** Migrate the config function with four other configs, first in a new project, then with `--full`. */
   async function migrateWithOwnBlocks(statements: string) {
-    const names = ['.oxfmtrc.json', '.oxlintrc.json', 'tsdown.config.json', '.lintstagedrc.json'];
     const runs = [];
     write('package.json', {
       name: 'app',
@@ -246,24 +263,12 @@ export default defineConfig(({ mode }) => {
       devDependencies: { oxfmt: '^0.150.0', oxlint: '^1.80.0', vite: '^8.0.0' },
     });
     for (const run of [() => migrate(false), migrateFullAgain]) {
-      write(
-        'vite.config.mjs',
-        `const defineConfig = (config) => config;
-
-export default defineConfig(({ mode }) => {
-  ${statements}
-});
-`,
-      );
-      write('.oxfmtrc.json', { semi: false });
-      write('.oxlintrc.json', { rules: { 'no-console': 'error' } });
-      write('tsdown.config.json', { entry: 'src/index.ts' });
-      write('.lintstagedrc.json', { '*.js': 'eslint' });
+      writeConfigs(statements);
       const { warnings } = run();
       const { fmt, lint, pack, staged } = await load();
       runs.push({
         blocks: { fmt, lint, entry: pack?.entry, staged },
-        kept: kept(...names),
+        kept: kept(...CONFIGS),
         manifest: read('package.json'),
         warnings,
       });
@@ -278,7 +283,10 @@ export default defineConfig(({ mode }) => {
       `let config = ${OWN};\n  config = { ...config };\n  return config;`,
     ],
     ['a changed value', `let config = {};\n  config = ${OWN};\n  return config;`],
-    ['a condition', `const config = mode ? ${OWN} : {};\n  return config;`],
+    [
+      'a condition with the blocks in each branch',
+      `const config = mode === 'test' ? ${OWN} : ${OWN};\n  return config;`,
+    ],
     [
       'an assignment',
       `const config = Object({});
@@ -303,6 +311,58 @@ export default defineConfig(({ mode }) => {
       expect.stringMatching(/^Preserved .*\.oxlintrc\.json because .* already has a lint config/),
     );
     expect(await migrateWithOwnBlocks(statements)).toEqual(expected);
+  });
+
+  it.each([
+    ['a condition', `const config = mode === 'test' ? ${OWN} : {};\n  return config;`],
+    [
+      'an assignment in a branch',
+      `let config = {};\n  if (mode === 'test') {\n    config = ${OWN};\n  }\n  return config;`,
+    ],
+    [
+      'an assignment of each key in a branch',
+      `const config = {};
+  const own = ${OWN};
+  if (mode === 'test') {
+    config.fmt = own.fmt;
+    config.lint = own.lint;
+    config.pack = own.pack;
+    config.staged = own.staged;
+  }
+  return config;`,
+    ],
+    [
+      'an assignment that removes them in a branch',
+      `let config = ${OWN};\n  if (mode !== 'test') {\n    config = {};\n  }\n  return config;`,
+    ],
+    [
+      'one of two returns',
+      `const config = ${OWN};\n  if (mode !== 'test') {\n    return {};\n  }\n  return config;`,
+    ],
+  ])('merges into the paths without blocks for %s', async (_, statements) => {
+    const own = {
+      fmt: { tabWidth: 8 },
+      lint: { rules: { 'no-alert': 'error' } },
+      pack: { entry: 'own.ts' },
+      staged: { '*.md': 'own' },
+    };
+    const merged = {
+      fmt: { semi: false },
+      lint: { rules: { 'no-console': 'error' } },
+      pack: { entry: 'src/index.ts' },
+      staged: { '*.js': 'eslint' },
+    };
+    writeConfigs(statements);
+    expect(migrate(false).warnings).toEqual([]);
+    expect(await load('test')).toMatchObject(own);
+    expect(await load('production')).toMatchObject(merged);
+    expect(kept(...CONFIGS)).toEqual([]);
+
+    writeConfigs(statements);
+    expect(migrateFullAgain().warnings).toEqual([]);
+    expect(await load('test')).toMatchObject(own);
+    expect(await load('production')).toMatchObject({ fmt: merged.fmt, lint: merged.lint });
+    expect(kept('.oxfmtrc.json', '.oxlintrc.json')).toEqual([]);
   });
 
   it('keeps the staged block of a returned variable with lint-staged in package.json', async () => {
