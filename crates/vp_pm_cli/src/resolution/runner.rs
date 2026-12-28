@@ -1,7 +1,7 @@
 use std::{collections::HashMap, process::ExitStatus};
 
 use vt_path::{AbsolutePath, AbsolutePathBuf};
-use vt_workspace::{WorkspaceFile, find_workspace_root};
+use vt_workspace::{WorkspaceFile, find_workspace_root, load_package_graph};
 
 use crate::{
     Error,
@@ -41,6 +41,10 @@ async fn run_command(cwd: &AbsolutePath, command: ResolvedCommand) -> Result<Exi
         }
     }
     let cwd = workspace_root.as_deref().unwrap_or(cwd);
+    if workspace_root.is_some() && is_npm_workspace_member(cwd) {
+        // npm would select the outer workspace. Only `--prefix` keeps it in this one.
+        args.splice(0..0, ["--prefix".to_string(), cwd.as_path().display().to_string()]);
+    }
     Ok(vp_command::run_command(&program, args, &env, cwd).await?)
 }
 
@@ -52,6 +56,24 @@ fn find_npm_workspace_root(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf>
         Ok(_) | Err(vt_workspace::Error::PackageJsonNotFound(_)) => Ok(None),
         Err(err) => Err(err.into()),
     }
+}
+
+/// Whether the npm workspace root at `root` is itself a member of an outer npm workspace.
+///
+/// Like npm, this looks past packages and workspaces in between that don't include `root`.
+fn is_npm_workspace_member(root: &AbsolutePath) -> bool {
+    let mut dir = root.parent().map(AbsolutePath::to_absolute_path_buf);
+    while let Some((outer, _)) = dir.and_then(|dir| find_workspace_root(&dir).ok()) {
+        if matches!(outer.workspace_file, WorkspaceFile::NpmWorkspaceJson(_))
+            && load_package_graph(&outer).is_ok_and(|graph| {
+                graph.node_weights().any(|package| *package.absolute_path == *root)
+            })
+        {
+            return true;
+        }
+        dir = outer.path.parent().map(AbsolutePath::to_absolute_path_buf);
+    }
+    false
 }
 
 async fn run_pre_run_actions(cwd: &AbsolutePath, actions: Vec<PreRunAction>) -> Result<(), Error> {
