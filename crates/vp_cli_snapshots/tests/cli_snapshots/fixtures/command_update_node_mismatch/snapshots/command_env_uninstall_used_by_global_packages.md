@@ -19,7 +19,10 @@ Global packages install a removed Node.js version again, so uninstall names them
 ## `vp install -g --node 20.20.2 testnpm2 './local tool' ./other!tool`
 
 
-## `VP_NODE_VERSION=20.20.2 NPM_CONFIG_PREFIX=${VP_HOME}/js_runtime/node/20.20.2 npm install -g semver@7.7.2`
+## `vpt write-file library/package.json '{ "name": "@demo/library", "version": "1.0.0" }'`
+
+
+## `VP_NODE_VERSION=20.20.2 NPM_CONFIG_PREFIX=${VP_HOME}/js_runtime/node/20.20.2 npm install -g semver@7.7.2 ./library`
 
 
 ## `VP_NODE_DIST_MIRROR=http://127.0.0.1:9 vp env uninstall 20.20.2`
@@ -28,7 +31,7 @@ needs no network, and leaves out only the command that a shell would not read co
 
 ```
 Uninstalled Node.js <version>
-warn: This also removed the global packages that `npm install -g` installed on this version: semver.
+warn: This also removed the global packages that `npm install -g` installed on this version: @demo/library, semver.
 warn: These global packages still use Node.js <version> and will install it again when you run them:
   local-tool@1.0.0
   other-tool@1.0.0

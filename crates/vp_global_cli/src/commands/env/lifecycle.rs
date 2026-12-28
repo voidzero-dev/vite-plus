@@ -1,10 +1,9 @@
 use std::{collections::BTreeSet, path::PathBuf, process::ExitStatus};
 
 use vp_pm_cli::{download_package_manager_for_cwd, resolve_package_manager_version_for_cwd};
-use vt_path::AbsolutePathBuf;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
-    bin_config::{BinConfig, BinSource},
     config,
     list::package_manager_version_dirs,
     package_manager,
@@ -164,19 +163,33 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
     Ok(ExitStatus::default())
 }
 
-/// The packages that `npm install -g` installed on this Node.js version.
+/// The packages that `npm install -g` installed on this Node.js version. This reads the
+/// directory, because Vite+ has no record of a package without a linked binary.
 async fn npm_packages_on(version: &str) -> BTreeSet<String> {
     let install_dir =
         vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version).install_dir;
-    BinConfig::list_all()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|bin| bin.source == BinSource::Npm && bin.node_version == version)
-        .map(|bin| bin.package)
-        // The record of a package stays after its Node.js version is removed.
-        .filter(|name| config::get_node_modules_dir(&install_dir, name).as_path().exists())
-        .collect()
+    let modules = config::get_node_modules_dir(&install_dir, "");
+    let mut packages = BTreeSet::new();
+    for name in directory_names(&modules).await {
+        if name.starts_with('@') {
+            let scoped = directory_names(&modules.join(&name)).await;
+            packages.extend(scoped.into_iter().map(|package| format!("{name}/{package}")));
+        } else if !name.starts_with('.') && !matches!(name.as_str(), "npm" | "corepack") {
+            // Node.js itself contains npm and Corepack.
+            packages.insert(name);
+        }
+    }
+    packages
+}
+
+async fn directory_names(directory: &AbsolutePath) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Ok(mut entries) = tokio::fs::read_dir(directory).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    names
 }
 
 /// Whether global packages use this Node.js version by default. This reads only local data,
@@ -190,11 +203,13 @@ async fn is_global_default(version: &str) -> bool {
             .and_then(|config| config::default_managed_version(&config).map(str::to_owned))
             .unwrap_or_else(|| "lts".to_string()),
     };
-    default.strip_prefix('v').unwrap_or(&default) == version
-        || vp_js_runtime::NodeProvider::new()
-            .resolve_cached_alias(&default)
-            .await
-            .is_some_and(|resolved| resolved == version)
+    // A range such as `22` can resolve to this version again.
+    js_semver::Version::parse(version).is_ok_and(|version| {
+        js_semver::Range::parse(&default).is_ok_and(|range| range.satisfies(&version))
+    }) || vp_js_runtime::NodeProvider::new()
+        .resolve_cached_alias(&default)
+        .await
+        .is_some_and(|resolved| resolved == version)
 }
 
 /// Name the global packages that run on the removed Node.js version, because they
@@ -257,6 +272,20 @@ mod tests {
             |_| async { uninstall(vec!["pnpm@10.34.7".to_string()]).await },
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn a_session_range_can_select_the_removed_version_again() {
+        let vp_home = TempDir::new().unwrap();
+        let vars = [
+            (vp_shared::env_vars::VP_HOME, vp_home.path().as_os_str()),
+            (config::VERSION_ENV_VAR, "22".as_ref()),
+        ];
+        vp_shared::EnvConfig::with_vars_async(vars, |_| async {
+            assert!(is_global_default("22.23.4").await);
+            assert!(!is_global_default("20.20.2").await);
+        })
+        .await;
     }
 
     #[tokio::test]
