@@ -35,6 +35,7 @@ import {
   collectInstalledPackageCounts,
   collectWorkspaceDirs,
   createEsmViteConfig,
+  createToolRunCheck,
   findFormatDifference,
   findRulesBeyondOxlint,
   findUnsupportedTypes,
@@ -396,7 +397,7 @@ export async function migratePrettierToOxfmt(
     if (options?.report) {
       removeEslintPeers(PRETTIER_ESLINT_PLUGIN, options.report);
     }
-  } else if (!eslintUsesPrettier) {
+  } else if (!keepPrettier) {
     warnMigration(
       `${PRETTIER_ESLINT_PLUGIN} is still installed. If a lint config turns on its prettier/prettier rule, turn it off, because the rule no longer finds the project's Prettier config.`,
       options?.report,
@@ -439,11 +440,19 @@ function findKeptPrettierCommands(
   converted: ConvertedConfig,
 ): Array<{ name: string; reason: string }> {
   const kept: Array<{ name: string; reason: string }> = [];
-  const records = getWorkspaceProjectPaths(workspace).flatMap(readCommandRecords);
-  for (const { record, ...source } of records) {
+  const projectPaths = getWorkspaceProjectPaths(workspace);
+  const runsPrettier = createToolRunCheck(projectPaths, 'prettier');
+  for (const { record, ...source } of projectPaths.flatMap(readCommandRecords)) {
     for (const key of Object.keys(record)) {
+      const place = commandSource(source, key);
       const reason = recordCommands({ [key]: record[key] })
-        .map((command) => findKeepReason(command, commandSource(source, key), converted))
+        .map(
+          (command) =>
+            findKeepReason(command, place, converted) ??
+            (runsPrettier(rewriteCommand(command, place), source.file)
+              ? 'does not automatically replace prettier in this command'
+              : undefined),
+        )
         .find(Boolean);
       if (reason) {
         kept.push({ name: commandName(source, key, workspace.rootDir), reason });
@@ -476,6 +485,11 @@ function findKeepReason(
     : 'does not support how it uses stdin or stdout';
 }
 
+function rewriteCommand(command: string, source: CommandSource): string {
+  const rewrite = (serialized: string) => rewritePrettier(serialized, appendsFiles(source));
+  return rewriteScriptMap({ command }, rewrite)?.command ?? command;
+}
+
 /** Rewrite the commands in a scripts or lint-staged record that `vp fmt` can replace. */
 function rewritePrettierCommands(
   serialized: string,
@@ -486,15 +500,12 @@ function rewritePrettierCommands(
   let changed = false;
   const rewrite = (command: JsonValue, key: string): JsonValue => {
     const place = commandSource(source, key);
-    const updated =
-      typeof command === 'string' &&
-      !findFormatDifference(command, place, converted) &&
-      rewritePrettier(JSON.stringify({ command }), appendsFiles(place));
-    if (!updated) {
+    if (typeof command !== 'string' || findFormatDifference(command, place, converted)) {
       return command;
     }
-    changed = true;
-    return parseJsonObject(updated).command ?? command;
+    const updated = rewriteCommand(command, place);
+    changed ||= updated !== command;
+    return updated;
   };
   for (const [key, value = null] of Object.entries(record)) {
     record[key] = Array.isArray(value)

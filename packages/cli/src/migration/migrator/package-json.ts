@@ -25,7 +25,6 @@ import {
   setDirectViteEdge,
 } from '../migrator.ts';
 import type { DependencyBag, KeptOxcTools, PackageJsonDependencyField } from './shared.ts';
-import { rewriteScriptMap } from './shared.ts';
 import {
   BROWSER_PROVIDER_PEER_DEPS,
   hasProviderPeerDependency,
@@ -34,6 +33,7 @@ import {
   OXLINT_PLUGINS_PACKAGE,
   packageOwnsOxlintApi,
   removeBundledDevDependencies,
+  rewriteScriptMap,
   VITEST_BROWSER_DEP_NAMES,
   VITEST_IS_MANAGED_OVERRIDE,
 } from './shared.ts';

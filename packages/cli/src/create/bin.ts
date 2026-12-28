@@ -477,6 +477,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const isLocalTemplate = matchedLocalTemplate !== undefined;
 
   const isBuiltinTemplate = selectedTemplateName.startsWith('vite:');
+  if (isBuiltinTemplate && !Object.values<string>(BuiltinTemplate).includes(selectedTemplateName)) {
+    cancelAndExit(
+      `Unknown builtin template "${selectedTemplateName}". Run ${accent('vp create --list')} to see available templates.`,
+      1,
+    );
+  }
   const isBundledTemplate = bundled !== undefined;
   const isBundledMonorepo = bundled?.monorepo === true;
   const isDirectScaffoldTemplate = isBuiltinTemplate || isBundledTemplate;
