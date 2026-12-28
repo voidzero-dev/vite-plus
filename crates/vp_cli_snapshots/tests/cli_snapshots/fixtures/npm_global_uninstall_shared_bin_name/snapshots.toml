@@ -16,3 +16,21 @@ steps = [
   { tty = false, argv = ["npm", "uninstall", "-g", "--ignore-scripts", "npm-global-shared-pkg-b"], comment = "Uninstall pkg-b, NOW should remove the link", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "$VP_HOME/bin/npm-global-shared-cli"], comment = "link should be removed" },
 ]
+
+[[case]]
+name = "npm_global_uninstall_shared_bin_name_windows"
+vp = "global"
+skip-platforms = ["linux", "macos"]
+requires = ["cmd"]
+steps = [
+  { tty = false, argv = ["npm", "install", "-g", "--ignore-scripts", "./pkg-a"] },
+  { tty = false, argv = ["npm", "install", "-g", "--ignore-scripts", "--force", "./pkg-b"] },
+  { tty = false, argv = ["cmd", "/d", "/c", "npm-global-shared-cli.cmd"] },
+  { tty = false, argv = ["npm", "uninstall", "-g", "--ignore-scripts", "npm-global-shared-pkg-a"] },
+  # Guard against opening Windows Script Host if the wrapper runs cli.js directly.
+  ["vpt", "grep-file", "$VP_HOME/bin/npm-global-shared-cli.cmd", "node.exe"],
+  { tty = false, argv = ["cmd", "/d", "/c", "npm-global-shared-cli.cmd"], comment = "The repaired command still runs pkg-b with Node.js." },
+  ["vp", "env", "which", "npm-global-shared-cli"],
+  { tty = false, argv = ["npm", "uninstall", "-g", "--ignore-scripts", "npm-global-shared-pkg-b"] },
+  ["vpt", "stat-file", "$VP_HOME/bin/npm-global-shared-cli.cmd", "--assert", "missing"],
+]

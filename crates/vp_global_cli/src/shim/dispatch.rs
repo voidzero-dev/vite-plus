@@ -508,13 +508,18 @@ fn npm_bin_link_targets(
     }
 }
 
-/// The path that a `.cmd` wrapper from [`create_bin_link`] launches.
+/// The target of a regular npm link or a repaired Node.js wrapper.
 #[cfg(windows)]
-pub(crate) fn npm_wrapper_source(content: &str) -> Option<&str> {
+pub(crate) fn npm_wrapper_source(content: &str) -> Option<String> {
     let mut lines = content.lines();
-    match (lines.next(), lines.next(), lines.next(), lines.next()) {
-        (Some("@echo off"), Some(line), Some("exit /b %ERRORLEVEL%"), None) => {
-            line.strip_prefix('"')?.strip_suffix("\" %*")
+    if lines.next()? != "@echo off" || lines.next_back()? != "exit /b %ERRORLEVEL%" {
+        return None;
+    }
+    let command = lines.next_back()?.strip_suffix("\" %*")?;
+    match lines.next() {
+        None => command.strip_prefix('"').map(str::to_owned),
+        Some("setlocal DisableDelayedExpansion") => {
+            Some(command.strip_prefix("\"%_node%\" \"")?.replace("%%", "%"))
         }
         _ => None,
     }
@@ -559,48 +564,24 @@ pub(crate) fn create_bin_link(
         output::error(&error.to_string());
         return;
     }
-    let mut linked = false;
 
     #[cfg(unix)]
-    {
+    let linked = {
         let link_path = bin_dir.join(bin_name);
         if std::os::unix::fs::symlink(source_path.as_path(), link_path.as_path()).is_ok() {
             output::raw(&vt_str::format!(
                 "Linked '{bin_name}' to {}",
                 link_path.as_path().display()
             ));
-            linked = true;
+            true
         } else {
             output::error(&vt_str::format!("Failed to create link for '{bin_name}'"));
+            false
         }
-    }
+    };
 
     #[cfg(windows)]
-    {
-        // npm-installed packages use .cmd wrappers pointing to npm's generated script.
-        // Unlike vp-installed packages, these don't have PackageMetadata, so the
-        // trampoline approach won't work (dispatch_package_binary would fail).
-        let cmd_path = bin_dir.join(vt_str::format!("{bin_name}.cmd"));
-        let wrapper_content = vt_str::format!(
-            "@echo off\r\n\"{source}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
-            source = source_path.as_path().display()
-        );
-        if std::fs::write(cmd_path.as_path(), &*wrapper_content).is_ok() {
-            output::raw(&vt_str::format!(
-                "Linked '{bin_name}' to {}",
-                cmd_path.as_path().display()
-            ));
-            linked = true;
-        } else {
-            output::error(&vt_str::format!("Failed to create link for '{bin_name}'"));
-        }
-
-        // Also create shell script for Git Bash
-        let sh_path = bin_dir.join(bin_name);
-        let sh_content =
-            format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", source_path.as_path().display());
-        let _ = std::fs::write(sh_path.as_path(), sh_content);
-    }
+    let linked = write_npm_bin_wrappers(bin_dir, bin_name, source_path, None);
 
     // Record the link in BinConfig so we can identify it during uninstall
     if linked {
@@ -611,6 +592,58 @@ pub(crate) fn create_bin_link(
         )
         .save_sync();
     }
+}
+
+/// npm-installed packages have no PackageMetadata for the trampoline to dispatch.
+/// Normally we forward to npm's launcher. When it was removed, a Node entry point
+/// needs the same runtime lookup relative to the original npm prefix.
+#[cfg(windows)]
+fn write_npm_bin_wrappers(
+    bin_dir: &AbsolutePath,
+    bin_name: &str,
+    source_path: &AbsolutePath,
+    node_prefix: Option<&AbsolutePath>,
+) -> bool {
+    use crate::commands::env::setup::escape_posix_double_quoted_string;
+
+    let cmd_path = bin_dir.join(vt_str::format!("{bin_name}.cmd"));
+    let source = source_path.as_path().to_string_lossy();
+    let (cmd, sh) = if let Some(prefix) = node_prefix {
+        let node = prefix.join("node.exe");
+        let node = node.as_path().to_string_lossy();
+        (
+            vt_str::format!(
+                "@echo off\r\n\
+                 setlocal DisableDelayedExpansion\r\n\
+                 set \"_node={node}\"\r\n\
+                 if not exist \"%_node%\" set \"_node=node\"\r\n\
+                 if \"%_node%\"==\"node\" set \"PATHEXT=%PATHEXT:;.JS;=;%\"\r\n\
+                 \"%_node%\" \"{source}\" %*\r\n\
+                 exit /b %ERRORLEVEL%\r\n",
+                node = node.replace('%', "%%"),
+                source = source.replace('%', "%%"),
+            ),
+            vt_str::format!(
+                "#!/bin/sh\n\
+                 if [ -x \"{node}\" ]; then exec \"{node}\" \"{source}\" \"$@\"; fi\n\
+                 exec node \"{source}\" \"$@\"\n",
+                node = escape_posix_double_quoted_string(&node),
+                source = escape_posix_double_quoted_string(&source),
+            ),
+        )
+    } else {
+        (
+            vt_str::format!("@echo off\r\n\"{source}\" %*\r\nexit /b %ERRORLEVEL%\r\n"),
+            vt_str::format!("#!/bin/sh\nexec \"{source}\" \"$@\"\n"),
+        )
+    };
+    if std::fs::write(&cmd_path, &*cmd).is_err() {
+        output::error(&vt_str::format!("Failed to create link for '{bin_name}'"));
+        return false;
+    }
+    let _ = std::fs::write(bin_dir.join(bin_name), &*sh);
+    output::raw(&vt_str::format!("Linked '{bin_name}' to {}", cmd_path.as_path().display()));
+    true
 }
 
 /// Deduplicate missing_bins by bin_name, keeping the last entry (npm's "last writer wins").
@@ -704,11 +737,15 @@ fn remove_npm_global_uninstall_links(
             let link_path = bin_dir.join(bin_name);
 
             // On Unix, exists() follows the symlink — if target is gone, it returns false.
-            // On Windows, the shim files are regular files that always "exist",
-            // so we always fall through to the repair check below.
             #[cfg(unix)]
             if link_path.as_path().exists() {
                 // Target still accessible — nothing to repair
+                continue;
+            }
+            // Windows wrappers are regular files. Check the target they invoke.
+            #[cfg(windows)]
+            if npm_bin_link_command(&bin_dir, bin_name).is_some_and(|path| path.as_path().is_file())
+            {
                 continue;
             }
 
@@ -731,20 +768,23 @@ fn remove_npm_global_uninstall_links(
                 continue;
             };
             let source_path = node_modules_dir.join(&bin.path);
-            if source_path.as_path().exists() {
-                let _ = std::fs::remove_file(link_path.as_path());
-                #[cfg(windows)]
-                {
-                    let cmd_path = bin_dir.join(vt_str::format!("{bin_name}.cmd"));
-                    let _ = std::fs::remove_file(cmd_path.as_path());
-                }
-                create_bin_link(
-                    &bin_dir,
-                    bin_name,
-                    &source_path,
-                    surviving_pkg,
-                    &config.node_version,
-                );
+            if !source_path.as_path().exists() {
+                continue;
+            }
+            #[cfg(windows)]
+            let Ok(is_js) = crate::commands::global::install::is_javascript_binary(&source_path)
+            else {
+                continue;
+            };
+            let _ = std::fs::remove_file(link_path.as_path());
+            #[cfg(unix)]
+            create_bin_link(&bin_dir, bin_name, &source_path, surviving_pkg, &config.node_version);
+            #[cfg(windows)]
+            {
+                let cmd_path = bin_dir.join(vt_str::format!("{bin_name}.cmd"));
+                let _ = std::fs::remove_file(cmd_path.as_path());
+                let node_prefix = is_js.then_some(npm_prefix);
+                write_npm_bin_wrappers(&bin_dir, bin_name, &source_path, node_prefix);
             }
         }
     }
