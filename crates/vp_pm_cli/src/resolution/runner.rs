@@ -57,13 +57,12 @@ fn find_npm_workspace_root(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf>
 }
 
 /// npm settings that npm resolves from the directory it runs in.
-const NPM_PATH_CONFIGS: [&str; 9] = [
+const NPM_PATH_CONFIGS: [&str; 8] = [
     "cache",
     "cafile",
     "globalconfig",
     "logs-dir",
     "node-gyp",
-    "pack-destination",
     "prefix",
     "provenance-file",
     "userconfig",

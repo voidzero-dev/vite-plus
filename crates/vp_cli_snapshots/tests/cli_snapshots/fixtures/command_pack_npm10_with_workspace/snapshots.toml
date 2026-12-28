@@ -13,13 +13,3 @@ steps = [
   { argv = ["vp", "pm", "pack", "--pack-destination", "./dist", "--json"], comment = "should pack with destination" },
   { argv = ["vpt", "rm", "-rf", "./dist"], continue-on-failure = true },
 ]
-
-[[case]]
-name = "command_pack_npm10_from_workspace_member"
-vp = "global"
-steps = [
-  { argv = ["vp", "pm", "pack", "--recursive"], cwd = "packages/app", snapshot = false },
-  { argv = ["vpt", "list-dir", "packages/app"], comment = "should pack all workspaces into the current directory" },
-  { argv = ["vp", "pm", "pack", "--recursive", "--pack-destination", "./dist"], cwd = "packages/app", snapshot = false },
-  { argv = ["vpt", "list-dir", "packages/app/dist"], comment = "should resolve the destination from the current directory" },
-]
