@@ -71,3 +71,21 @@ Or for another package
 ```
 `vp-test-other` is not installed. Download it from npm and run it? (Yes/no/never): no
 ```
+
+## `cd other-registry && vpx vp-test-echo hello`
+
+Or in a project with another registry
+
+**Exit code:** 1
+
+**→ expect-milestone:** `text:vpx-download:ready`
+
+```
+`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never):
+```
+
+**← write-line:** `no`
+
+```
+`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never): no
+```

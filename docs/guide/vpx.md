@@ -56,11 +56,11 @@ $ vpx cowsay hello
 `cowsay` is not installed. Download it from npm and run it? (Yes/no/never):
 ```
 
-- `yes`, or Return alone, downloads the package. `vpx` does not ask for that package again for one day. After that it asks again, because the latest version may contain new code.
+- `yes`, or Return alone, downloads the package. `vpx` does not ask for that package again for one day, unless the project uses another registry. After that it asks again, because the latest version may contain new code.
 - `no` stops this run.
 - `never` stops this run and saves `"vpxDownload": "deny"`, so that `vpx` does not ask again for any package.
 
-In CI, or without a terminal, `vpx` fails instead of asking. To download there, use `--yes`. It also works with `"vpxDownload": "deny"`:
+In CI, without a terminal, or in a background job, `vpx` fails instead of asking. To download there, use `--yes`. It also works with `"vpxDownload": "deny"`:
 
 ```bash
 vpx -y cowsay hello

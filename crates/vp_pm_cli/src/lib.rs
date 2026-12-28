@@ -10,6 +10,7 @@
 mod cli;
 mod config;
 mod dispatch;
+mod dlx_registry;
 mod env_forbidden;
 mod error;
 mod lifecycle_env;
@@ -34,6 +35,7 @@ pub use dispatch::{
     DispatchResult, dispatch, dispatch_for_local_cli, dispatch_with_metadata,
     dispatch_with_package_manager, dispatch_with_resolved_package_manager,
 };
+pub use dlx_registry::dlx_registry_fingerprint;
 pub use env_forbidden::ensure_managed_package_manager_allowed;
 pub use error::Error;
 pub use lifecycle_env::LifecycleEnvContext;

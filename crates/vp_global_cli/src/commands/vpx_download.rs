@@ -1,8 +1,9 @@
 //! The question before `vpx` downloads a package that is not installed.
 //!
 //! A mistyped name can be the name of somebody else's package, so by default the user
-//! decides. A yes counts for that package only and for one day, because the name tracks
-//! `latest`, which may be other code by then. `--yes` answers in advance.
+//! decides. A yes counts for that package from the same registry only, and for one day,
+//! because the name tracks `latest`, which may be other code by then. `--yes` answers in
+//! advance.
 
 use std::{
     collections::BTreeMap,
@@ -22,51 +23,74 @@ use crate::{
 const ANSWERS_FILE_NAME: &str = "vpx-download.json";
 const ANSWER_LIFETIME_SECS: u64 = 24 * 60 * 60;
 
-/// The packages that the user agreed to download, with the time of the answer.
+/// The downloads that the user agreed to (see [`answer_key`]), with the time of the answer.
 type Answers = BTreeMap<String, u64>;
 
 /// Whether `vpx` may download `spec`, which is not installed. `yes` is the `--yes` flag.
-pub async fn allow(spec: &str, yes: bool) -> Result<bool, Error> {
+pub async fn allow(cwd: &AbsolutePath, spec: &str, yes: bool) -> Result<bool, Error> {
     let cache_dir = &EnvConfig::get().dirs.cache;
+    let key = answer_key(cwd, spec);
+    let remember_yes = || {
+        if let Some(key) = &key {
+            remember(cache_dir, key, now_secs());
+        }
+    };
     if yes {
-        remember(cache_dir, spec, now_secs());
+        remember_yes();
         return Ok(true);
     }
 
-    let mut settings = config::load_config().await?;
+    let setting = config::load_config().await?.vpx_download;
     let config_path =
         abbreviate_home_path(&config::get_config_path()?, &EnvConfig::get().user_home);
 
-    let answer = match settings.vpx_download {
-        VpxDownload::Allow => return Ok(true),
-        VpxDownload::Ask if crate::can_ask_on_stderr() => {
-            if is_remembered(&read_answers(cache_dir), spec, now_secs()) {
-                return Ok(true);
-            }
-            ask(spec)
+    let has_terminal = crate::can_ask_on_stderr();
+    let is_remembered =
+        || key.as_ref().is_some_and(|key| is_remembered(&read_answers(cache_dir), key, now_secs()));
+    if setting == VpxDownload::Allow
+        || (setting == VpxDownload::Ask && has_terminal && is_remembered())
+    {
+        return Ok(true);
+    }
+    if setting == VpxDownload::Deny || !has_terminal || is_background_job() {
+        output::error(&format!("vpx: '{spec}' is not installed"));
+        if setting == VpxDownload::Deny {
+            output::note(&format!("\"vpxDownload\" is \"deny\" in {config_path}."));
         }
-        setting => {
-            output::error(&format!("vpx: '{spec}' is not installed"));
-            if setting == VpxDownload::Deny {
-                output::note(&format!("\"vpxDownload\" is \"deny\" in {config_path}."));
-            }
-            output::note(&format!(
-                "Add it to devDependencies, or run `vpx -y {spec}` to download and run it."
-            ));
-            return Ok(false);
-        }
-    };
+        output::note(&format!(
+            "Add it to devDependencies, or run `vpx -y {spec}` to download and run it."
+        ));
+        return Ok(false);
+    }
 
+    let answer = ask(spec);
     match answer {
-        Answer::Yes => remember(cache_dir, spec, now_secs()),
+        Answer::Yes => remember_yes(),
         Answer::No => {}
         Answer::Never => {
+            // The file can have changed while the question was open.
+            let mut settings = config::load_config().await?;
             settings.vpx_download = VpxDownload::Deny;
             config::save_config(&settings).await?;
             output::note(&format!("Saved \"vpxDownload\": \"deny\" in {config_path}."));
         }
     }
     Ok(answer == Answer::Yes)
+}
+
+/// A yes for one registry says nothing about the package of that name in another one.
+/// Without a key, `vpx` asks each time.
+fn answer_key(cwd: &AbsolutePath, spec: &str) -> Option<String> {
+    let registry = vp_pm_cli::dlx_registry_fingerprint(cwd, spec)?;
+    Some(format!("{spec} {registry}"))
+}
+
+/// The shell stops a background job that reads from the terminal.
+fn is_background_job() -> bool {
+    #[cfg(unix)]
+    return vp_shared::is_background_job(std::os::fd::AsRawFd::as_raw_fd(&std::io::stdin()));
+    #[cfg(not(unix))]
+    false
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -110,8 +134,8 @@ fn read_answers(cache_dir: &AbsolutePath) -> Answers {
         .unwrap_or_default()
 }
 
-fn is_remembered(answers: &Answers, spec: &str, now: u64) -> bool {
-    answers.get(spec).is_some_and(|answered_at| is_current(*answered_at, now))
+fn is_remembered(answers: &Answers, key: &str, now: u64) -> bool {
+    answers.get(key).is_some_and(|answered_at| is_current(*answered_at, now))
 }
 
 /// A time in the future comes from a changed clock. It does not count, because the answer
@@ -120,19 +144,19 @@ fn is_current(answered_at: u64, now: u64) -> bool {
     now.checked_sub(answered_at).is_some_and(|age| age < ANSWER_LIFETIME_SECS)
 }
 
-/// Save the yes for `spec` and drop the expired ones. The answer already covers this run,
+/// Save the yes for `key` and drop the expired ones. The answer already covers this run,
 /// so a failed write only means that the next run asks again.
-fn remember(cache_dir: &AbsolutePath, spec: &str, now: u64) {
+fn remember(cache_dir: &AbsolutePath, key: &str, now: u64) {
     let mut answers = read_answers(cache_dir);
     answers.retain(|_, answered_at| is_current(*answered_at, now));
-    answers.insert(spec.to_owned(), now);
+    answers.insert(key.to_owned(), now);
     let result = std::fs::create_dir_all(cache_dir.as_path())
         .and_then(|()| serde_json::to_vec(&answers).map_err(std::io::Error::other))
         .and_then(|data| {
             vp_shared::replace_file(&cache_dir.join(ANSWERS_FILE_NAME), data.as_slice())
         });
     if let Err(error) = result {
-        tracing::debug!("vpx: failed to save the answer for {spec}: {error}");
+        tracing::debug!("vpx: failed to save the answer for {key}: {error}");
     }
 }
 

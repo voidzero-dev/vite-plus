@@ -119,6 +119,25 @@ impl NpmConfig {
         Self::load_for_project_with_cwd(project_root, None)
     }
 
+    /// Load one npmrc file, without the settings of other files or the environment.
+    pub(crate) fn load_file(path: &AbsolutePath) -> Self {
+        let mut values = HashMap::new();
+        load_npmrc(path.as_path().to_path_buf(), &mut values, ConfigMode::Npm);
+        Self { values }
+    }
+
+    /// The settings for the default registry and for the one of `scope`, if they are set.
+    pub(crate) fn own_registries(&self, scope: Option<&str>) -> Vec<(vt_str::Str, &str)> {
+        [Some("registry".into()), scope.map(|scope| vt_str::format!("@{scope}:registry"))]
+            .into_iter()
+            .flatten()
+            .filter_map(|key| {
+                let value = self.values.get(key.as_str())?.trim_end_matches('/');
+                Some((key, value))
+            })
+            .collect()
+    }
+
     fn load_files(
         project_root: Option<PathBuf>,
         cwd: Option<&AbsolutePath>,

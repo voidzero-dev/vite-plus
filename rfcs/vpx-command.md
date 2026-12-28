@@ -187,11 +187,12 @@ On Windows, `vpx.exe` is a trampoline executable (consistent with existing `node
 
 The answers follow [Nub](https://nubjs.com/docs/nubx):
 
-- `yes` counts for this package for one day. A name without a version tracks `latest`, which may be new code after that. `<CACHE>/vpx-download.json` keeps the answers, so a deleted cache only causes a new question.
+- `yes` counts for this package from the same registry for one day. A name without a version tracks `latest`, which may be new code after that. `<CACHE>/vpx-download.json` keeps the answers, so a deleted cache only causes a new question.
+- The key of an answer has the name and a digest of the settings that decide the registry: the npmrc files, the config files of the selected package manager, and environment variables. The digest hides credentials in registry URLs. If a config file takes a value from an environment variable, the registry is unknown and `vpx` asks each time.
 - `never` saves `deny`.
 - No answer allows every package. If `vpx` offered `always`, users would choose it to avoid the next question, and then a mistyped name would run again. Users who want this can write `allow` in the file.
 
-`--yes` skips the question and the setting, like `npx --yes`, and counts as a `yes`. An installed binary still runs first. The error names `vpx -y <pkg>`. A saved `yes` does not count in CI or without a terminal, so the result there does not depend on earlier runs.
+`--yes` skips the question and the setting, like `npx --yes`, and counts as a `yes`. An installed binary still runs first. The error names `vpx -y <pkg>`. A saved `yes` does not count in CI or without a terminal, so the result there does not depend on earlier runs. A background job cannot read an answer from the terminal, so `vpx` fails there too, unless a saved `yes` counts.
 
 A version, `--package`, `--shell-mode`, a path to a package directory (also `.`), and a `file:` spec name what to run, so they go to `vp dlx` without a question. The project-local `vpx` bin never downloads a package by name without `--yes`, so the setting does not apply to it.
 

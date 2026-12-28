@@ -230,7 +230,7 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
 
         // A path to a package directory names its source, as a version does.
         if !is_path {
-            match vpx_download::allow(cmd_spec, flags.yes).await {
+            match vpx_download::allow(cwd, cmd_spec, flags.yes).await {
                 Ok(true) => {}
                 Ok(false) => return 1,
                 Err(e) => {

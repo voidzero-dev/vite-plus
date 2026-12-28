@@ -299,7 +299,7 @@ const PROJECT_MANIFESTS: [&str; 3] = ["package.json", "package.json5", "package.
 const OTHER_PROJECT_MARKERS: [&str; 4] =
     ["node_modules", WORKSPACE_MANIFEST, "Cargo.toml", "pyproject.toml"];
 
-const WORKSPACE_MANIFEST: &str = "pnpm-workspace.yaml";
+pub(crate) const WORKSPACE_MANIFEST: &str = "pnpm-workspace.yaml";
 
 /// Options that pnpm accepts before the command and whose value is the next
 /// argument. The scan must not read that value as the command.
@@ -835,7 +835,7 @@ fn global_pm_on_fail() -> Option<OnFail> {
 /// The directory of the global `config.yaml` of pnpm: `PNPM_CONFIG_HOME`, then
 /// `$XDG_CONFIG_HOME/pnpm`, then the default of the platform. An empty variable
 /// counts as unset.
-fn global_config_dir() -> Option<AbsolutePathBuf> {
+pub(crate) fn global_config_dir() -> Option<AbsolutePathBuf> {
     let dir = |name: &str| {
         let value = env::var_os(name).filter(|value| !value.is_empty())?;
         AbsolutePathBuf::new(value.into())
