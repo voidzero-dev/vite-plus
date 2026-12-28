@@ -85,7 +85,7 @@ jobs:
           # Build the same commit that workflow_run.head_sha identifies.
           ref: ${{ github.event.pull_request.head.sha }}
 
-      - uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
         with:
           working-directory: docs
           cache: false
