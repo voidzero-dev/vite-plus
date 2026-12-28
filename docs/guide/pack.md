@@ -67,7 +67,7 @@ export default defineConfig({
 
 To defer plugin setup, use [`lazyPlugins`](./troubleshooting.md#slow-config-loading-caused-by-heavy-plugins) in `pack.plugins`. For example, `plugins: lazyPlugins(() => [SomePlugin()])` creates the plugin when tsdown loads the pack plugins. This works with or without `--from-vite`.
 
-To develop and publish your own plugin, see [Writing Plugins](./writing-plugins.md).
+To develop and publish your own plugin, see [Writing Plugins](./writing-plugins.md#tsdown-plugins).
 
 ::: details When to use a getter
 With the array above, `SomePlugin()` runs whenever a command loads `vite.config.ts`. If it does expensive work during setup, such as scanning files, use a getter to defer that work until something reads `pack.plugins`. This lets commands like `vp lint` load the config without creating the plugin.

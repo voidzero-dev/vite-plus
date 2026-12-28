@@ -1,6 +1,6 @@
 # Writing Plugins
 
-You can develop a Vite, Vitest, Rolldown, or Oxlint plugin in a Vite+ project and publish it for everyone who uses that tool. This page shows how to declare the dependencies so that the plugin also works in projects without Vite+.
+You can develop a Vite, Vitest, Rolldown, tsdown, or Oxlint plugin in a Vite+ project and publish it for everyone who uses that tool. This page shows how to declare the dependencies so that the plugin also works in projects without Vite+.
 
 ## Overview
 
@@ -15,6 +15,7 @@ Your repository uses the tools that Vite+ ships. The files that you publish must
 | Vite     | `vite`            | `vite` in `peerDependencies`        | `vite` as the Vite+ alias               |
 | Vitest   | `vitest`          | `vitest` in `peerDependencies`      | `vitest`, and `vite` as the Vite+ alias |
 | Rolldown | `rolldown`        | `rolldown` in `peerDependencies`    | `rolldown`                              |
+| tsdown   | `tsdown`          | `tsdown` in `peerDependencies`      | `tsdown`                                |
 | Oxlint   | `@oxlint/plugins` | `@oxlint/plugins` in `dependencies` | Nothing else                            |
 
 Files that you do not publish, such as `vite.config.ts` and tests, can import from `vite-plus`.
@@ -233,6 +234,68 @@ export function hello(): Plugin {
 ```
 
 Users can add this plugin to `plugins` in Rolldown, Vite, and Vite+, and to [`pack.plugins`](./pack.md#plugins). The optional peer fits a plugin that imports only types from `rolldown`. It saves Vite+ users a second copy of Rolldown. Remove `peerDependenciesMeta` if your code imports values from `rolldown`.
+
+## tsdown Plugins
+
+tsdown accepts every Rolldown plugin. If your plugin uses only Rolldown hooks, follow [Rolldown Plugins](#rolldown-plugins) instead of this section.
+
+A plugin that reads or changes the tsdown config uses the [tsdown hooks](https://tsdown.dev/advanced/plugins#tsdown-specific-hooks) `tsdownConfig` and `tsdownConfigResolved`, and needs the types of `tsdown`. Vite+ contains tsdown but does not install the `tsdown` package. Add it with the version that `vp toolchain tsdown` shows:
+
+```json [package.json]
+{
+  "name": "tsdown-plugin-hello",
+  "peerDependencies": {
+    "tsdown": "^0.23.0"
+  },
+  "peerDependenciesMeta": {
+    "tsdown": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "tsdown": "<tsdown-version>",
+    "vite-plus": "<vite-plus-version>"
+  }
+}
+```
+
+```ts [src/index.ts]
+import type { TsdownPlugin } from 'tsdown';
+
+export function hello(): TsdownPlugin {
+  return {
+    name: 'tsdown-plugin-hello',
+    tsdownConfig() {
+      return { define: { __HELLO__: JSON.stringify('Hello from the plugin') } };
+    },
+  };
+}
+```
+
+The peer is optional for the same reason as in a Rolldown plugin: Vite+ users do not need a second copy of tsdown. The range `^0.23.0` covers only the 0.23 releases, so extend it when you support the next minor version.
+
+Users add this plugin to `plugins` in `tsdown.config.ts`, or to [`pack.plugins`](./pack.md#plugins) in Vite+. In the top-level `plugins` array of `vite.config.ts`, `tsdownConfig` does not run, even with `vp pack --from-vite`.
+
+Tests can use the tsdown that Vite+ ships:
+
+```ts [tests/index.test.ts]
+import { build } from 'vite-plus/pack';
+import { expect, test } from 'vite-plus/test';
+
+import { hello } from '../src/index.ts';
+
+test('defines __HELLO__', async () => {
+  const { bundles } = await build({
+    config: false,
+    entry: 'tests/fixture/index.js',
+    logLevel: 'silent',
+    write: false,
+    plugins: [hello()],
+  });
+
+  expect(JSON.stringify(bundles[0]?.chunks)).toContain('Hello from the plugin');
+});
+```
 
 ## Oxlint Plugins
 
