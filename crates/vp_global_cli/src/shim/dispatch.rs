@@ -25,7 +25,7 @@ use crate::{
         },
         global::{
             bin_lock,
-            install::{extract_binaries, is_protected_shim},
+            install::{extract_binaries, is_executable_file, is_protected_shim},
         },
         shell::abbreviate_home_path,
     },
@@ -508,6 +508,45 @@ fn npm_bin_link_targets(
     }
 }
 
+/// The path that a `.cmd` wrapper from [`create_bin_link`] launches.
+#[cfg(windows)]
+pub(crate) fn npm_wrapper_source(content: &str) -> Option<&str> {
+    let mut lines = content.lines();
+    match (lines.next(), lines.next(), lines.next(), lines.next()) {
+        (Some("@echo off"), Some(line), Some("exit /b %ERRORLEVEL%"), None) => {
+            line.strip_prefix('"')?.strip_suffix("\" %*")
+        }
+        _ => None,
+    }
+}
+
+/// The command in an npm bin directory that the npm bin link in `bin_dir` launches.
+fn npm_bin_link_command(bin_dir: &AbsolutePath, bin_name: &str) -> Option<AbsolutePathBuf> {
+    #[cfg(unix)]
+    {
+        std::fs::read_link(bin_dir.join(bin_name).as_path())
+            .ok()
+            .map(|command| bin_dir.join(command))
+    }
+
+    #[cfg(windows)]
+    {
+        let wrapper = bin_dir.join(vt_str::format!("{bin_name}.cmd"));
+        let content = std::fs::read_to_string(wrapper.as_path()).ok()?;
+        AbsolutePathBuf::new(npm_wrapper_source(&content)?.into())
+    }
+}
+
+/// Whether the npm bin link in `bin_dir` launches an installed command of `package_name`.
+fn npm_bin_link_launches(bin_dir: &AbsolutePath, bin_name: &str, package_name: &str) -> bool {
+    npm_bin_link_command(bin_dir, bin_name)
+        .and_then(|command| config::npm_command_target(command.as_path()))
+        .is_some_and(|(package, file)| {
+            package == package_name
+                && AbsolutePathBuf::new(file).is_some_and(|file| is_executable_file(&file))
+        })
+}
+
 /// Create a bin link for a binary and record it via BinConfig.
 pub(crate) fn create_bin_link(
     bin_dir: &AbsolutePath,
@@ -633,6 +672,10 @@ fn remove_npm_global_uninstall_links(
         };
 
         if config.package == *package_name {
+            if npm_bin_link_launches(&bin_dir, bin_name, package_name) {
+                continue;
+            }
+
             // Owned by the package being uninstalled — remove the link
             let link_path = bin_dir.join(bin_name);
             if std::fs::symlink_metadata(link_path.as_path()).is_ok() {
@@ -2530,6 +2573,70 @@ mod tests {
             check_npm_global_install_result(&packages, None, &new_prefix, &new_prefix, "24.11.0");
             assert!(npm_bin_link_targets(&bin_dir, "test-cli", &new_source));
             assert_eq!(std::fs::read(BinConfig::path("test-cli").unwrap()).unwrap(), metadata);
+        });
+    }
+
+    #[test]
+    fn test_npm_uninstall_preserves_link_to_another_prefix() {
+        let temp = TempDir::new().unwrap();
+        let prefix_a = AbsolutePathBuf::new(temp.path().join("prefix-a")).unwrap();
+        let prefix_b = AbsolutePathBuf::new(temp.path().join("prefix-b")).unwrap();
+        let package_a = config::get_node_modules_dir(&prefix_a, "test-package");
+        std::fs::create_dir_all(&package_a).unwrap();
+        std::fs::write(
+            package_a.join("package.json"),
+            r#"{"name":"test-package","bin":{"test-cli":"cli.js"}}"#,
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        let source_b = prefix_b.join("bin/test-cli");
+        #[cfg(windows)]
+        let source_b = prefix_b.join("test-cli.cmd");
+        std::fs::create_dir_all(source_b.parent().unwrap()).unwrap();
+        // Links the command in prefix B as npm does.
+        let link_b = |package: &str| {
+            let package_dir = config::get_node_modules_dir(&prefix_b, package);
+            std::fs::create_dir_all(&package_dir).unwrap();
+            #[cfg(unix)]
+            create_fake_executable(package_dir.as_path(), "cli.js");
+            #[cfg(windows)]
+            std::fs::write(package_dir.join("cli.js"), "").unwrap();
+            let _ = std::fs::remove_file(&source_b);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(
+                std::path::Path::new("../lib/node_modules").join(package).join("cli.js"),
+                &source_b,
+            )
+            .unwrap();
+            #[cfg(windows)]
+            std::fs::write(
+                &source_b,
+                vt_str::format!("@ECHO off\r\n\"%dp0%\\node_modules\\{package}\\cli.js\" %*\r\n")
+                    .as_str(),
+            )
+            .unwrap();
+        };
+        link_b("test-package");
+
+        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, temp.path())], |_| {
+            let bin_dir = config::get_bin_dir().unwrap();
+            std::fs::create_dir_all(&bin_dir).unwrap();
+            create_bin_link(&bin_dir, "test-cli", &source_b, "test-package", "24.24.0");
+
+            let bins = collect_bin_names_from_npm(&s(&["test-package"]), &prefix_a, &prefix_a);
+            assert_eq!(bins.len(), 1);
+            std::fs::remove_dir_all(&package_a).unwrap();
+            remove_npm_global_uninstall_links(&bins, &prefix_a);
+
+            assert!(npm_bin_link_targets(&bin_dir, "test-cli", &source_b));
+            assert!(BinConfig::load_sync("test-cli").unwrap().is_some());
+
+            link_b("other-package");
+            remove_npm_global_uninstall_links(&bins, &prefix_a);
+
+            assert!(!npm_bin_link_targets(&bin_dir, "test-cli", &source_b));
+            assert!(BinConfig::load_sync("test-cli").unwrap().is_none());
         });
     }
 
