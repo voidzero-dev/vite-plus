@@ -67,6 +67,13 @@ export interface OxcResolveOptions {
   getCurrentDirectory?: () => string;
 }
 
+/** The code `transformForRequire` hands to the `require()` hook. */
+export interface RequireOutput {
+  code: string;
+  /** The source map as a JSON string */
+  map?: string;
+}
+
 export interface ResolveContext {
   /** Export conditions of the relevant `package.json` */
   conditions: Array<string>;
@@ -5121,8 +5128,24 @@ export declare namespace oxcNode {
   }
   export class OxcTransformer {
     constructor(cwd?: string | undefined | null, helperModuleName?: string | undefined | null);
-    transform(path: string, source: string | Uint8Array): oxcNode.TransformOutput;
+    /**
+     * Compiles a file for the CommonJS loader. The source map leaves out the source where only
+     * Node.js reads the map.
+     */
+    transformForRequire(path: string, source: string | Uint8Array): RequireOutput;
   }
+  /**
+   * `createResolve` for the hook that runs last: a file that oxc-node finds is then the answer,
+   * and Node.js does not resolve it a second time. See `isFirstPreload`.
+   */
+  export function createLastResolve(
+    specifier: string,
+    context: ResolveContext,
+    nextResolve: (
+      arg0: string,
+      arg1?: ResolveContext | undefined | null,
+    ) => ResolveFnOutput | Promise<ResolveFnOutput>,
+  ): ResolveFnOutput | Promise<ResolveFnOutput>;
   export function createResolve(
     specifier: string,
     context: ResolveContext,
@@ -5140,6 +5163,12 @@ export declare namespace oxcNode {
     path?: string | undefined | null,
     source?: string | undefined | null,
   ): void;
+  /**
+   * Whether one of `names`, each a way to name a module after `--require` or `--import`, is the
+   * first module that Node.js preloads, so that no other code registered hooks before it. Only
+   * for the main thread.
+   */
+  export function isFirstPreload(names: Array<string>): boolean;
   export function load(
     url: string,
     context: LoadContext,
@@ -5159,12 +5188,6 @@ export declare namespace oxcNode {
   export function takeWatchDependencies(): Array<string>;
   /** The `import.meta.glob` calls expanded since the last call, while the report is on. */
   export function takeWatchGlobs(): Array<WatchGlob>;
-  /** A file transformed for the CommonJS loader. */
-  export interface TransformOutput {
-    source: string;
-    /** The source map as a JSON string. */
-    sourceMap?: string;
-  }
   export function transformsDep(path: string): boolean;
   /**
    * The files a bare `specifier` may name through the tsconfig `paths` and `baseUrl` that
