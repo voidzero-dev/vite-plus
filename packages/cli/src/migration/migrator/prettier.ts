@@ -397,7 +397,7 @@ export async function migratePrettierToOxfmt(
     if (options?.report) {
       removeEslintPeers(PRETTIER_ESLINT_PLUGIN, options.report);
     }
-  } else if (!eslintUsesPrettier) {
+  } else if (!keepPrettier) {
     warnMigration(
       `${PRETTIER_ESLINT_PLUGIN} is still installed. If a lint config turns on its prettier/prettier rule, turn it off, because the rule no longer finds the project's Prettier config.`,
       options?.report,

@@ -1182,6 +1182,22 @@ describe('Prettier migration', () => {
       ]);
     });
 
+    it('does not warn about the plugin when a command keeps the Prettier config', async () => {
+      writeProjectFile('package.json', {
+        scripts: { format: 'pnpm exec prettier --write .' },
+        devDependencies: prettierPlugin,
+      });
+      const report = createMigrationReport();
+
+      await migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      });
+
+      expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+      expect(report.warnings).not.toContain(stillInstalled);
+    });
+
     it('removes the plugin and its rule from the generated lint config', async () => {
       const namedPlugin = { name: 'prettier', specifier: 'eslint-plugin-prettier' };
       fs.writeFileSync(
