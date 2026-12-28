@@ -11,3 +11,13 @@ steps = [
   { argv = ["vp", "outdated", "-r", "-w"], comment = "should check root and workspace dependencies", continue-on-failure = true },
   { argv = ["vp", "outdated", "-r", "--filter", "@vite-plus-test/utils"], comment = "should preserve workspace filtering", continue-on-failure = true },
 ]
+
+[[case]]
+name = "command_outdated_npm10_from_workspace_member"
+vp = "global"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["vp", "install"], snapshot = false },
+  { argv = ["vp", "outdated", "-r"], cwd = "packages/utils", comment = "should check all workspaces", continue-on-failure = true },
+  { argv = ["vp", "outdated", "-w"], cwd = "packages/app", comment = "should include the workspace root", continue-on-failure = true },
+]

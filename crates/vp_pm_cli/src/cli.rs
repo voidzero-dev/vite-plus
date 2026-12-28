@@ -882,6 +882,38 @@ mod tests {
     }
 
     #[test]
+    fn npm_workspace_scopes_run_from_the_workspace_root() {
+        let manager = package_manager(PackageManagerType::Npm, "11.19.0");
+        for (args, from_workspace_root) in [
+            (vec!["add", "react"], false),
+            (vec!["add", "-w", "react"], true),
+            (vec!["add", "-w", "--filter", "app", "react"], false),
+            (vec!["install", "-w", "react"], true),
+            // Without packages, npm would install every workspace from the root.
+            (vec!["install", "-w"], false),
+            (vec!["update", "-w"], true),
+            (vec!["update", "-r"], true),
+            (vec!["update", "-r", "--filter", "app"], false),
+            (vec!["outdated", "-w"], true),
+            (vec!["outdated", "-r"], true),
+            (vec!["outdated", "-r", "--filter", "app"], false),
+            (vec!["unlink", "-r", "react"], true),
+            (vec!["pm", "list", "-r"], true),
+            (vec!["pm", "list", "-r", "--filter", "app"], false),
+            (vec!["pm", "publish", "-r"], true),
+            (vec!["pm", "publish", ".", "-r"], true),
+            (vec!["pm", "publish", "./app.tgz", "-r"], false),
+            (vec!["pm", "publish", "-r", "--filter", "app"], false),
+            (vec!["pm", "stage", "publish", "-r"], true),
+            (vec!["pm", "stage", "publish", "-r", "--filter", "app"], false),
+        ] {
+            let resolution = parse(&args).unwrap().resolve_for_manager(&manager).unwrap();
+            let command = expect_run(resolution.outcome);
+            assert_eq!(command.from_npm_workspace_root, from_workspace_root, "{args:?}");
+        }
+    }
+
+    #[test]
     fn yarn_before_3_rejects_lockfile_only_when_adding_packages() {
         for version in ["2.4.2", "2.0.0", "1.22.22"] {
             let manager = package_manager(PackageManagerType::Yarn, version);
