@@ -79,7 +79,7 @@ impl Npm {
             return cmd.into();
         }
 
-        cmd.npm_workspace_scope(args.workspace_root || args.recursive, &args.filter);
+        cmd.npm_workspace_scope(args.workspace_root || args.recursive);
         cmd.arg("uninstall").repeated("--workspace", args.filter.iter());
         if args.workspace_root || args.recursive {
             cmd.arg("--include-workspace-root");

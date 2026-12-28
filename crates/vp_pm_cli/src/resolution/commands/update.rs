@@ -95,7 +95,7 @@ impl Resolve<UpdateArgs> for Pnpm {
 impl Resolve<UpdateArgs> for Npm {
     fn resolve(&self, args: &UpdateArgs, _diag: &mut Diagnostics) -> CommandResolution {
         let mut cmd = CommandBuilder::new("npm");
-        cmd.npm_workspace_scope(args.workspace_root || args.recursive, &args.filter)
+        cmd.npm_workspace_scope(args.workspace_root || args.recursive)
             .arg("update")
             .repeated("--workspace", args.filter.iter());
         if args.workspace_root || args.recursive {

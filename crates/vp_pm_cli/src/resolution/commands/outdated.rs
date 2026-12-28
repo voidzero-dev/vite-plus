@@ -132,8 +132,7 @@ impl Resolve<OutdatedArgs> for Pnpm {
 impl Npm {
     fn resolve_outdated(&self, args: &OutdatedArgs) -> CommandResolution {
         let mut cmd = CommandBuilder::new("npm");
-        cmd.npm_workspace_scope(args.workspace_root || args.recursive, &args.filter)
-            .arg("outdated");
+        cmd.npm_workspace_scope(args.workspace_root || args.recursive).arg("outdated");
         match args.format {
             Some(OutdatedFormat::Json) => {
                 cmd.arg("--json");

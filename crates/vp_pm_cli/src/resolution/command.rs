@@ -107,18 +107,24 @@ impl CommandBuilder {
     /// Runs npm from the workspace root when `-w` or `-r` selects the packages.
     ///
     /// In a workspace member, npm selects that member by default. `--include-workspace-root` only
-    /// adds the root to it, and `--workspaces` doesn't widen it. An explicit `--workspace`
-    /// replaces the default selection, so a filtered command stays in the caller's directory.
-    pub(crate) fn npm_workspace_scope(
-        &mut self,
-        root_or_recursive: bool,
-        filter: &[String],
-    ) -> &mut Self {
-        self.command.from_npm_workspace_root = root_or_recursive && filter.is_empty();
+    /// adds the root to it, and `--workspaces` doesn't widen it.
+    pub(crate) fn npm_workspace_scope(&mut self, root_or_recursive: bool) -> &mut Self {
+        self.command.from_npm_workspace_root = root_or_recursive;
         self
     }
 
-    pub(crate) fn build(self) -> ResolvedCommand {
+    pub(crate) fn build(mut self) -> ResolvedCommand {
+        // An explicit `--workspace`, from `--filter` or forwarded to npm, replaces the default
+        // selection and can be a relative path, so stay in the caller's directory.
+        if self
+            .command
+            .args
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "-w" || arg == "--workspace" || arg.starts_with("--workspace="))
+        {
+            self.command.from_npm_workspace_root = false;
+        }
         self.command
     }
 }
