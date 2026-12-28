@@ -68,6 +68,7 @@ pub(crate) async fn execute_check(
         None => Vec::new(),
     };
     let fmt_config_args = config_args(resolved_vite_config.fmt.is_some());
+    let lint_config_args = config_args(resolved_vite_config.lint.is_some());
 
     // A step is skipped when either the CLI flag is passed OR `check.fmt`/
     // `check.lint` is disabled in vite.config.ts. The skip note is printed only
@@ -94,6 +95,25 @@ pub(crate) async fn execute_check(
             "Enable `lint.options.typeCheck` in vite.config.ts for type-check only, drop a `--no-fmt`/`--no-lint` flag, or re-enable `check.fmt`/`check.lint` in vite.config.ts.",
         );
         return Ok(ExitStatus(1));
+    }
+
+    // Lint fixes can break formatting (e.g. the curly rule adding braces to if-statements).
+    let run_fmt_again = fix && !no_fmt && lint_enabled;
+
+    // A tool without `-c` looks for a config itself. At the workspace root it finds the one
+    // that is already loaded.
+    if !explicit_config && cwd.as_path() != resolver.workspace_path().as_path() {
+        let reads: Vec<_> = [
+            ("fmt", !no_fmt && fmt_config_args.is_empty()),
+            ("lint", run_lint_phase && lint_config_args.is_empty()),
+            ("fmt", run_fmt_again && fmt_config_args.is_empty()),
+        ]
+        .into_iter()
+        .filter_map(|(field, reads)| reads.then_some(field))
+        .collect();
+        if reads.len() > 1 {
+            resolver.share_nearest_config(&reads, envs, cwd).await?;
+        }
     }
 
     if !no_fmt {
@@ -182,7 +202,7 @@ pub(crate) async fn execute_check(
 
     if run_lint_phase {
         let lint_message_kind = LintMessageKind::from_flags(lint_enabled, type_check_enabled);
-        let mut args = config_args(resolved_vite_config.lint.is_some());
+        let mut args = lint_config_args;
         // oxlint cannot auto-fix type diagnostics, so fix flags are dropped on the
         // type-check-only path.
         if fix && lint_enabled {
@@ -281,9 +301,7 @@ pub(crate) async fn execute_check(
         }
     }
 
-    // Re-run fmt after lint --fix, since lint fixes can break formatting
-    // (e.g. the curly rule adding braces to if-statements).
-    if fix && !no_fmt && lint_enabled {
+    if run_fmt_again {
         let mut args = fmt_config_args;
         if suppress_unmatched {
             args.push("--no-error-on-unmatched-pattern".to_string());

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import { hasConfigKey, mergeJsonConfig } from '../binding/index.js';
@@ -6,6 +7,7 @@ import { createDefaultVitePlusLintConfig } from './oxlint-plugin-config.ts';
 import { fmt as resolveFmt } from './resolve-fmt.ts';
 import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from './utils/constants.ts';
 import { hasOwnKey } from './utils/object.ts';
+import { isVitePlusDeclaredInAncestors } from './utils/package.ts';
 import { warnMsg } from './utils/terminal.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
 
@@ -70,7 +72,20 @@ function hasTriggerFlag(args: Array<string>, triggerFlags: Array<string>): boole
   return false;
 }
 
-function ensureViteConfigPath(projectPath: string): string {
+/**
+ * Whether a config can import `vite-plus`, now or after `vp install`. It cannot in a project
+ * that uses only the global CLI.
+ */
+function usesVitePlus(projectPath: string): boolean {
+  try {
+    createRequire(path.join(projectPath, 'package.json')).resolve(`${VITE_PLUS_NAME}/package.json`);
+    return true;
+  } catch {
+    return isVitePlusDeclaredInAncestors(projectPath);
+  }
+}
+
+function ensureViteConfigPath(projectPath: string, importsVitePlus: boolean): string {
   const existing = findViteConfig(projectPath);
   if (existing) {
     return existing;
@@ -78,10 +93,12 @@ function ensureViteConfigPath(projectPath: string): string {
   const viteConfigPath = path.join(projectPath, 'vite.config.ts');
   fs.writeFileSync(
     viteConfigPath,
-    `import { defineConfig } from '${VITE_PLUS_NAME}';
+    importsVitePlus
+      ? `import { defineConfig } from '${VITE_PLUS_NAME}';
 
 export default defineConfig({});
-`,
+`
+      : 'export default {};\n',
   );
   return viteConfigPath;
 }
@@ -156,7 +173,8 @@ export async function applyToolInitConfigToViteConfig(
     return { handled: true, action: 'no-generated-config', configKey };
   }
 
-  const viteConfigPath = ensureViteConfigPath(projectPath);
+  const importsVitePlus = usesVitePlus(projectPath);
+  const viteConfigPath = ensureViteConfigPath(projectPath, importsVitePlus);
   const { followsSpread, hasConfigBlock, placeMergedBlock, spreadNote } =
     await import('./migration/config-spread.ts');
   if (hasConfigBlock(viteConfigPath, configKey)) {
@@ -176,7 +194,11 @@ export async function applyToolInitConfigToViteConfig(
     if (hasBaseUrl) {
       warnMsg(BASEURL_TSCONFIG_WARNING);
     }
-    fs.writeFileSync(generatedConfigPath, JSON.stringify(initConfig), { flag: 'wx' });
+    fs.writeFileSync(
+      generatedConfigPath,
+      JSON.stringify(importsVitePlus ? initConfig : { options: initConfig.options }),
+      { flag: 'wx' },
+    );
   }
 
   const mergeResult = mergeJsonConfig(viteConfigPath, generatedConfigPath, configKey);

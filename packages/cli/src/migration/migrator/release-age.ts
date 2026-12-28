@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { detectNewline } from 'detect-newline';
 import { parse as parseIni } from 'ini';
 import { minimatch } from 'minimatch';
@@ -116,7 +116,7 @@ function runNpmConfig(projectPath: string, npm: string, args: Array<string>): st
   // npm knows every place that a config can come from. Without `--no-workspaces`, it refuses in a
   // project that sets `workspaces=true`, and without `--force` in one whose `devEngines` it
   // does not match.
-  const { status, stdout } = spawn.sync(npm, ['config', ...args, '--no-workspaces', '--force'], {
+  const { status, stdout } = spawnSync(npm, ['config', ...args, '--no-workspaces', '--force'], {
     cwd: projectPath,
     encoding: 'utf8',
     timeout: 10_000,
