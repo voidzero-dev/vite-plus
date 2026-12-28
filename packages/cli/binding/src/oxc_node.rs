@@ -6,8 +6,8 @@
 //! `import.meta.glob` calls oxc-node expanded, which `GlobMatcher` tests files against.
 
 use ::oxc_node::{
-    FrozenTsconfig, LoadContext, LoadFnOutput, OxcResolveOptions, ResolveContext, ResolveFnOutput,
-    WatchGlob,
+    FrozenTsconfig, LoadContext, LoadFnOutput, OxcResolveOptions, RequireOutput, ResolveContext,
+    ResolveFnOutput, WatchGlob,
 };
 use napi::{
     Either, Env, Result,
@@ -180,14 +180,6 @@ pub fn load<'env>(
     ::oxc_node::load(url, context, next_load, helper_module_name)
 }
 
-/// A file transformed for the CommonJS loader.
-#[napi(object, namespace = "oxcNode")]
-pub struct TransformOutput {
-    pub source: String,
-    /// The source map as a JSON string.
-    pub source_map: Option<String>,
-}
-
 #[napi(namespace = "oxcNode")]
 pub struct OxcTransformer {
     inner: ::oxc_node::OxcTransformer,
@@ -200,13 +192,15 @@ impl OxcTransformer {
         Self { inner: ::oxc_node::OxcTransformer::new(cwd, helper_module_name) }
     }
 
+    /// Compiles a file for the CommonJS loader. The source map leaves out the source where only
+    /// Node.js reads the map.
     #[napi]
-    pub fn transform(
+    pub fn transform_for_require(
         &self,
+        env: Env,
         path: String,
         source: Either<String, &[u8]>,
-    ) -> Result<TransformOutput> {
-        let output = self.inner.transform(path, source)?;
-        Ok(TransformOutput { source: output.source(), source_map: output.source_map() })
+    ) -> Result<RequireOutput> {
+        self.inner.transform_for_require(env, path, source)
     }
 }

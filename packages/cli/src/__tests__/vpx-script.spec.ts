@@ -409,12 +409,12 @@ describe('script hooks', () => {
     // `detect_runtime_syntax` runs from the binding's `module_exports` hook; without it,
     // `using` would be lowered to a helper on every version.
     const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
-    const { source } = transformer.transform(
+    const { code } = transformer.transformForRequire(
       path.join(tmpdir(), 'using.ts'),
       '{ using x = { [Symbol.dispose]() {} }; }',
     );
     const major = Number(process.versions.node.split('.')[0]);
-    expect(source.includes(`${HELPER_MODULE_NAME}/helpers/usingCtx`)).toBe(major < 24);
+    expect(code.includes(`${HELPER_MODULE_NAME}/helpers/usingCtx`)).toBe(major < 24);
   });
 
   it('resolves helper requires from this package and leaves other requests alone', () => {
@@ -499,10 +499,10 @@ describe('script hooks', () => {
   it('rejects a decorated field whose name the transform loses', () => {
     const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
     const compile = (element: string) =>
-      transformer.transform(
+      transformer.transformForRequire(
         '/project/user.ts',
         `const column: any = () => {}; const key = 'id'; class User { ${element} }`,
-      ).source;
+      ).code;
     const file = 'file:///project/user.ts';
 
     for (const field of ["@column 'first-name' = 1;", '@column "name";', "@column 'null' = 1;"]) {
@@ -653,10 +653,10 @@ const GLOB_PROJECT = {
 };
 function transformServer(dir: string): string {
   const file = path.join(dir, 'src/server.ts');
-  return new oxcNode.OxcTransformer(dir, HELPER_MODULE_NAME).transform(
+  return new oxcNode.OxcTransformer(dir, HELPER_MODULE_NAME).transformForRequire(
     file,
     readFileSync(file, 'utf8'),
-  ).source;
+  ).code;
 }
 
 describe('glob imports', () => {

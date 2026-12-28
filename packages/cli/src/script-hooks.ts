@@ -22,9 +22,6 @@ import type {
   LoaderHelpers,
   LoaderOptions,
 } from '../../../oxc-node/packages/core/loader.mjs';
-// oxc-node's own hooks and registration, bundled from the vendored source, so they match the
-// binding. They take the binding from `loaderOptions()`.
-import { isCompiledToCommonJs } from '../../../oxc-node/packages/core/loader.mjs';
 import type { WatchGlob } from '../../../oxc-node/packages/core/watch-report.mjs';
 import type { FrozenTsconfig, oxcNode } from '../binding/index.js';
 
@@ -295,30 +292,19 @@ const ignoreOptions =
 
 /**
  * What oxc-node's loader needs from Vite+, for each thread and entry. The Vite+ binding has the
- * functions of oxc-node's own one, with three differences: `createResolve()` and
- * `createLastResolve()` take no options, `OxcTransformer` has no `transformForRequire()`, and
- * `import.meta.glob` is always on. The code of both transforms goes through `rejectLostFieldName()`.
+ * functions of oxc-node's own one, with two differences: `createResolve()` and
+ * `createLastResolve()` take no options, and `import.meta.glob` is always on. The code of both
+ * transforms goes through `rejectLostFieldName()`.
  */
 export function loaderOptions(): Omit<LoaderOptions, 'addHook'> {
   const oxcNode = loadOxcNode();
   const binding: LoaderBinding = {
     ...oxcNode,
-    OxcTransformer: class {
-      readonly #transformer: InstanceType<OxcNodeBinding['OxcTransformer']>;
-
-      constructor(cwd: string, helperModuleName: string) {
-        this.#transformer = new oxcNode.OxcTransformer(cwd, helperModuleName);
-      }
-
-      transformForRequire(file: string, code: string) {
-        // The CommonJS loader gives the source of the load hook to `pirates`. To compile it again
-        // would lose the columns of its source map.
-        if (isCompiledToCommonJs(code)) {
-          return { code };
-        }
-        const { source, sourceMap } = this.#transformer.transform(file, code);
-        rejectLostFieldName(file, source);
-        return { code: source, map: sourceMap };
+    OxcTransformer: class extends oxcNode.OxcTransformer {
+      override transformForRequire(file: string, source: string) {
+        const output = super.transformForRequire(file, source);
+        rejectLostFieldName(file, output.code);
+        return output;
       }
     },
     createResolve: ignoreOptions(oxcNode.createResolve),

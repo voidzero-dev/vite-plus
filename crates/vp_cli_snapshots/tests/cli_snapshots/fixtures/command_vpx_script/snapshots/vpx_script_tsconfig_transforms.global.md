@@ -198,8 +198,8 @@ An instance field with a quoted name fails, because Oxc 0.164 loses the name
 
 Error: Failed to transform file://<workspace>/plain/quoted-field.ts: vpx does not support a standard decorator on an instance field with a quoted name, such as `@column 'first-name'`. Write the name in brackets: `@column ['first-name']`.
     at rejectLostFieldName (<repo>/packages/cli/dist/script-preload.cjs:1711:129)
-    at check (<repo>/packages/cli/dist/script-preload.cjs:1800:6)
-    at load (<repo>/packages/cli/dist/script-preload.cjs:1804:52)
+    at check (<repo>/packages/cli/dist/script-preload.cjs:1792:6)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:1796:52)
     at <repo>/packages/cli/dist/script-preload.cjs:1445:50
     at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1422:10)
     at load (<repo>/packages/cli/dist/script-preload.cjs:1445:18)
@@ -237,7 +237,7 @@ A parameter decorator without experimentalDecorators fails with an error that na
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:1803
+<repo>/packages/cli/dist/script-preload.cjs:1795
                                 const result = oxcNode.load(url, context, nextLoad, helperModuleName);
                                                        ^
 
@@ -251,7 +251,7 @@ Error: Failed to transform file://<workspace>/plain/parameter-decorator.ts:
  5 | }
    `----
   help: Parameter decorators require `experimentalDecorators` (legacy decorators).
-    at load (<repo>/packages/cli/dist/script-preload.cjs:1803:28)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:1795:28)
     at <repo>/packages/cli/dist/script-preload.cjs:1445:50
     at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1422:10)
     at load (<repo>/packages/cli/dist/script-preload.cjs:1445:18)
