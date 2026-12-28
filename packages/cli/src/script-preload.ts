@@ -18,11 +18,12 @@ import { addHook } from 'pirates';
 
 import { installRequire, registerInThread } from '../../../oxc-node/packages/core/loader.mjs';
 import { installSignalAck } from '../../../oxc-node/packages/core/signal-ack.mjs';
+import { canRegisterSyncHooks, hooksThreadLoadsSync } from './script-hooks-support.ts';
 import {
-  canRegisterSyncHooks,
-  hooksThreadLoadsSync,
+  hasThreadScriptConfig,
   isSupportedNodeVersion,
   loaderOptions,
+  loadOxcNode,
   SUPPORTED_NODE_RANGE,
   threadScriptConfig,
   unsupportedNodeHint,
@@ -43,8 +44,24 @@ if (workerThreads.isMainThread) {
 
 // Loaded after the version check so the native addon never loads on an
 // unsupported Node.js.
-const options = { ...loaderOptions(), addHook };
-const { binding } = options;
+const loader = loaderOptions();
+const { binding } = loader;
+
+// Node.js runs the hooks from the last one registered to the first, and then its own resolution.
+// No hook is older than these when this file is the first preload, so none has to see the files
+// that oxc-node finds, and Node.js does not resolve them again. The names are what can follow
+// `--require` or `--import`: this file, or `vite-plus/register`, which loads it. The bare name can
+// be another copy of the loader. A worker can run preloads of its parent that the binding does not
+// see.
+const runsLast =
+  workerThreads.isMainThread &&
+  !hasThreadScriptConfig() &&
+  loadOxcNode().isFirstPreload([
+    import.meta.filename,
+    new URL('./register.js', import.meta.url).href,
+    'vite-plus/register',
+  ]);
+const options = { ...loader, addHook, runsLast };
 
 // Pin this thread's config before its first transform or resolve. The ESM entry
 // passes the same choice to the off-thread hooks on older Node.js releases.
