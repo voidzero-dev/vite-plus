@@ -35,3 +35,31 @@ export default defineConfig({
 ```
 
 `vp lint` and `vp fmt` fail if they ignore every staged file passed to them, such as `vp fmt` when `package-lock.json` is the only matching file. Add `--no-error-on-unmatched-pattern` to both to prevent this. `vp check --fix` doesn't need it. With this option, a rule also passes without a check if the tool doesn't support the file type, so use another tool for such files.
+
+## Check the whole project after a config change
+
+`vp staged` passes only the staged files to your commands. A new lint rule in `vite.config.ts` can therefore break a file that you did not stage, and the commit still passes. To catch this, add a function after `vp check --fix`:
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+// A change to one of these files can affect every file in the project.
+const projectWide = /(^|\/)(vite\.config\.ts|tsconfig[^/]*\.json|pnpm-lock\.yaml)$/;
+
+export default defineConfig({
+  staged: {
+    '*': [
+      'vp check --fix',
+      (files) => (files.some((file) => projectWide.test(file)) ? 'vp check' : []),
+    ],
+  },
+});
+```
+
+The commands of an array run in order. After `vp check --fix` has fixed the staged files, the function gets their paths and returns the next command. `vp check` without paths checks the whole project. If the function returns an empty array, nothing else runs.
+
+Adjust the pattern to your project, for example to your lockfile. Also add the files that `vite.config.ts` imports, such as a file with shared lint rules.
+
+- Do not add `--fix` to the second command. It would also change files that you did not stage, and `vp staged` would add all changes in these files to the commit.
+- The second command reads the working tree. An error in an unstaged change therefore stops the commit too. Run `vp staged --hide-unstaged` in the hook to leave out unstaged changes. Untracked files are still checked.
+- `vp staged` does not list deleted files, so the function does not see a deleted `tsconfig.json`. Run `vp check` in CI to cover every case.
