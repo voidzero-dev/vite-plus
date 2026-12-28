@@ -464,7 +464,10 @@ describe('examplesInUse', () => {
     name: '.env.default',
     environment: 'default',
     use: 'selected',
-    variables: new Set(['APP_ENV', 'VITE_NAME']),
+    texts: new Map([
+      ['APP_ENV', 'default'],
+      ['VITE_NAME', 'Demo'],
+    ]),
   };
 
   beforeEach(() => {
@@ -509,15 +512,29 @@ describe('examplesInUse', () => {
     ['without a `@currentEnv`', ''],
     ['with an environment that only varlock knows', COMPUTED],
   ])('finds the file that an env file imports, %s', (_name, schema) => {
-    write({ '.env.schema': schema, '.env.default': 'APP_ENV=a\nVITE_NAME=b\n' });
+    write({ '.env.schema': schema, '.env.default': 'APP_ENV=default\nVITE_NAME=Demo\n' });
     write({ '.env.production': '# @import(./.env.default)\n# ---\n' });
     expect(inUse('.env.schema')).toEqual([{ ...example, use: 'import' }]);
     write({ '.env': '# @import(./.env.default)\n# ---\n' });
     expect(inUse('.env.schema', '.env.default', '.env')).toEqual([{ ...example, use: 'import' }]);
   });
 
+  it.each([
+    ['the import leaves out', '# @import(./.env.default, pick=[VITE_NAME])\n# ---\n'],
+    ['the env file sets itself', '# @import(./.env.default)\n# ---\nAPP_ENV=dev\nVITE_NAME=\n'],
+  ])('has no value for an item that %s', (_name, env) => {
+    write({ '.env.schema': '', '.env.default': 'APP_ENV=default\nVITE_NAME=Demo\n', '.env': env });
+    const texts = new Map([['VITE_NAME', 'Demo']]);
+    expect(inUse('.env.schema', '.env.default', '.env')).toEqual([
+      { ...example, use: 'import', texts },
+    ]);
+    // In production, the file gives this item its value.
+    write({ '.env.production': '# @import(./.env.default)\n# ---\n' });
+    expect(inUse('.env.schema')).toEqual([{ ...example, use: 'import' }]);
+  });
+
   it.skipIf(process.platform === 'win32')('finds the file that an env file links to', () => {
-    write({ '.env.schema': '', '.env.default': 'APP_ENV=a\nVITE_NAME=b\n' });
+    write({ '.env.schema': '', '.env.default': 'APP_ENV=default\nVITE_NAME=Demo\n' });
     fs.symlinkSync('.env.default', path.join(dir, '.env'));
     expect(inUse('.env.schema', '.env')).toEqual([{ ...example, use: 'link' }]);
   });

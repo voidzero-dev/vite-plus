@@ -150,9 +150,7 @@ export function defaultsNotes(
   for (const key of keys) {
     const sources = new Set([
       ...Array.from(texts.get(key)?.keys() ?? [], environmentOf),
-      ...selected.flatMap(({ environment, variables }) =>
-        variables.has(key) ? [environment] : [],
-      ),
+      ...selected.flatMap((example) => (example.texts.has(key) ? [example.environment] : [])),
     ]);
     const missing = names.filter((name) => !sources.has(name));
     // Each environment loads `.env` and `.env.local`.
@@ -266,10 +264,14 @@ export function secretWarnings(
   return warnings;
 }
 
-/** The warning about `files`, which Git has although they have the values of the secrets `keys`. */
+/**
+ * The warning about `files`, which Git has although they have the values of the secrets `keys`.
+ * The new schema has the values of `copied` too, as an `@example`.
+ */
 export function trackedSecretsWarning(
   files: ReadonlyArray<string>,
   keys: ReadonlyArray<string>,
+  copied: ReadonlyArray<string>,
 ): Array<string> {
   if (files.length === 0) {
     return [];
@@ -277,8 +279,12 @@ export function trackedSecretsWarning(
   const [have, file] = files.length === 1 ? ['has', 'file'] : ['have', 'files'];
   const [value, it, secret] =
     keys.length === 1 ? ['value', 'it', 'secret'] : ['values', 'them', 'secrets'];
+  const copies =
+    copied.length === 0
+      ? ''
+      : ` Also remove the \`@example\` of ${listed(shortened(copied))} from ${DOTENV_SCHEMA_FILE}, which has the same ${copied.length === 1 ? 'value' : 'values'}.`;
   return [
-    `Git does not ignore ${listed(files)}, which ${have} the ${value} of ${listed(shortened(keys))}. Add the ${file} to .gitignore, or keep the ${value} in a file that Git ignores. If a commit has ${it} already, also run \`git rm --cached ${files.join(' ')}\`, and replace the ${secret}.`,
+    `Git does not ignore ${listed(files)}, which ${have} the ${value} of ${listed(shortened(keys))}. Add the ${file} to .gitignore, or keep the ${value} in a file that Git ignores.${copies} If a commit has ${it} already, also run \`git rm --cached ${files.join(' ')}\`, and replace the ${secret}.`,
   ];
 }
 

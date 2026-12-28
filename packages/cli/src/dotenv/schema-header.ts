@@ -341,6 +341,8 @@ export interface SchemaImport {
   isWhole: boolean;
   /** Whether varlock always loads the file with the item `name`. A pattern in `pick` or `omit` does not count. */
   alwaysHas: (name: string) => boolean;
+  /** Whether varlock can load the file with the item `name`. */
+  canHave: (name: string) => boolean;
 }
 
 /** The names in the arguments `keys`, or in one that is a list, such as `[TOKEN, "APP_ENV"]`. */
@@ -365,6 +367,20 @@ function hasItem(
   return isWhole || itemList(picked ?? keys).includes(name);
 }
 
+/** Whether an import can have the item `name`. A pattern or a tag, such as `API_*`, can stand for each name. */
+function canHaveItem(
+  options: CallArguments['options'],
+  keys: ReadonlyArray<string>,
+  name: string,
+): boolean {
+  const omitted = options.get('omit');
+  if (omitted !== undefined) {
+    return !itemList(omitted).includes(name);
+  }
+  const others = itemList(options.get('pick') ?? keys);
+  return hasItem(options, keys, name) || others.some((other) => !/^\w*$/.test(other));
+}
+
 /** The imports in the header that varlock can load, also with a condition. */
 export function possibleImports(schema: string): Array<SchemaImport> {
   return importArguments(schema).flatMap(({ values: [target, ...keys], options }) => {
@@ -378,6 +394,7 @@ export function possibleImports(schema: string): Array<SchemaImport> {
           isWhole:
             keys.length === 0 && [...options.keys()].every((option) => option === 'allowMissing'),
           alwaysHas: (name) => condition === 'true' && hasItem(options, keys, name),
+          canHave: (name) => canHaveItem(options, keys, name),
         };
   });
 }

@@ -101,6 +101,12 @@ export function hasOwnValue(raw: string): boolean {
   return value.text !== '' && !isPlaceholder(value.text) && !refersToSecret(value);
 }
 
+/** Whether the `@example` of the item `key` in `schema` has the value of `raw`, a text in an env file. */
+export function hasExample(schema: string, key: string, raw: string): boolean {
+  const example = itemDecorators(schema).get(key)?.value('example');
+  return example !== undefined && readValue(example).text === readValue(raw).text;
+}
+
 /** The texts of the variable `key` in the env files. */
 function textsOf({ texts }: Pick<EnvFileValues, 'texts'>, key: string): Array<string> {
   return [...(texts.get(key)?.values() ?? [])];

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { NewSchema, SchemaFacts } from '../new-schema.ts';
-import { hasOwnValue, newSchema } from '../new-schema.ts';
+import { hasExample, hasOwnValue, newSchema } from '../new-schema.ts';
 import { itemValues, readValue } from '../schema-items.ts';
 
 const CLIENT_HEADER = `# This env file uses @env-spec - see https://varlock.dev/env-spec for more info
@@ -81,6 +81,28 @@ describe('hasOwnValue', () => {
     'changeme',
   ])('finds no secret in %j', (raw) => {
     expect(hasOwnValue(raw)).toBe(false);
+  });
+});
+
+describe('hasExample', () => {
+  it('compares a value with the `@example` of its item', () => {
+    const schema = [
+      'DB_USER=postgres',
+      '# @sensitive @example="your_password"',
+      'DB_PASSWORD=',
+      '# @example="dev-secret-1"',
+      'API_SECRET=',
+      `# @example='a"b' @sensitive`,
+      'QUOTED=',
+    ].join('\n');
+    expect(hasExample(schema, 'API_SECRET', 'dev-secret-1')).toBe(true);
+    expect(hasExample(schema, 'API_SECRET', '"dev-secret-1"')).toBe(true);
+    expect(hasExample(schema, 'QUOTED', `'a"b'`)).toBe(true);
+    // Another item has this value.
+    expect(hasExample(schema, 'DB_PASSWORD', 'postgres')).toBe(false);
+    expect(hasExample(schema, 'API_SECRET', 'dev-secret')).toBe(false);
+    expect(hasExample(schema, 'DB_USER', 'postgres')).toBe(false);
+    expect(hasExample(schema, 'OTHER', 'dev-secret-1')).toBe(false);
   });
 });
 

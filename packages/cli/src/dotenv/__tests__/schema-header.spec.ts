@@ -387,6 +387,25 @@ describe('possibleImports', () => {
     const [entry] = possibleImports(`# @import(./a/, ${options})\n# ---\nA=\n`);
     expect(entry.alwaysHas('APP_ENV')).toBe(isSure);
   });
+
+  it.each([
+    ['', true],
+    ['enabled=forEnv(test)', true],
+    ['pick=[TOKEN, "APP_ENV"], enabled=$IS_ON', true],
+    ['TOKEN, APP_ENV', true],
+    ['omit=[TOKEN]', true],
+    // A pattern or a tag can have it.
+    ['pick=[APP_*]', true],
+    ['pick=[#client]', true],
+    ['omit=[APP_*]', true],
+    ['pick=[TOKEN]', false],
+    ['TOKEN', false],
+    ['pick=[]', false],
+    ['omit=[TOKEN, APP_ENV]', false],
+  ])('knows whether an import with the options %j can have an item', (options, isPossible) => {
+    const [entry] = possibleImports(`# @import(./a/, ${options})\n# ---\nA=\n`);
+    expect(entry.canHave('APP_ENV')).toBe(isPossible);
+  });
 });
 
 describe('hasOtherImports', () => {

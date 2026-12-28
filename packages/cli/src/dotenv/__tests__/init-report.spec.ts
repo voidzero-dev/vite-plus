@@ -164,7 +164,7 @@ const EXAMPLE_IN_USE: ExampleInUse = {
   name: '.env.default',
   environment: 'default',
   use: 'selected',
-  variables: new Set(['A']),
+  texts: new Map([['A', '1']]),
 };
 
 describe('defaultsNotes with an example file that varlock loads too', () => {
@@ -277,13 +277,22 @@ describe('secretWarnings', () => {
 
 describe('trackedSecretsWarning', () => {
   it('names the files that Git has, and the secrets in them', () => {
-    expect(trackedSecretsWarning([], ['A'])).toEqual([]);
-    expect(trackedSecretsWarning(['.env'], ['API_KEY'])).toEqual([
+    expect(trackedSecretsWarning([], ['A'], [])).toEqual([]);
+    expect(trackedSecretsWarning(['.env'], ['API_KEY'], [])).toEqual([
       'Git does not ignore .env, which has the value of API_KEY. Add the file to .gitignore, or keep the value in a file that Git ignores. If a commit has it already, also run `git rm --cached .env`, and replace the secret.',
     ]);
-    expect(trackedSecretsWarning(['.env', '.env.production'], names(9))).toEqual([
+    expect(trackedSecretsWarning(['.env', '.env.production'], names(9), [])).toEqual([
       'Git does not ignore .env and .env.production, which have the values of K1, K2, K3, K4, K5, K6, and 3 more. Add the files to .gitignore, or keep the values in a file that Git ignores. If a commit has them already, also run `git rm --cached .env .env.production`, and replace the secrets.',
     ]);
+  });
+
+  it('names the secrets whose value the new schema has too', () => {
+    expect(trackedSecretsWarning(['.env.default'], ['API_KEY'], ['API_KEY'])).toEqual([
+      'Git does not ignore .env.default, which has the value of API_KEY. Add the file to .gitignore, or keep the value in a file that Git ignores. Also remove the `@example` of API_KEY from .env.schema, which has the same value. If a commit has it already, also run `git rm --cached .env.default`, and replace the secret.',
+    ]);
+    expect(trackedSecretsWarning(['.env.default'], ['A', 'B', 'C'], ['A', 'B'])[0]).toContain(
+      ' Also remove the `@example` of A and B from .env.schema, which has the same values. ',
+    );
   });
 });
 

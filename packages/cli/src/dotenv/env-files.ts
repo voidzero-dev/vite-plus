@@ -349,8 +349,33 @@ export interface ExampleInUse {
    * value, as from the shell.
    */
   use: 'selected' | 'import' | 'link' | 'uncertain';
-  /** The variables that have a value in the file. */
-  variables: ReadonlySet<string>;
+  /** The text behind the `=` of each variable to which the file can give its value. */
+  texts: ReadonlyMap<string, string>;
+}
+
+/** Whether `raw`, the text behind the `=` of an item, gives it a value. varlock takes none from `KEY=`. */
+function hasValue(raw = ''): boolean {
+  return readValue(raw).text !== '';
+}
+
+/** The use of an example file. `example` is its entry in the files that varlock can load. */
+function exampleUse(
+  example: PossibleFile | undefined,
+  wasLoaded: boolean,
+  isLinked: boolean,
+  isUnknown: boolean,
+): ExampleInUse['use'] | undefined {
+  const { isImport = true, isImported = false, isUncertain = true } = example ?? {};
+  if (!isImport && (!isUncertain || (!isImported && wasLoaded))) {
+    return 'selected';
+  }
+  if (isImported) {
+    return 'import';
+  }
+  if (isLinked) {
+    return 'link';
+  }
+  return isUnknown ? 'uncertain' : undefined;
 }
 
 /**
@@ -364,37 +389,34 @@ export function examplesInUse(
 ): Array<ExampleInUse> {
   const files = possibleFiles(schemaEntries(directory));
   const canSelect = files.some(({ schema }) => setsCurrentEnv(schema));
-  const useOf = (name: string): ExampleInUse['use'] | undefined => {
+  return examples.flatMap((name) => {
     const target = path.join(directory, name);
     const isExample = (file: string) =>
       isSamePath(file, target) && path.basename(file).toLowerCase() === name.toLowerCase();
-    const example = files.find(({ file }) => isExample(file));
-    if (example !== undefined && !example.isImport) {
-      const { isImported, isUncertain } = example;
-      if (!isUncertain || (!isImported && loaded.some(isExample))) {
-        return 'selected';
-      }
-    }
-    if (example?.isImported === true) {
-      return 'import';
-    }
     const isTarget = !fs.lstatSync(target).isSymbolicLink();
-    if (isTarget && files.some(({ file }) => !isExample(file) && isSamePath(file, target))) {
-      return 'link';
-    }
-    return canSelect && SELECTABLE.test(name) ? 'uncertain' : undefined;
-  };
-  return examples.flatMap((name) => {
-    const use = useOf(name);
+    const isLinked =
+      isTarget && files.some(({ file }) => !isExample(file) && isSamePath(file, target));
+    const example = files.find(({ file }) => isExample(file));
+    const isUnknown = canSelect && SELECTABLE.test(name);
+    const use = exampleUse(example, loaded.some(isExample), isLinked, isUnknown);
     if (use === undefined) {
       return [];
     }
-    const values = itemValues(readText(path.join(directory, name)));
-    const variables = Array.from(values).flatMap(([key, raw]) =>
-      readValue(raw).text === '' ? [] : [key],
+    // An env file that sets an item itself does not take the one of its import.
+    const imports = files.flatMap(({ file, schema }) => {
+      const values = itemValues(schema);
+      return possibleImports(schema).flatMap((entry) =>
+        isExample(importedEntry(file, entry.path).file)
+          ? [(key: string) => entry.canHave(key) && !hasValue(values.get(key))]
+          : [],
+      );
+    });
+    const texts = Array.from(itemValues(readText(target))).filter(
+      ([key, raw]) =>
+        hasValue(raw) && (use !== 'import' || imports.some((canGive) => canGive(key))),
     );
     const environment = name.replace(/^\.env\.(.+?)(?:\.local)?$/, '$1');
-    return [{ name, environment, use, variables: new Set(variables) }];
+    return [{ name, environment, use, texts: new Map(texts) }];
   });
 }
 

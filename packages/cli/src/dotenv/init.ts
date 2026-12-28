@@ -15,7 +15,7 @@ import { errorMsg, log, passMsg } from '../utils/terminal.ts';
 import { changedItems } from './changed-values.ts';
 import { reportLoad, withSummary } from './check.ts';
 import { namesInCode } from './code-names.ts';
-import type { EnvFiles, EnvFileValues, RunVarlock } from './env-files.ts';
+import type { EnvFiles, EnvFileValues, ExampleInUse, RunVarlock } from './env-files.ts';
 import {
   environmentsOf,
   examplesInUse,
@@ -55,7 +55,7 @@ import {
 } from './init-report.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { loadedPaths } from './integration.ts';
-import { hasOwnValue, newSchema } from './new-schema.ts';
+import { hasExample, hasOwnValue, newSchema } from './new-schema.ts';
 import type { TsconfigIncludeResult } from './project-setup.ts';
 import {
   ignoreInFormatter,
@@ -575,19 +575,35 @@ function checkGit({ cwd, report }: InitContext, files: EnvFiles): void {
   }
 }
 
-/** Say which files with a value of one of `secrets` Git has. `checkGit` names the local files. */
+/** Say which files with a value of one of `secrets` Git has. `examples` can have such a value too. */
 function reportTrackedSecrets(
   { cwd, report }: InitContext,
   secrets: ReadonlyArray<string>,
   { texts }: EnvFileValues,
+  examples: ReadonlyArray<ExampleInUse>,
+  schema: string,
 ): void {
-  const filesOf = (key: string) =>
-    [...(texts.get(key) ?? [])].flatMap(([name, raw]) =>
-      hasOwnValue(raw) && !name.endsWith('.local') ? [name] : [],
+  const valuesOf = (key: string): Array<{ name: string; raw: string }> => {
+    // `checkGit` names the local files.
+    const inEnvFiles = [...(texts.get(key) ?? [])].filter(([name]) => !name.endsWith('.local'));
+    // Without a load of the file, its secrets are examples.
+    const inExamples = examples.flatMap(({ name, use, texts: own }): Array<[string, string]> => {
+      const raw = own.get(key);
+      return raw === undefined || use === 'uncertain' ? [] : [[name, raw]];
+    });
+    return [...inEnvFiles, ...inExamples].flatMap(([name, raw]) =>
+      hasOwnValue(raw) ? [{ name, raw }] : [],
     );
-  const files = visibleFiles(cwd, [...new Set(secrets.flatMap(filesOf))].toSorted());
-  const keys = secrets.filter((key) => filesOf(key).some((name) => files.includes(name)));
-  report.warnings.push(...trackedSecretsWarning(files, keys));
+  };
+  const names = secrets.flatMap((key) => valuesOf(key).map(({ name }) => name));
+  const files = visibleFiles(cwd, [...new Set(names)].toSorted());
+  const visibleValues = (key: string) => valuesOf(key).filter(({ name }) => files.includes(name));
+  const keys = secrets.filter((key) => visibleValues(key).length > 0);
+  // Git gets the schema too, which has the values of the example file as an `@example`.
+  const copied = keys.filter((key) =>
+    visibleValues(key).some(({ raw }) => hasExample(schema, key, raw)),
+  );
+  report.warnings.push(...trackedSecretsWarning(files, keys, copied));
 }
 
 /** Say when the Vite commands or a framework do not load the schema, which then checks nothing there. */
@@ -837,12 +853,14 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
   if (clientApp) {
     report.warnings.push(...secretWarnings(exposures, env, publicPrefixes));
   }
+  const inUse = examplesInUse(cwd, files, loadedPaths(graph));
   reportTrackedSecrets(
     context,
     exposures.flatMap(([key, exposure]) => (exposure === 'sensitive' ? [key] : [])),
     env,
+    inUse,
+    schema,
   );
-  const inUse = examplesInUse(cwd, files, loadedPaths(graph));
   report.notes.push(
     ...copiedValuesNote(created.copied),
     ...exampleValuesNote(created.moved.filter(isItem), created.removed.filter(isItem)),
