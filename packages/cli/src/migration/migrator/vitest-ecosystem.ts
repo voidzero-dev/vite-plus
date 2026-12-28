@@ -3,8 +3,7 @@ import path from 'node:path';
 
 import { isMap } from 'yaml';
 
-import type { PackageManager } from '../../types/index.ts';
-import type { WorkspacePackage } from '../../types/index.ts';
+import type { PackageManager, WorkspacePackage } from '../../types/index.ts';
 import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
 import {
   VITEST_VERSION,
@@ -30,7 +29,6 @@ import type {
   PackageJsonDependencyField,
   PnpmPeerDependencyRules,
 } from './shared.ts';
-import { lookupSetting } from './shared.ts';
 import {
   LEGACY_WRAPPER_FALLBACK_VERSIONS,
   PROVIDER_OVERRIDE_DROP_NAMES,
@@ -38,6 +36,7 @@ import {
   VITEST_BROWSER_DEP_NAMES,
   VITEST_IS_MANAGED_OVERRIDE,
   isPlainRecord,
+  lookupSetting,
   pnpmOverrideKey,
   vitePeerDependencyRuleRequired,
 } from './shared.ts';

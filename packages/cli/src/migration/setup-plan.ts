@@ -2,8 +2,7 @@ import { styleText } from 'node:util';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
-import type { PackageManager } from '../types/index.ts';
-import type { WorkspacePackage } from '../types/index.ts';
+import type { PackageManager, WorkspacePackage } from '../types/index.ts';
 import {
   detectAgentConflicts,
   detectExistingAgentTargetPaths,
