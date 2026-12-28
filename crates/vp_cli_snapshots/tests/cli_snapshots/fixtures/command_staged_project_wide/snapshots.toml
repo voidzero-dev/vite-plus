@@ -1,0 +1,20 @@
+[[case]]
+name = "command_staged_project_wide"
+vp = ["local", "global"]
+comment = "A function after `vp check --fix` checks the whole project when a staged file can affect every file."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "-m", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "src/a.js", "export   const a = 2\n"], snapshot = false },
+  { argv = ["git", "add", "src/a.js"], snapshot = false },
+  { argv = ["vp", "staged"], comment = "A source file starts only `vp check --fix`." },
+  { argv = ["vpt", "write-file", "src/a.js", "export   const a = 3\n"], snapshot = false },
+  { argv = ["vpt", "replace-file-content", "vite.config.ts", "'no-console': 'off'", "'no-console': 'error'"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["vp", "staged"], comment = "The staged rule fails in src/b.js, which is not staged.", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "src/b.js", "export const b = 1;\n"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["vp", "staged"], comment = "The project check runs after the fixes, so the unformatted src/a.js passes." },
+  { argv = ["git", "show", ":src/a.js"], comment = "The fix is staged." },
+]
