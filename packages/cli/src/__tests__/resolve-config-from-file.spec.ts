@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
-import { mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -17,7 +16,7 @@ const exec = promisify(execFile);
 
 beforeEach(() => {
   // Resolve symlinks (macOS /var -> /private/var) to match path.resolve behavior
-  tempDir = fs.realpathSync(mkdtempSync(path.join(tmpdir(), 'vite-config-from-file-test-')));
+  tempDir = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'vite-config-from-file-test-')));
 });
 
 afterEach(async () => {

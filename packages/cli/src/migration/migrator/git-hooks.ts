@@ -45,7 +45,6 @@ import {
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, KeptOxcTools } from './shared.ts';
-import { rewriteScriptMap } from './shared.ts';
 import {
   getCommandStartIndex,
   infoMigration,
@@ -53,6 +52,7 @@ import {
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
   removeReplacedDevDependency,
+  rewriteScriptMap,
   SHELL_STATE_COMMANDS,
   warnMigration,
 } from './shared.ts';
