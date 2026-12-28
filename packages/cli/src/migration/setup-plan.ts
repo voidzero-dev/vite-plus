@@ -52,13 +52,13 @@ async function collectGitHooksDecision(
   options: MigrationOptions,
   packages: ReadonlyArray<WorkspacePackage> = [],
 ): Promise<boolean> {
-  const hasExistingHooks = options.hooks === undefined && hasExistingViteHooksPolicy(rootDir);
-  if (hasExistingHooks && isViteHooksSetupComplete(rootDir)) {
+  if (options.hooks === undefined && isViteHooksSetupComplete(rootDir)) {
     log(`${muted('•')} Git hooks already configured, skipping`);
     return false;
   }
 
   // Existing hook files opt into setup; preflight still protects their policy.
+  const hasExistingHooks = options.hooks === undefined && hasExistingViteHooksPolicy(rootDir);
   if (!hasExistingHooks && !(await promptGitHooks(options))) {
     return false;
   }
