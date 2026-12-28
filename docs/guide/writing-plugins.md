@@ -45,7 +45,7 @@ Add `vite` to both fields. The `devDependencies` entry is the alias of Vite+ cor
 {
   "name": "vite-plugin-hello",
   "peerDependencies": {
-    "vite": "^7.0.0 || ^8.0.0"
+    "vite": "^8.0.0"
   },
   "devDependencies": {
     "vite": "catalog:",
@@ -58,7 +58,7 @@ Add `vite` to both fields. The `devDependencies` entry is the alias of Vite+ cor
 {
   "name": "vite-plugin-hello",
   "peerDependencies": {
-    "vite": "^7.0.0 || ^8.0.0"
+    "vite": "^8.0.0"
   },
   "devDependencies": {
     "vite": "npm:@voidzero-dev/vite-plus-core@<core-version>",
@@ -301,7 +301,7 @@ vp pm pack
 Then install the tarball in a project outside the repository that does not use Vite+:
 
 ```bash
-npm install -D vite@7 ../vite-plugin-hello/vite-plugin-hello-0.0.0.tgz
+npm install -D vite ../vite-plugin-hello/vite-plugin-hello-0.0.0.tgz
 npx vite build
 ```
 
