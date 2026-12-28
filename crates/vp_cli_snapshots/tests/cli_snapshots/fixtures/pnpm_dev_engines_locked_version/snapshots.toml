@@ -58,7 +58,10 @@ steps = [
   { argv = ["vp", "add", "is-number", "--no-lockfile"], comment = "vp add passes the flag to pnpm" },
   { argv = ["pnpm", "install", "--pm-on-fail=ignore"], comment = "--pm-on-fail overrides the download policy of devEngines" },
   { argv = ["pnpm", "dlx", "lockfile-probe"], comment = "pnpm does not switch for dlx" },
-  { argv = ["vpx", "lockfile-probe"], comment = "the dlx fallback of vpx does not switch" },
+  { argv = ["vpx", "lockfile-probe"], comment = "the dlx fallback of vpx does not switch", interactions = [
+    { expect-milestone = "text:vpx-download:ready" },
+    { write-line = "y" },
+  ] },
   { argv = ["pnpm", "run", "build", "--no-lockfile"], comment = "a flag after the script name belongs to the script, so pnpm switches to 12.7.0" },
   { argv = ["pnpm", "build", "--no-lockfile"], comment = "pnpm runs a word that is not a command as a script, so the flag belongs to the script also" },
   { argv = ["pnpm", "--no-lockfile", "build"], comment = "before the script name, the flag belongs to pnpm" },
@@ -181,7 +184,10 @@ steps = [
   { argv = ["pnpm", "install", "--offline", "--no-lockfile"], comment = "the pnpm shim runs the installed 12.28.0" },
   { argv = ["vp", "env", "exec", "--node", "22.23.4", "pnpm", "install", "--offline", "--no-lockfile"], comment = "a selected Node.js version keeps the flags of the pnpm command" },
   { argv = ["vp", "env", "exec", "--node", "22.23.4", "pnpm", "dlx", "lockfile-probe"], comment = "the same applies to pnpm dlx" },
-  { argv = ["vpx", "lockfile-probe"], comment = "pnpm does not switch for dlx, so vpx runs the installed 12.28.0" },
+  { argv = ["vpx", "lockfile-probe"], comment = "pnpm does not switch for dlx, so vpx runs the installed 12.28.0", interactions = [
+    { expect-milestone = "text:vpx-download:ready" },
+    { write-line = "y" },
+  ] },
   { argv = ["pnpm", "-C", "docs", "install", "--offline"], comment = "docs is a different project without a lockfile" },
   { argv = ["pnpm", "config", "get", "registry"], comment = "a config query does not need the locked version" },
   { argv = ["vp", "pm", "config", "get", "registry"], comment = "vp pm config does not need it also" },

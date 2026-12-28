@@ -1,0 +1,41 @@
+[[case]]
+name = "vpx_asks_before_download"
+vp = "global"
+local-registry = true
+steps = [
+  { argv = ["vpx", "vp-test-echo", "hello"], comment = "Return alone declines", continue-on-failure = true, interactions = [
+    { expect-milestone = "text:vpx-download:ready" },
+    { write-line = "" },
+  ] },
+  { argv = ["vpx", "-s", "vp-test-echo", "hello"], comment = "yes covers this run only", interactions = [
+    { expect-milestone = "text:vpx-download:ready" },
+    { write-line = "yes" },
+  ] },
+  { argv = ["vpx", "-s", "vp-test-echo", "hello"], comment = "always runs the package and saves the answer", interactions = [
+    { expect-milestone = "text:vpx-download:ready" },
+    { write-line = "always" },
+  ] },
+  { argv = ["vpx", "-s", "vp-test-echo", "hello"], comment = "No question after always" },
+]
+
+[[case]]
+name = "vpx_never_downloads"
+vp = "global"
+local-registry = true
+steps = [
+  { argv = ["vpx", "vp-test-echo", "hello"], comment = "never saves the answer", continue-on-failure = true, interactions = [
+    { expect-milestone = "text:vpx-download:ready" },
+    { write-line = "never" },
+  ] },
+  { argv = ["vpx", "vp-test-echo", "hello"], comment = "The next run fails without a question", continue-on-failure = true },
+  { argv = ["vpx", "-s", "vp-test-echo@1.0.0", "hello"], comment = "A version asks for a download" },
+  { argv = ["vp", "dlx", "-s", "vp-test-echo", "hello"], comment = "So does vp dlx" },
+]
+
+[[case]]
+name = "vpx_refuses_download_without_terminal"
+vp = "global"
+steps = [
+  { argv = ["vpx", "vp-test-echo", "hello"], tty = false, comment = "Nobody can answer without a terminal", continue-on-failure = true },
+  { argv = ["vpx", "vp-test-echo", "hello"], envs = [["CI", "true"]], comment = "CI can have a terminal, but nobody answers there either", continue-on-failure = true },
+]

@@ -58,14 +58,14 @@ All flags must come before positional arguments (like `npx`).
 
 **Options:**
 
-- `--package, -p <name>`: Specifies which package(s) to install if not found locally. Can be specified multiple times.
+- `--package, -p <name>`: Specifies which package(s) to download. Can be specified multiple times.
 - `--shell-mode, -c`: Executes the command within a shell environment (`/bin/sh` on UNIX, `cmd.exe` on Windows).
 - `--silent, -s`: Suppresses all output except the executed command's output.
 
 ### Usage Examples
 
 ```bash
-# Run locally installed binary (or download if not found)
+# Run locally installed binary (or ask to download it)
 vpx eslint .
 
 # Run specific version (always remote — version doesn't match local)
@@ -98,7 +98,7 @@ When `vpx` is invoked:
 3. **Check system PATH** (excluding vite-plus bin directory)
    - Filters out `<BIN>/` to avoid finding vite-plus shims
    - Finds commands like `git`, `cargo`, etc. without downloading
-4. **Fall back to remote download** via `vp dlx` behavior (remote download via detected package manager)
+4. **Fall back to remote download** via `vp dlx` behavior (remote download via detected package manager), if the user allows it (see [Download Confirmation](#download-confirmation))
 
 Before executing any found binary, `vpx` prepends all `node_modules/.bin` directories (from cwd upward) to PATH so that sub-processes also resolve local binaries first.
 
@@ -120,7 +120,7 @@ Before executing any found binary, `vpx` prepends all `node_modules/.bin` direct
 
 - **`vpx eslint .`** — "Run eslint, preferring my local version"
 - **`vp dlx create-vue my-app`** — "Download and run create-vue from the registry"
-- **`vpx create-vue my-app`** — Same as `vp dlx` in practice, since `create-vue` is never installed locally
+- **`vpx create-vue my-app`** — Same as `vp dlx` after a confirmation, since `create-vue` is never installed locally
 
 ## Binary Implementation
 
@@ -164,14 +164,24 @@ On Windows, `vpx.exe` is a trampoline executable (consistent with existing `node
 | Global lookup       | Checks npm global installs                 | Checks vp global packages (`vp install -g`) |
 | PATH lookup         | Checks system PATH                         | Checks system PATH (excluding `<BIN>/`)     |
 | Remote fallback     | Download to npm cache                      | Delegate to `vp dlx` (uses detected PM)     |
-| Confirmation prompt | Prompts before installing unknown packages | Auto-confirms (like `vp dlx` with `--yes`)  |
+| Confirmation prompt | Prompts before installing unknown packages | Same, and the answer can be saved           |
 | `--package` flag    | Specifies additional packages              | Same                                        |
 | Shell mode (`-c`)   | Runs in shell with packages in PATH        | Same                                        |
 | Cache               | npm cache                                  | Package manager's cache (via `vp dlx`)      |
 
-### Key Difference: Auto-confirm
+### Download Confirmation
 
-`npx` prompts the user before downloading unknown packages. `vpx` always auto-confirms (aligns with `vp dlx` behavior and pnpm's approach). This avoids inconsistent behavior across package managers.
+`npx` prompts the user before downloading unknown packages, but it downloads them without a prompt in CI or without a terminal. A mistyped name can be the name of a malicious package, so `vpx` downloads a package that is not installed only if the user allows it. The `vpxDownload` setting in `<CONFIG>/config.json` controls this:
+
+| Value           | In a terminal                                      | In CI or without a terminal |
+| --------------- | -------------------------------------------------- | --------------------------- |
+| `ask` (default) | Asks with `yes`, `no` (default), `always`, `never` | Fails                       |
+| `allow`         | Downloads                                          | Downloads                   |
+| `deny`          | Fails                                              | Fails                       |
+
+`always` saves `allow` and `never` saves `deny`. The error names `vp dlx <pkg>`, which always downloads.
+
+A version, `--package`, `--shell-mode`, and a path to a package directory name what to run, so they go to `vp dlx` without a question. The project-local `vpx` bin never downloads a package by name alone, so the setting does not apply to it.
 
 ## Design Decisions
 
@@ -342,14 +352,14 @@ Arguments:
   [args...]        Arguments to pass to the command
 
 Options:
-  -p, --package <NAME>  Package(s) to install if not found locally
+  -p, --package <NAME>  Package(s) to download
   -c, --shell-mode      Execute the command within a shell environment
   -s, --silent          Suppress all output except the command's output
   -h, --help            Print help
 
 Examples:
-  vpx eslint .                                           # Run local eslint (or download)
-  vpx create-vue my-app                                  # Download and run create-vue
+  vpx eslint .                                           # Run local eslint (or ask to download it)
+  vpx create-vue@latest my-app                           # Download and run create-vue
   vpx typescript@5.5.4 tsc --version                     # Run specific version
   vpx -p cowsay -c 'echo "hi" | cowsay'                  # Shell mode with package
 ```
@@ -374,16 +384,24 @@ Examples:
 ```bash
 $ vpx some-tool --version
 # Not found in node_modules/.bin, global packages, or PATH
+`some-tool` is not installed. Download it from npm and run it? (yes/No/always/never): yes
 # Falls back to remote download via vp dlx
-Running: pnpm dlx some-tool --version
 some-tool v1.2.3
+```
+
+Without a terminal, or with `"vpxDownload": "deny"`:
+
+```bash
+$ vpx some-tool --version
+error: vpx: 'some-tool' is not installed
+note: Add it to devDependencies, or run `vp dlx some-tool` to download and run it.
 ```
 
 ### No package.json
 
 ```bash
 $ cd /tmp
-$ vpx cowsay hello
+$ vpx cowsay@latest hello
 # No package.json — vpx delegates to vp dlx, which falls back to npx
  _______
 < hello >
@@ -401,7 +419,7 @@ $ vpx cowsay hello
 
 ```bash
 $ vpx non-existent-package-xyz
-# Not found anywhere, remote download also fails
+# Not found anywhere, and after the confirmation the remote download also fails
 Running: pnpm dlx non-existent-package-xyz
  ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND  No package.json was found
 Exit code: 1
@@ -415,7 +433,7 @@ Exit code: 1
 
 3. **PATH lookup excludes vite-plus shims**: The PATH search filters out `<BIN>/` to prevent `vpx` from finding itself or other managed shims.
 
-4. **Auto-confirm for remote**: When falling back to remote download, `vpx` auto-confirms (like `vp dlx`). This means unknown packages are downloaded without prompting — consistent with `vp dlx` behavior.
+4. **Confirmation for remote**: Before falling back to remote download, `vpx` asks the user, and it fails if nobody can answer. A mistyped name or a hallucinated one does not run code from the registry by accident.
 
 5. **Version pinning**: Specifying an explicit version (e.g., `vpx eslint@9`) bypasses all local resolution and always downloads from the registry, ensuring the exact requested version is used.
 
@@ -446,6 +464,8 @@ vpx --workspace=app eslint .    # Look in app's node_modules first
 vpx --prefer-local eslint .     # Only use local, never download
 vpx --prefer-remote eslint .    # Always download, ignore local
 ```
+
+`"vpxDownload": "deny"` covers the first mode for all runs, and `vp dlx` covers the second.
 
 ## Conclusion
 

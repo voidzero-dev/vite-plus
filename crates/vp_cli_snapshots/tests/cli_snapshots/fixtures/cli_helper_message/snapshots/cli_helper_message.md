@@ -401,7 +401,7 @@ Arguments:
   [args...]        Arguments to pass to the command or script
 
 Options:
-  -p, --package <NAME>  Package(s) to install if not found locally
+  -p, --package <NAME>  Package(s) to download
   -c, --shell-mode      Execute the command within a shell environment
   -s, --silent          Suppress all output except the command's output
       --tsconfig <PATH> tsconfig.json to use when running a script
@@ -410,9 +410,12 @@ Options:
 
 Before a script, --watch reruns it when a file it uses changes (see `vpx --watch --help`).
 
+If a package is not installed, vpx asks before it downloads it. A version, --package, or
+--shell-mode downloads without asking.
+
 Examples:
-  vpx eslint .                           # Run local eslint (or download)
-  vpx create-vue my-app                  # Download and run create-vue
+  vpx eslint .                           # Run local eslint (or ask to download it)
+  vpx create-vue@latest my-app           # Download and run create-vue
   vpx oxlint@1.85.0 --version            # Run specific version
   vpx -p cowsay -c 'echo "hi" | cowsay'  # Shell mode with package
   vpx ./scripts/seed.ts --dry-run        # Run a TypeScript script

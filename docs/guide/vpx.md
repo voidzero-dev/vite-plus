@@ -22,7 +22,7 @@ The other commands give stricter control over where a binary comes from:
 vpx [options] <pkg[@version]> [args...]
 ```
 
-`vpx` looks for the binary in local `node_modules/.bin` directories, Vite+-managed global packages, and the system `PATH`, in that order. If none has it, `vpx` downloads the package and runs it via `vp dlx`. With `pkg@version`, `--package/-p`, or `--shell-mode`, it runs via `vp dlx` directly.
+`vpx` looks for the binary in local `node_modules/.bin` directories, Vite+-managed global packages, and the system `PATH`, in that order. If none has it, `vpx` [asks before it downloads the package](#download-confirmation) and runs it via `vp dlx`. With `pkg@version`, `--package/-p`, or `--shell-mode`, it runs via `vp dlx` directly.
 
 ### Options
 
@@ -34,7 +34,7 @@ vpx [options] <pkg[@version]> [args...]
 
 ```bash
 vpx eslint .
-vpx create-vue my-app
+vpx create-vue@latest my-app
 vpx oxlint@1.85.0 --version
 vpx -p cowsay -c 'echo "hi" | cowsay'
 ```
@@ -44,6 +44,34 @@ Package managers and `vp run` put `node_modules/.bin` first on `PATH`, so `packa
 ```
 error: vpx: 'eslint' is not installed in node_modules
 note: Add it to devDependencies, or run `vp dlx eslint` to download and run it.
+```
+
+### Download Confirmation
+
+A mistyped name can be the name of another package on npm. So the global `vpx` asks before it downloads a package that is not installed:
+
+```
+$ vpx cowsay hello
+`cowsay` is not installed. Download it from npm and run it? (yes/No/always/never):
+```
+
+`yes` and `no` apply to this run. `always` and `never` also save the answer as `vpxDownload` in `config.json`, in the [config directory of Vite+](/guide/global-cli#vp-home):
+
+```json [config.json]
+{
+  "vpxDownload": "allow"
+}
+```
+
+- `"ask"` (default) asks in a terminal. In CI, or without a terminal, `vpx` fails instead of downloading.
+- `"allow"` downloads without asking.
+- `"deny"` fails without asking.
+
+`vp dlx`, `pkg@version`, `--package/-p`, and `--shell-mode` ask for a download, so they never need a confirmation. Use one of them in CI:
+
+```bash
+vp dlx cowsay hello
+vpx cowsay@latest hello
 ```
 
 ## Running Scripts

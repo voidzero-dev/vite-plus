@@ -5,7 +5,10 @@
 //! 1. Local `node_modules/.bin` (walk up from cwd)
 //! 2. Global vp packages (installed via `vp install -g`)
 //! 3. System PATH (excluding vite-plus bin directory)
-//! 4. Remote download via `vp dlx`
+//! 4. Remote download via `vp dlx`, if the user allows it (see [`allow_download`])
+//!
+//! A version (`vpx eslint@9`), `--package`, or `--shell-mode` asks for a download, so it
+//! goes to `vp dlx` directly.
 //!
 //! An explicit path (`vpx ./tools/deploy.sh`) names its own program, so it skips the
 //! lookups by name: a file runs, and a package directory goes to `vp dlx`.
@@ -13,11 +16,17 @@
 //! A script file (`vpx ./seed.ts`) or leading Node.js options run Node.js with
 //! the script loader instead; see [`super::vpx_script`].
 
-use vp_shared::{PrependOptions, ToolPathEnv, exit_code_from_status, output};
+use std::io::Write;
+
+use vp_shared::{PrependOptions, ToolPathEnv, env_vars, exit_code_from_status, output};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
-use super::vpx_script;
-use crate::{commands::env::config, shim::dispatch};
+use super::{shell::abbreviate_home_path, vpx_script};
+use crate::{
+    commands::env::config::{self, VpxDownload},
+    error::Error,
+    shim::dispatch,
+};
 
 /// Parsed vpx flags.
 #[derive(Debug, Default)]
@@ -49,7 +58,7 @@ Arguments:
   [args...]        Arguments to pass to the command or script
 
 Options:
-  -p, --package <NAME>  Package(s) to install if not found locally
+  -p, --package <NAME>  Package(s) to download
   -c, --shell-mode      Execute the command within a shell environment
   -s, --silent          Suppress all output except the command's output
       --tsconfig <PATH> tsconfig.json to use when running a script
@@ -58,9 +67,12 @@ Options:
 
 Before a script, --watch reruns it when a file it uses changes (see `vpx --watch --help`).
 
+If a package is not installed, vpx asks before it downloads it. A version, --package, or
+--shell-mode downloads without asking.
+
 Examples:
-  vpx eslint .                           # Run local eslint (or download)
-  vpx create-vue my-app                  # Download and run create-vue
+  vpx eslint .                           # Run local eslint (or ask to download it)
+  vpx create-vue@latest my-app           # Download and run create-vue
   vpx oxlint@1.85.0 --version            # Run specific version
   vpx -p cowsay -c 'echo \"hi\" | cowsay'  # Shell mode with package
   vpx ./scripts/seed.ts --dry-run        # Run a TypeScript script
@@ -209,6 +221,18 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
             let cmd_args: Vec<String> = positional[1..].to_vec();
             return crate::shim::exec::exec_tool(&path_bin, &cmd_args, child_env);
         }
+
+        // A path to a package directory names its source, as a version does.
+        if !is_path {
+            match allow_download(cmd_spec).await {
+                Ok(true) => {}
+                Ok(false) => return 1,
+                Err(e) => {
+                    output::error(&format!("vpx: {e}"));
+                    return 1;
+                }
+            }
+        }
     }
 
     // 4. Fall back to dlx (remote download)
@@ -234,6 +258,77 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
         }
     })
     .await
+}
+
+/// Whether `vpx` may download `spec`, which is not installed. A mistyped name can be the
+/// name of another package, so by default the user decides.
+async fn allow_download(spec: &str) -> Result<bool, Error> {
+    let mut settings = config::load_config().await?;
+    let config_path =
+        abbreviate_home_path(&config::get_config_path()?, &vp_shared::EnvConfig::get().user_home);
+
+    let answer = match settings.vpx_download {
+        VpxDownload::Allow => return Ok(true),
+        VpxDownload::Ask if crate::can_ask_on_stderr() => ask_to_download(spec),
+        setting => {
+            output::error(&format!("vpx: '{spec}' is not installed"));
+            if setting == VpxDownload::Deny {
+                output::note(&format!("\"vpxDownload\" is \"deny\" in {config_path}."));
+            }
+            output::note(&format!(
+                "Add it to devDependencies, or run `vp dlx {spec}` to download and run it."
+            ));
+            return Ok(false);
+        }
+    };
+
+    let (allowed, saved) = match answer {
+        DownloadAnswer::Yes => (true, None),
+        DownloadAnswer::No => (false, None),
+        DownloadAnswer::Always => (true, Some((VpxDownload::Allow, "allow"))),
+        DownloadAnswer::Never => (false, Some((VpxDownload::Deny, "deny"))),
+    };
+    if let Some((setting, name)) = saved {
+        settings.vpx_download = setting;
+        config::save_config(&settings).await?;
+        output::note(&format!("Saved \"vpxDownload\": \"{name}\" in {config_path}."));
+    }
+    Ok(allowed)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DownloadAnswer {
+    Yes,
+    No,
+    Always,
+    Never,
+}
+
+fn parse_download_answer(input: &str) -> DownloadAnswer {
+    let is = |words: &[&str]| words.iter().any(|word| input.trim().eq_ignore_ascii_case(word));
+    if is(&["y", "yes"]) {
+        DownloadAnswer::Yes
+    } else if is(&["a", "always"]) {
+        DownloadAnswer::Always
+    } else if is(&["never"]) {
+        DownloadAnswer::Never
+    } else {
+        DownloadAnswer::No
+    }
+}
+
+/// Ask on stderr, so that stdout has only the output of the command.
+fn ask_to_download(spec: &str) -> DownloadAnswer {
+    let package = console::style(format!("`{spec}`")).for_stderr().blue().bright();
+    eprint!("{package} is not installed. Download it from npm and run it? (yes/No/always/never): ");
+    if std::io::stderr().flush().is_err() {
+        return DownloadAnswer::No;
+    }
+    if std::env::var(env_vars::VP_EMIT_MILESTONES).as_deref() == Ok("1") {
+        vt_pty_terminal_test_client::mark_milestone("text:vpx-download:ready");
+    }
+    crate::read_confirmation_input()
+        .map_or(DownloadAnswer::No, |input| parse_download_answer(&input))
 }
 
 /// Find a binary in globally installed vp packages.
@@ -540,9 +635,24 @@ pub fn parse_vpx_args(args: &[String]) -> (VpxFlags, Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use vp_shared::env_vars;
-
     use super::*;
+
+    #[test]
+    fn download_answers_default_to_no() {
+        for (input, expected) in [
+            ("y\n", DownloadAnswer::Yes),
+            ("YES\r\n", DownloadAnswer::Yes),
+            ("a", DownloadAnswer::Always),
+            ("always", DownloadAnswer::Always),
+            ("never", DownloadAnswer::Never),
+            ("", DownloadAnswer::No),
+            ("n", DownloadAnswer::No),
+            ("nev", DownloadAnswer::No),
+            ("1", DownloadAnswer::No),
+        ] {
+            assert_eq!(parse_download_answer(input), expected, "{input:?}");
+        }
+    }
 
     /// `packageSpecs` in `vpx_script_cases.json`, which
     /// `packages/cli/src/__tests__/vpx-script.spec.ts` checks against the project-local
