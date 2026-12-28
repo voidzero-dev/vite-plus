@@ -215,9 +215,6 @@ catalogs:
     '@tsdown/exe':
       specifier: '=0.23.13'
       version: 0.23.13
-    '@types/cross-spawn':
-      specifier: ^6.0.6
-      version: 6.0.6
     '@types/ini':
       specifier: ^4.1.1
       version: 4.1.1
@@ -601,9 +598,6 @@ importers:
       '@tsdown/exe':
         specifier: 'catalog:'
         version: 0.23.13(tsdown@0.23.13)
-      '@types/cross-spawn':
-        specifier: 'catalog:'
-        version: 6.0.6
       '@types/ini':
         specifier: 'catalog:'
         version: 4.1.1
@@ -3956,9 +3950,6 @@ packages:
 
   '@types/convert-source-map@2.0.3':
     resolution: {integrity: sha512-ag0BfJLZf6CQz8VIuRIEYQ5Ggwk/82uvTQf27RcpyDNbY0Vw49LIPqAxk5tqYfrCs9xDaIMvl4aj7ZopnYL8bA==}
-
-  '@types/cross-spawn@6.0.6':
-    resolution: {integrity: sha512-fXRhhUkG4H3TQk5dBhQ7m/JDdSNHKwR2BBia62lhwEIq9xGiQKLxd6LymNhn47SjXhsUEPmxi+PKw2OkW4LLjA==}
 
   '@types/deep-eql@4.0.2':
     resolution: {integrity: sha512-c9h9dVVMigMPc4bwTvC5dxqtqJZwQPePsWjPlpSOnojbor6pGqdk541lfA7AqFQr5pB1BRdq0juY9db81BwyFw==}
@@ -9722,10 +9713,6 @@ snapshots:
       assertion-error: 2.0.1
 
   '@types/convert-source-map@2.0.3': {}
-
-  '@types/cross-spawn@6.0.6':
-    dependencies:
-      '@types/node': 26.6.12
 
   '@types/deep-eql@4.0.2': {}
 

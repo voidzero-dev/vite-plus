@@ -1,7 +1,7 @@
 import { constants } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 
 export interface RunCommandOptions {
   command: string;

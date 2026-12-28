@@ -25,7 +25,6 @@ catalog:
   '@rolldown/pluginutils': ^1.0.0
   '@tsdown/css': =0.23.13
   '@tsdown/exe': =0.23.13
-  '@types/cross-spawn': ^6.0.6
   '@types/ini': ^4.1.1
   '@types/node': 24.10.3
   '@types/validate-npm-package-name': ^4.0.2

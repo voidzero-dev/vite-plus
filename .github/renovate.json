@@ -169,6 +169,23 @@
       "enabled": false
     },
     {
+      "description": "Keep TypeScript 6 in the eval fixtures whose tools need its compiler API: typescript-eslint and tsup.",
+      "matchManagers": ["npm"],
+      "matchFileNames": [
+        "evals/cases/migrate-eslint-prettier/fixture/package.json",
+        "evals/cases/migrate-tsup-tsx-library/fixture/package.json"
+      ],
+      "matchPackageNames": ["typescript"],
+      "allowedVersions": "<7"
+    },
+    {
+      "description": "Keep @testing-library/jest-dom 6.9.1 in the migrate-vitest-v5 eval fixture: the case starts from Vitest 4, which version 8 does not support, and tests the type conflict of version 6 with Vitest 5.",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["evals/cases/migrate-vitest-v5/fixture/package.json"],
+      "matchPackageNames": ["@testing-library/jest-dom"],
+      "enabled": false
+    },
+    {
       "description": "Ignore root workspace crates used by vendored Rolldown or oxc-node crates and synchronized by .github/workflows/upgrade-deps.yml. Keep this list aligned with their registry dependencies, using package names for renamed crates; project-only crates, upstream development tools, and other manifests remain enabled.",
       "matchManagers": ["cargo"],
       "matchFileNames": ["Cargo.toml"],

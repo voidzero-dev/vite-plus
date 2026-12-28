@@ -13,7 +13,7 @@
     "fmt:check": "oxfmt --check"
   },
   "devDependencies": {
-    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/jest-dom": "6.9.1",
     "@types/aria-query": "5.0.4",
     "@types/node": "22.15.0",
     "@vitest/coverage-v8": "4.1.12",
