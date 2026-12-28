@@ -71,7 +71,6 @@ const guideSidebar = [
       { text: 'Dev', link: '/guide/dev' },
       { text: 'Build', link: '/guide/build' },
       { text: 'Pack', link: '/guide/pack' },
-      { text: 'Writing Plugins', link: '/guide/writing-plugins' },
       {
         text: 'Run',
         link: '/guide/run',
@@ -85,6 +84,7 @@ const guideSidebar = [
           { text: 'GitHub Actions Cache', link: '/guide/github-actions-cache' },
         ],
       },
+      { text: 'Writing Plugins', link: '/guide/writing-plugins' },
       {
         text: 'Running Binaries',
         items: [
