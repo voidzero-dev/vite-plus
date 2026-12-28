@@ -665,7 +665,7 @@ async function loadNewSchema(
   return { result, summary, graph, ofEnvironments };
 }
 
-/** Say which values in the env files the app got in another way from Vite until now. */
+/** Say for which items the app got another value from Vite until now. */
 async function reportChangedValues(
   { cwd, report }: InitContext,
   { graph, ofEnvironments }: NewSchemaLoad,
@@ -675,11 +675,11 @@ async function reportChangedValues(
   const loads = [{ name: undefined, graph }, ...ofEnvironments];
   for (const { name, graph: loaded } of loads) {
     const changed = loaded === undefined ? [] : await changedItems(cwd, loaded, name);
-    const keys = changed.filter((key) => !seen.has(key));
-    report.warnings.push(...changedValuesWarning(keys, name));
+    const items = changed.filter(({ key }) => !seen.has(key));
+    report.warnings.push(...changedValuesWarning(items, name));
     if (name === undefined) {
       // The other environments have these files too.
-      keys.forEach((key) => seen.add(key));
+      items.forEach(({ key }) => seen.add(key));
     }
   }
 }

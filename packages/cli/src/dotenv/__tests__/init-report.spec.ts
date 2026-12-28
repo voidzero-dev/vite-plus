@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { ChangedItem, ChangedSource } from '../changed-values.ts';
 import type { Exposure } from '../classify.ts';
 import type { EnvFiles, EnvFileValues, ExampleInUse } from '../env-files.ts';
 import {
@@ -320,16 +321,57 @@ describe('unloadableWarning', () => {
   });
 });
 
+/** An item whose value comes from another file, as the value of `from`. */
+function inFile(key: string, source: Omit<ChangedSource, 'key'>, from = key): ChangedItem {
+  return { key, source: { key: from, ...source } };
+}
+
 describe('changedValuesWarning', () => {
   it('names the variables that have another value now, and the environment', () => {
     expect(changedValuesWarning([])).toEqual([]);
-    const [warning] = changedValuesWarning(['VITE_A'], 'staging');
+    const [warning] = changedValuesWarning([{ key: 'VITE_A' }], 'staging');
     expect(warning).toMatch(
       /^varlock reads VITE_A in the env files of staging in another way than Vite, so the app gets another value now\./,
     );
-    expect(changedValuesWarning(['VITE_A', 'VITE_B'])[0]).toMatch(
+    expect(changedValuesWarning([{ key: 'VITE_A' }, { key: 'VITE_B' }])[0]).toMatch(
       /^varlock reads VITE_A and VITE_B in another way than Vite, so the app gets other values now\./,
     );
+  });
+
+  it('names the file that only one of varlock and Vite loads', () => {
+    expect(changedValuesWarning([inFile('VITE_A', { taken: '.env.dev' })])).toEqual([
+      'varlock takes VITE_A from .env.dev, which Vite loads only in the mode `dev`, so the app gets another value now.',
+    ]);
+    expect(changedValuesWarning([inFile('VITE_A', { taken: '../.env.dev' })])).toEqual([
+      'varlock takes VITE_A from ../.env.dev, which Vite does not load, so the app gets another value now.',
+    ]);
+    expect(changedValuesWarning([inFile('VITE_A', { taken: '.env.dev' })], 'staging')).toEqual([
+      'varlock takes VITE_A from .env.dev, which Vite does not load in the mode `staging`, so the app gets another value now.',
+    ]);
+    const both = { taken: '.env.dev', left: '.env.staging' };
+    expect(changedValuesWarning([inFile('VITE_A', both)], 'staging')).toEqual([
+      'varlock takes VITE_A from .env.dev, and not from .env.staging as Vite does in the mode `staging`, so the app gets another value now.',
+    ]);
+    expect(changedValuesWarning([inFile('VITE_A', { left: '.env.local' })])).toEqual([
+      'varlock does not take VITE_A from .env.local, as Vite does, so the app gets another value now.',
+    ]);
+  });
+
+  it('has one warning for each reason', () => {
+    const taken = '.env.dev';
+    expect(
+      changedValuesWarning([
+        inFile('VITE_A', { taken }),
+        { key: 'VITE_B' },
+        inFile('VITE_C', { taken: 'shared.env' }),
+        inFile('VITE_URL', { taken }, 'HOST'),
+        inFile('VITE_URL_2', { taken }, 'HOST'),
+      ]),
+    ).toEqual([
+      'varlock takes VITE_A and HOST from .env.dev, which Vite loads only in the mode `dev`, so the app gets other values of VITE_A, VITE_URL, and VITE_URL_2 now.',
+      'varlock takes VITE_C from shared.env, which Vite does not load, so the app gets another value now.',
+      expect.stringMatching(/^varlock reads VITE_B in another way than Vite/),
+    ]);
   });
 });
 

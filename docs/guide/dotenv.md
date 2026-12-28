@@ -432,7 +432,7 @@ The values in `.env` files stay out of the schema. A value in `.env.example` bec
 
 The output also says whether you can delete the example file. varlock can still load it as an env file, for example `.env.default` when `@currentEnv` selects the environment `default`. Then its secrets have their values only there.
 
-`init` stops when varlock cannot read an env file, and names the position. Before it creates a schema, it also stops when a decorator in an env file, such as `@generatePythonEnv(path=env.py)`, would replace a file of yours. It warns when Git does not ignore an env file with a secret, also an example file that varlock loads. It also warns when a public variable has the name of a secret, and when varlock reads a value in another way than Vite did.
+`init` stops when varlock cannot read an env file, and names the position. Before it creates a schema, it also stops when a decorator in an env file, such as `@generatePythonEnv(path=env.py)`, would replace a file of yours. It warns when Git does not ignore an env file with a secret, also an example file that varlock loads. It also warns when a public variable has the name of a secret, and when the app gets another value than before, because varlock reads a text in another way than Vite or loads other files.
 
 Next.js, Nuxt, and Astro do not read `vite.config.ts`, so they do not load the schema. Start such a framework with [`vp dotenv exec`](#vp-dotenv-exec), or add the varlock integration that `init` names.
 

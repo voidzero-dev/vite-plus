@@ -4,6 +4,7 @@
 import path from 'node:path';
 
 import { log, warnMsg } from '../utils/terminal.ts';
+import type { ChangedItem, ChangedSource } from './changed-values.ts';
 import type { Exposure } from './classify.ts';
 import { hasPublicPrefix, hasSecretName, isShortValue } from './classify.ts';
 import type { EnvFiles, EnvFileValues, ExampleInUse } from './env-files.ts';
@@ -321,15 +322,57 @@ export function unloadableWarning(
   ];
 }
 
-/** The warning about `keys`, for which the app gets another value with the schema, in the environment `env`. */
-export function changedValuesWarning(keys: ReadonlyArray<string>, env?: string): Array<string> {
-  if (keys.length === 0) {
-    return [];
+/**
+ * The warnings about `items`, for which the app gets another value with the schema, in the
+ * environment `env`: one for each pair of files, and one for the texts that varlock reads in
+ * another way.
+ */
+export function changedValuesWarning(
+  items: ReadonlyArray<ChangedItem>,
+  env?: string,
+): Array<string> {
+  const byFiles = new Map<
+    string,
+    { source: ChangedSource; from: Set<string>; keys: Set<string> }
+  >();
+  const inSameFile: Array<string> = [];
+  for (const { key, source } of items) {
+    if (source === undefined) {
+      inSameFile.push(key);
+      continue;
+    }
+    const files = JSON.stringify([source.taken, source.left]);
+    const known = byFiles.get(files) ?? { source, from: new Set(), keys: new Set() };
+    known.from.add(source.key);
+    known.keys.add(key);
+    byFiles.set(files, known);
   }
-  const place = env === undefined ? '' : ` in the env files of ${env}`;
-  return [
-    `varlock reads ${listed(shortened(keys))}${place} in another way than Vite, so the app gets ${keys.length === 1 ? 'another value' : 'other values'} now. For varlock, \`KEY=\` sets no value (for an empty text, write \`KEY=""\`), and a \`$\` in single quotes is a text (for a reference, use double quotes).`,
-  ];
+  const warnings = Array.from(byFiles.values(), ({ source, from, keys }) => {
+    const value = keys.size === 1 ? 'another value' : 'other values';
+    const isSame = from.size === keys.size && [...from].every((key) => keys.has(key));
+    const ofKeys = isSame ? '' : ` of ${listed(shortened([...keys]))}`;
+    return `varlock ${otherFiles(source, listed(shortened([...from])), env)}, so the app gets ${value}${ofKeys} now.`;
+  });
+  if (inSameFile.length > 0) {
+    const place = env === undefined ? '' : ` in the env files of ${env}`;
+    warnings.push(
+      `varlock reads ${listed(shortened(inSameFile))}${place} in another way than Vite, so the app gets ${inSameFile.length === 1 ? 'another value' : 'other values'} now. For varlock, \`KEY=\` sets no value (for an empty text, write \`KEY=""\`), and a \`$\` in single quotes is a text (for a reference, use double quotes).`,
+    );
+  }
+  return warnings;
+}
+
+/** What varlock does with `names`, and Vite does not in the mode `env`, because it loads other files. */
+function otherFiles({ taken, left }: ChangedSource, names: string, env?: string): string {
+  const inMode = env === undefined ? '' : ` in the mode \`${env}\``;
+  if (taken === undefined) {
+    return `does not take ${names} from ${left}, as Vite does${inMode}`;
+  }
+  if (left !== undefined) {
+    return `takes ${names} from ${taken}, and not from ${left} as Vite does${inMode}`;
+  }
+  const mode = env === undefined ? environmentOf(taken) : undefined;
+  return `takes ${names} from ${taken}, which Vite ${mode === undefined ? `does not load${inMode}` : `loads only in the mode \`${mode}\``}`;
 }
 
 /**
