@@ -9,16 +9,16 @@ A .cts that uses export is CommonJS with ES module syntax; it fails with a clear
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:1820
+<repo>/packages/cli/dist/script-preload.cjs:1844
                                 const result = oxcNode.load(url, context, nextLoad, helperModuleName);
                                                        ^
 
 Error: Failed to transform <workspace>/src/both.cts: a `.cts` file is CommonJS, but this one uses ES module syntax (`import`, `export` or `import.meta`), which oxc-node does not compile to CommonJS. Rename it to `.mts` to run it as an ES module, or write it as CommonJS with `import x = require("...")` and `export =`.
-    at load (<repo>/packages/cli/dist/script-preload.cjs:1820:28)
-    at <repo>/packages/cli/dist/script-preload.cjs:1469:50
-    at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1444:10)
-    at load (<repo>/packages/cli/dist/script-preload.cjs:1469:18)
-    at <repo>/packages/cli/dist/script-preload.cjs:1197:18
+    at load (<repo>/packages/cli/dist/script-preload.cjs:1844:28)
+    at <repo>/packages/cli/dist/script-preload.cjs:1488:50
+    at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1463:10)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:1488:18)
+    at <repo>/packages/cli/dist/script-preload.cjs:1215:18
     at nextStep (node:internal/modules/customization_hooks:189:26)
     at loadWithHooks (node:internal/modules/customization_hooks:374:18)
     at #loadSync (node:internal/modules/esm/loader:865:14)
@@ -37,16 +37,16 @@ Importing it reports the same error
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:1820
+<repo>/packages/cli/dist/script-preload.cjs:1844
                                 const result = oxcNode.load(url, context, nextLoad, helperModuleName);
                                                        ^
 
 Error: Failed to transform <workspace>/src/both.cts: a `.cts` file is CommonJS, but this one uses ES module syntax (`import`, `export` or `import.meta`), which oxc-node does not compile to CommonJS. Rename it to `.mts` to run it as an ES module, or write it as CommonJS with `import x = require("...")` and `export =`.
-    at load (<repo>/packages/cli/dist/script-preload.cjs:1820:28)
-    at <repo>/packages/cli/dist/script-preload.cjs:1469:50
-    at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1444:10)
-    at load (<repo>/packages/cli/dist/script-preload.cjs:1469:18)
-    at <repo>/packages/cli/dist/script-preload.cjs:1197:18
+    at load (<repo>/packages/cli/dist/script-preload.cjs:1844:28)
+    at <repo>/packages/cli/dist/script-preload.cjs:1488:50
+    at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1463:10)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:1488:18)
+    at <repo>/packages/cli/dist/script-preload.cjs:1215:18
     at nextStep (node:internal/modules/customization_hooks:189:26)
     at loadWithHooks (node:internal/modules/customization_hooks:374:18)
     at #loadSync (node:internal/modules/esm/loader:865:14)
