@@ -1071,15 +1071,20 @@ function readStagedBlock(dir: string) {
   return isPlainRecord(staged) ? [{ file, field: 'staged' as const, record: staged }] : [];
 }
 
-function readEslintRecords(workspace: Workspace) {
-  const dirs = getWorkspaceProjectPaths(workspace);
-  return [...dirs.flatMap(readCommandRecords), ...dirs.flatMap(readStagedBlock)];
-}
+const readEslintRecords = (dirs: Array<string>) => [
+  ...dirs.flatMap(readCommandRecords),
+  ...dirs.flatMap(readStagedBlock),
+];
+
+/** Whether ESLint has uses that its migration keeps. */
+export const hasKeptEslintUses = (workspace: Workspace): boolean =>
+  findRulesBeyondOxlint(workspace).length > 0 || findKeptEslintCommands(workspace).length > 0;
 
 /** The names of the commands that still run ESLint after the rewrite, such as `npx eslint .`. */
-export function findKeptEslintCommands(workspace: Workspace): Array<string> {
-  const runsEslint = createToolRunCheck(getWorkspaceProjectPaths(workspace), 'eslint');
-  return readEslintRecords(workspace).flatMap(({ record, ...source }) => {
+function findKeptEslintCommands(workspace: Workspace): Array<string> {
+  const dirs = getWorkspaceProjectPaths(workspace);
+  const runsEslint = createToolRunCheck(dirs, 'eslint');
+  return readEslintRecords(dirs).flatMap(({ record, ...source }) => {
     const rewrite = (serialized: string) => rewriteEslint(serialized, source.field !== 'scripts');
     return Object.keys(record)
       .filter((key) =>
@@ -1092,8 +1097,8 @@ export function findKeptEslintCommands(workspace: Workspace): Array<string> {
 }
 
 /** Find the lint-staged rules that run ESLint on file types that Oxlint does not support. */
-export function findRulesBeyondOxlint(workspace: Workspace): Array<StagedEslintRule> {
-  return readEslintRecords(workspace)
+function findRulesBeyondOxlint(workspace: Workspace): Array<StagedEslintRule> {
+  return readEslintRecords(getWorkspaceProjectPaths(workspace))
     .filter(({ field }) => field !== 'scripts')
     .flatMap(({ record, ...source }) =>
       Object.entries(record).flatMap(([pattern, commands]) => {
