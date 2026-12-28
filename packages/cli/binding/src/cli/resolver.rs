@@ -84,6 +84,31 @@ impl SubcommandResolver {
         .await
     }
 
+    /// Evaluate the config that the next tool runs look up from `cwd` once for all of them.
+    /// `reads` has the field that each run reads.
+    pub(crate) async fn share_nearest_config(
+        &self,
+        reads: &[&str],
+        envs: &Arc<EnvMap>,
+        cwd: &AbsolutePath,
+    ) -> anyhow::Result<()> {
+        let Some(cwd) = cwd.as_path().to_str() else {
+            return Ok(());
+        };
+        let envs = merge_resolved_envs_with_version(envs, Vec::new())
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((name.inner().to_str()?.to_owned(), value.to_str()?.to_owned()))
+            })
+            .collect();
+        (self.cli_options()?.share_nearest_config)(crate::JsNearestConfigContext {
+            cwd: cwd.to_owned(),
+            reads: reads.iter().map(ToString::to_string).collect(),
+            envs,
+        })
+        .await
+    }
+
     /// The `vp` of the `vite-plus` that `dir` resolves. `None` when `dir` resolves
     /// no installation with a CLI entry, or when this process has no CLI options to
     /// compare with. See [`PackageCli`].
@@ -537,6 +562,9 @@ pub(super) mod tests {
             vite_plus_package_path: String::new(),
             resolve_check_config: Arc::new(|_| {
                 Box::pin(async { anyhow::bail!("check config loading is not expected") })
+            }),
+            share_nearest_config: Arc::new(|_| {
+                Box::pin(async { anyhow::bail!("sharing a config is not expected") })
             }),
             resolve_universal_vite_config: Arc::new(|_| {
                 Box::pin(async { anyhow::bail!("config loading is not expected for this command") })

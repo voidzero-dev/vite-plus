@@ -87,6 +87,20 @@ function withVitePlusLintDefaults(result: LoadUserConfigResult): LoadUserConfigR
   return { ...result, config };
 }
 
+/** Read literal fields without evaluating the file. Returns undefined if a field needs it. */
+export function readStaticFields(
+  file: string,
+  fields: ReadonlyArray<string>,
+): LoadUserConfigResult | undefined {
+  if (process.env.VP_SKIP_STATIC_CONFIG === '1') {
+    return undefined;
+  }
+  const json = readLiteralConfig(file, [...fields]);
+  return json === null
+    ? undefined
+    : { path: file, dependencies: [file], config: parseJsonObject(json) };
+}
+
 /**
  * Read the config as declared, without Vite plugin hooks or path normalization.
  * Selected tool fields may skip imports, top-level code and the config function.
@@ -124,18 +138,10 @@ export async function loadUserConfig(
     }
     // defineConfig injects internal plugins. Read the actual export if a caller
     // asks for plugins or the full config, even when the source is literal.
-    if (
-      !skipStaticExtraction &&
-      fields?.every((field) => staticFields.has(field)) &&
-      process.env.VP_SKIP_STATIC_CONFIG !== '1'
-    ) {
-      const json = readLiteralConfig(file, [...fields]);
-      if (json !== null) {
-        return withVitePlusLintDefaults({
-          path: file,
-          dependencies: [file],
-          config: parseJsonObject(json),
-        });
+    if (!skipStaticExtraction && fields?.every((field) => staticFields.has(field))) {
+      const literal = readStaticFields(file, fields);
+      if (literal) {
+        return withVitePlusLintDefaults(literal);
       }
     }
 
