@@ -28,11 +28,18 @@ pub(crate) async fn run_resolution(
 }
 
 async fn run_command(cwd: &AbsolutePath, command: ResolvedCommand) -> Result<ExitStatus, Error> {
-    let ResolvedCommand { program, args, env, pre_run, from_npm_workspace_root } = command;
+    let ResolvedCommand { program, mut args, env, pre_run, from_npm_workspace_root, caller_paths } =
+        command;
     run_pre_run_actions(cwd, pre_run).await?;
 
     let env = env.into_iter().collect::<HashMap<_, _>>();
     let workspace_root = if from_npm_workspace_root { find_npm_workspace_root(cwd)? } else { None };
+    if workspace_root.is_some() {
+        for index in caller_paths {
+            args[index] =
+                vt_str::format!("{}", cwd.join(&args[index]).as_path().display()).to_string();
+        }
+    }
     let cwd = workspace_root.as_deref().unwrap_or(cwd);
     Ok(vp_command::run_command(&program, args, &env, cwd).await?)
 }

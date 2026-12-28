@@ -54,10 +54,15 @@ impl Resolve<PackArgs> for Pnpm {
 impl Resolve<PackArgs> for Npm {
     fn resolve(&self, args: &PackArgs, _diag: &mut Diagnostics) -> CommandResolution {
         let mut cmd = CommandBuilder::new("npm");
-        cmd.arg("pack").arg_if("--workspaces", args.recursive);
+        cmd.npm_workspace_scope(args.recursive, &args.filter)
+            .arg("pack")
+            .arg_if("--workspaces", args.recursive);
         cmd.repeated("--workspace", args.filter.iter());
         if let Some(destination) = &args.pack_destination {
-            cmd.create_dir(destination).arg("--pack-destination").arg(destination);
+            cmd.create_dir(destination).arg("--pack-destination").caller_path(destination);
+        } else if args.recursive && args.filter.is_empty() {
+            // npm writes tarballs to the directory it runs in.
+            cmd.arg("--pack-destination").caller_path(".");
         }
         cmd.arg_if("--json", args.json).extend(args.pass_through_args.iter());
         cmd.into()
@@ -233,7 +238,7 @@ mod tests {
             resolve(&npm("11.0.0"), PackArgs { recursive: true, ..Default::default() }).outcome,
         );
 
-        assert_eq!(command.args, vec!["pack", "--workspaces"]);
+        assert_eq!(command.args, vec!["pack", "--workspaces", "--pack-destination", "."]);
     }
 
     #[test]

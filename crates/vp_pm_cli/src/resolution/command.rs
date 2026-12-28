@@ -15,6 +15,8 @@ pub(crate) struct ResolvedCommand {
     pub(crate) pre_run: Vec<PreRunAction>,
     /// Run from the npm workspace root instead of the caller's directory.
     pub(crate) from_npm_workspace_root: bool,
+    /// Indexes of `args` whose paths stay relative to the caller's directory.
+    pub(crate) caller_paths: Vec<usize>,
 }
 
 impl ResolvedCommand {
@@ -28,7 +30,14 @@ impl ResolvedCommand {
             // `npm exec -- <spec>` runs `<spec>` as a bin of that package instead.
             env.insert("npm_config_package".to_string(), String::new());
         }
-        Self { program, args: Vec::new(), env, pre_run: Vec::new(), from_npm_workspace_root: false }
+        Self {
+            program,
+            args: Vec::new(),
+            env,
+            pre_run: Vec::new(),
+            from_npm_workspace_root: false,
+            caller_paths: Vec::new(),
+        }
     }
 }
 
@@ -56,6 +65,13 @@ impl CommandBuilder {
     pub(crate) fn arg(&mut self, arg: impl ToString) -> &mut Self {
         self.command.args.push(arg.to_string());
         self
+    }
+
+    /// Adds a path that stays relative to the caller's directory when npm runs from the
+    /// workspace root.
+    pub(crate) fn caller_path(&mut self, path: &str) -> &mut Self {
+        self.command.caller_paths.push(self.command.args.len());
+        self.arg(path)
     }
 
     pub(crate) fn arg_if(&mut self, arg: &str, condition: bool) -> &mut Self {
