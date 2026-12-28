@@ -35,6 +35,21 @@ skip-platforms = ["windows"]
 comment = "A background job leaves the title to the command in the foreground."
 steps = [["vpt", "print-titles", "--", "bash", "-c", "set -m; vp build apps/web & wait $!"]]
 
+# The local flavor starts `vp` with a batch file, and Ctrl+C makes cmd.exe ask a question.
+[[case]]
+name = "command_terminal_title_windows"
+vp = "global"
+requires-js-build = true
+skip-platforms = ["linux", "macos"]
+comment = "The previous title of the console comes back after a normal end and after Ctrl+C."
+steps = [
+  ["vpt", "console-title", "--", "vp", "build", "--logLevel", "silent", "apps/web"],
+  { argv = ["vpt", "console-title", "--", "vp", "dev", "--logLevel", "silent", "apps/web"], timeout = 60000, interactions = [
+    { "expect-milestone" = "dev-server:ready" },
+    { "write-key" = "ctrl-c" },
+  ] },
+]
+
 [[case]]
 name = "print_titles_hangup"
 vp = "global"

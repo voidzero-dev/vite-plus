@@ -2,7 +2,7 @@
 // rather than the project's custom types (vt_str, vt_path, etc.). Its
 // subcommand names and semantics follow vite-task's `vtt` multitool verbatim
 // wherever they overlap, so fixtures and habits transfer between the repos;
-// `chmod`, `json-edit`, `print-titles`, and `probe` are vite-plus additions.
+// `chmod`, `console-title`, `json-edit`, `print-titles`, and `probe` are vite-plus additions.
 #![expect(clippy::disallowed_types, reason = "standalone test utility uses std types")]
 #![expect(clippy::disallowed_macros, reason = "standalone test utility uses std macros")]
 #![expect(clippy::disallowed_methods, reason = "standalone test utility uses std methods")]
@@ -16,6 +16,8 @@ mod barrier;
 mod check_blocking;
 mod check_tty;
 mod chmod;
+#[cfg(windows)]
+mod console_title;
 mod cp;
 mod exit;
 mod exit_code;
@@ -65,7 +67,7 @@ fn main() {
     if args.len() < 2 {
         eprintln!("Usage: vpt <subcommand> [args...]");
         eprintln!(
-            "Subcommands: backpressure-run (Unix), barrier, check-blocking (Unix), check-tty, chmod, cp, exit, exit-on-ctrlc, grep-file, head-lines, json-edit, list-dir, mkdir, pipe-stdin, print, print-color, print-cwd, print-env, print-file, print-native-path, print-titles (Unix), probe, read-stdin, replace-file-content, rm, stat-file, touch-file, write-file"
+            "Subcommands: backpressure-run (Unix), barrier, check-blocking (Unix), check-tty, chmod, console-title (Windows), cp, exit, exit-on-ctrlc, grep-file, head-lines, json-edit, list-dir, mkdir, pipe-stdin, print, print-color, print-cwd, print-env, print-file, print-native-path, print-titles (Unix), probe, read-stdin, replace-file-content, rm, stat-file, touch-file, write-file"
         );
         std::process::exit(1);
     }
@@ -87,6 +89,8 @@ fn main() {
             Ok(())
         }
         "chmod" => chmod::run(&args[2..]),
+        #[cfg(windows)]
+        "console-title" => console_title::run(&args[2..]),
         "cp" => cp::run(&args[2..]),
         "exit" => exit::run(&args[2..]),
         "exit-on-ctrlc" => exit_on_ctrlc::run(),

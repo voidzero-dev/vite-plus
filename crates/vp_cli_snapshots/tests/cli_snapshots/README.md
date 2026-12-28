@@ -354,7 +354,9 @@ self-tests), `vpt check-tty`, `vpt read-stdin`, `vpt exit <code>`,
 for running a command with deliberately backpressured, non-blocking stdout
 (`--merge-stderr` sends stderr to the same pipe), and the Unix-only
 `vpt print-titles [--signal-after <signal> <text>] -- <argv...>`, which prints how a
-command changes the terminal title instead of its output.
+command changes the terminal title instead of its output, and the
+Windows-only `vpt console-title -- <argv...>`, which prints the title of the console during
+and after a command.
 
 ## Interactive cases
 

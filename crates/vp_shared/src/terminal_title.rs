@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use nix::libc;
 
 /// Clears the title, then takes back the title that [`set`] saved. Terminals
-/// without a title stack, such as Windows Terminal, show their default title.
+/// without a title stack, such as Ghostty, show their default title.
 const RESTORE: &str = "\x1b]0;\x1b\\\x1b[23;0t";
 
 static CHANGED: AtomicBool = AtomicBool::new(false);
@@ -25,6 +25,8 @@ pub fn set(title: &str) -> bool {
     if crate::is_background_job(libc::STDOUT_FILENO) {
         return false;
     }
+    #[cfg(windows)]
+    console::prepare();
     let changed = write(&title_sequence(title));
     CHANGED.store(changed, Ordering::Relaxed);
     changed
@@ -33,14 +35,21 @@ pub fn set(title: &str) -> bool {
 /// Give the terminal back the title that it had before [`set`], if that changed it.
 /// Async-signal-safe on Unix.
 pub fn restore() {
+    // Ctrl+C calls this on another thread and then ends the process, so it has to wait
+    // until a call on this thread is done.
+    #[cfg(windows)]
+    let previous = console::previous_title();
     if CHANGED.swap(false, Ordering::Relaxed) {
         write(RESTORE);
+        #[cfg(windows)]
+        console::set_title(&previous);
     }
 }
 
 /// Call [`restore`] when `signal` ("SIGINT" or "SIGTERM") ends the process. Call this only
 /// while no JavaScript listens for the signal: this replaces the handler that calls the
-/// listeners. When Node.js stops to listen, it removes this handler.
+/// listeners. When Node.js stops to listen, it removes this handler. Windows does not need
+/// this call: [`set`] already handles Ctrl+C there, and nothing can handle a `SIGTERM`.
 pub fn restore_on_signal(signal: &str) {
     #[cfg(unix)]
     if let Ok(signal) = signal.parse() {
@@ -78,6 +87,53 @@ fn write(sequence: &str) -> bool {
 
     let mut stdout = std::io::stdout().lock();
     stdout.write_all(sequence.as_bytes()).and_then(|()| stdout.flush()).is_ok()
+}
+
+/// Console Host has no title stack, and an empty title does not change its title.
+#[cfg(windows)]
+mod console {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    /// Ends with a null. A longer title is cut.
+    type Title = [u16; 4096];
+
+    static PREVIOUS: Mutex<Title> = Mutex::new([0; 4096]);
+
+    unsafe extern "system" {
+        fn GetConsoleTitleW(title: *mut u16, size: u32) -> u32;
+        fn SetConsoleTitleW(title: *const u16) -> i32;
+        fn SetConsoleCtrlHandler(
+            handler: Option<unsafe extern "system" fn(ctrl_type: u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+
+    pub(super) fn previous_title() -> MutexGuard<'static, Title> {
+        PREVIOUS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Save the title, and restore it when Ctrl+C ends the process.
+    pub(super) fn prepare() {
+        let mut title = previous_title();
+        // SAFETY: the pointer and the size describe `title`, and the handler is a function.
+        unsafe {
+            GetConsoleTitleW(title.as_mut_ptr(), title.len() as u32);
+            SetConsoleCtrlHandler(Some(restore_on_ctrl), 1);
+        }
+    }
+
+    pub(super) fn set_title(title: &Title) {
+        // SAFETY: `title` ends with a null.
+        unsafe { SetConsoleTitleW(title.as_ptr()) };
+    }
+
+    /// Runs before the handler of Node.js, because Windows calls the newest handler first.
+    /// A JavaScript listener that sends the signal again ends the process at once. Returns
+    /// FALSE, so that the next handler still gets the event.
+    unsafe extern "system" fn restore_on_ctrl(_ctrl_type: u32) -> i32 {
+        super::restore();
+        0
+    }
 }
 
 #[cfg(unix)]
