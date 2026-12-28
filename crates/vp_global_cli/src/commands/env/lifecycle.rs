@@ -1,9 +1,10 @@
-use std::{path::PathBuf, process::ExitStatus};
+use std::{collections::BTreeSet, path::PathBuf, process::ExitStatus};
 
 use vp_pm_cli::{download_package_manager_for_cwd, resolve_package_manager_version_for_cwd};
 use vt_path::AbsolutePathBuf;
 
 use super::{
+    bin_config::{BinConfig, BinSource},
     config,
     list::package_manager_version_dirs,
     package_manager,
@@ -138,6 +139,11 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
             return Err(Error::Other(format!("{label} is not installed").into()));
         }
     }
+    // The packages from `npm install -g` are inside the directory of the Node.js version.
+    let npm_packages = match &node {
+        Some(version) => npm_packages_on(version).await,
+        None => BTreeSet::new(),
+    };
     for (label, dirs) in targets {
         for dir in dirs {
             if dir.exists() {
@@ -146,10 +152,49 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
         }
         vp_shared::output::print_stdout_line(format_args!("Uninstalled {label}"));
     }
+    if !npm_packages.is_empty() {
+        let names = npm_packages.into_iter().collect::<Vec<_>>().join(", ");
+        vp_shared::output::warn(&format!(
+            "This also removed the global packages that `npm install -g` installed on this version: {names}."
+        ));
+    }
     if let Some(version) = node {
         warn_packages_on(&version).await;
     }
     Ok(ExitStatus::default())
+}
+
+/// The packages that `npm install -g` installed on this Node.js version.
+async fn npm_packages_on(version: &str) -> BTreeSet<String> {
+    let install_dir =
+        vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version).install_dir;
+    BinConfig::list_all()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|bin| bin.source == BinSource::Npm && bin.node_version == version)
+        .map(|bin| bin.package)
+        // The record of a package stays after its Node.js version is removed.
+        .filter(|name| config::get_node_modules_dir(&install_dir, name).as_path().exists())
+        .collect()
+}
+
+/// Whether global packages use this Node.js version by default. This reads only local data,
+/// because a hint must not wait for the network.
+async fn is_global_default(version: &str) -> bool {
+    let default = match config::read_session_override().await {
+        Some(session) => session,
+        None => config::load_config()
+            .await
+            .ok()
+            .and_then(|config| config::default_managed_version(&config).map(str::to_owned))
+            .unwrap_or_else(|| "lts".to_string()),
+    };
+    default.strip_prefix('v').unwrap_or(&default) == version
+        || vp_js_runtime::NodeProvider::new()
+            .resolve_cached_alias(&default)
+            .await
+            .is_some_and(|resolved| resolved == version)
 }
 
 /// Name the global packages that run on the removed Node.js version, because they
@@ -171,27 +216,23 @@ async fn warn_packages_on(version: &str) {
     lines.extend(packages.iter().map(|package| format!("  {}@{}", package.name, package.version)));
 
     // An update to the same version would not move them.
-    if let Ok(target) = config::resolve_global_version().await
-        && target != version
-    {
+    if !is_global_default(version).await {
         let mut names = Vec::new();
-        let mut sources = Vec::new();
+        // Each source gets its own command, because one source can have no safe command.
+        let mut updates = Vec::new();
         for package in &packages {
             match package.non_registry_spec() {
-                Some(source) => sources.push(source),
+                Some(source) => updates.push(vec![source]),
                 None => names.push(package.name.clone()),
             }
         }
         if !names.is_empty() {
             names.push("--reinstall-node-mismatch".to_string());
+            updates.insert(0, names);
         }
-        let commands: Vec<_> = [names, sources]
-            .into_iter()
-            .filter(|args| !args.is_empty())
-            .filter_map(global::update_command)
-            .collect();
+        let commands: Vec<_> = updates.into_iter().filter_map(global::update_command).collect();
         if !commands.is_empty() {
-            lines.push(format!("To move them to Node.js v{target}, run:"));
+            lines.push("To move them to your default version, run:".to_string());
             lines.extend(commands.iter().map(|command| format!("  {command}")));
         }
     }

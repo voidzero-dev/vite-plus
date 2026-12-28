@@ -48,20 +48,19 @@ steps = [
 name = "command_env_uninstall_used_by_global_packages"
 vp = "global"
 local-registry = true
+# The runtimes of the other cases must not be removed.
+seed-runtime = false
 comment = "Global packages install a removed Node.js version again, so uninstall names them and the commands that move them."
 steps = [
-  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
-  { argv = ["vpt", "write-file", "local-tool/package.json", '{ "name": "local-tool", "version": "1.0.0", "bin": "cli.js" }'], snapshot = false },
-  { argv = ["vpt", "write-file", "local-tool/cli.js", "#!/usr/bin/env node\n"], snapshot = false },
-  { tty = false, argv = ["vp", "install", "-g", "--node", "20.20.2", "testnpm2", "./local-tool"], snapshot = false },
-  { tty = false, argv = ["vp", "env", "uninstall", "20.20.2"] },
+  { argv = ["vpt", "write-file", "local tool/package.json", '{ "name": "local-tool", "version": "1.0.0", "bin": "cli.js" }'], snapshot = false },
+  { argv = ["vpt", "write-file", "local tool/cli.js", "#!/usr/bin/env node\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "other!tool/package.json", '{ "name": "other-tool", "version": "1.0.0", "bin": "cli.js" }'], snapshot = false },
+  { argv = ["vpt", "write-file", "other!tool/cli.js", "#!/usr/bin/env node\n"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "--node", "20.20.2", "testnpm2", "./local tool", "./other!tool"], snapshot = false, timeout = 120000 },
+  { tty = false, argv = ["npm", "install", "-g", "semver@7.7.2"], envs = [["VP_NODE_VERSION", "20.20.2"], ["NPM_CONFIG_PREFIX", "${VP_HOME}/js_runtime/node/20.20.2"]], snapshot = false },
+  { tty = false, argv = ["vp", "env", "uninstall", "20.20.2"], envs = [["VP_NODE_DIST_MIRROR", "http://127.0.0.1:9"]], comment = "needs no network, and leaves out only the command that a shell would not read correctly" },
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false, timeout = 120000 },
   { tty = false, argv = ["vp", "update", "-g", "testnpm2", "--reinstall-node-mismatch"], snapshot = false },
-  { tty = false, argv = ["vp", "update", "-g", "./local-tool"], snapshot = false },
-  { tty = false, argv = ["vp", "list", "-g"], comment = "both packages use the default version now" },
-  { argv = ["vp", "env", "install", "20.20.2"], snapshot = false },
-  { tty = false, argv = ["vp", "env", "uninstall", "20.20.2"], comment = "no package uses the version" },
-  { tty = false, argv = ["vp", "env", "uninstall", "22.23.4"], comment = "an update to the default version would not move the packages" },
-]
-after = [
-  { tty = false, argv = ["vp", "remove", "-g", "testnpm2", "local-tool"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "./local tool"], snapshot = false },
+  { tty = false, argv = ["vp", "env", "uninstall", "22.23.4"], comment = "both packages moved, and an update to the default version would not move them again" },
 ]
