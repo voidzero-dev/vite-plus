@@ -15,10 +15,8 @@ import { realPath } from '../utils/path.ts';
 import { TEST_ENV_MARK } from './integration.ts';
 import type { ProcessSchema, RootConfig } from './process-state.ts';
 import { processState } from './process-state.ts';
-import { wholeImports } from './schema-header.ts';
 import type { VarlockModules } from './varlock-modules.ts';
-import type { SchemaEntry } from './varlock.ts';
-import { DOTENV_SCHEMA_FILE, hasDotenvSchema, schemaEntries, schemaEntry } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE, hasDotenvSchema, includedSchemas, schemaEntries } from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
 
 /**
@@ -94,24 +92,11 @@ export function forgetSchema(): void {
 
 /** The files and directories whose items and values the schema of `root` has. */
 function includedPaths(root: string): ReadonlySet<string> {
-  const included = new Set<string>();
-  const include = ({ file, directory }: SchemaEntry) => {
-    const schema = realPath(file);
-    const isNew = !included.has(schema);
-    included.add(schema);
-    if (directory !== undefined) {
-      included.add(realPath(directory));
-    }
-    if (isNew && fs.existsSync(file)) {
-      for (const imported of wholeImports(fs.readFileSync(file, 'utf8'))) {
-        include(schemaEntry(path.resolve(path.dirname(file), imported), imported.endsWith('/')));
-      }
-    }
-  };
-  for (const entry of schemaEntries(root)) {
-    include(entry);
-  }
-  return included;
+  return new Set(
+    includedSchemas(root).flatMap(({ file, directory }) =>
+      directory === undefined ? [file] : [file, directory],
+    ),
+  );
 }
 
 /** The schema files of `root`, without those of a partial import. */
@@ -121,7 +106,10 @@ export function schemaFiles(root: string): Array<string> {
   );
 }
 
-/** The directories whose env files the schema of `root` loads, without those of a partial import. */
+/**
+ * The directories whose env files the schema of `root` loads, without those of a partial
+ * import. The first one with a value for an item decides.
+ */
 export function envFileDirectories(root: string): Array<string> {
   return [...includedPaths(root)].filter(
     (target) => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() === true,

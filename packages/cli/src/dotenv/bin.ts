@@ -33,6 +33,7 @@ import type { VarlockCommandArgs } from './varlock.ts';
 import {
   DOTENV_SCHEMA_FILE,
   environmentSelector,
+  filesForEnvironment,
   findVarlockPackage,
   hasDotenvSchema,
   loadGraphArgs,
@@ -76,11 +77,10 @@ function isEnvOptionIgnored(
 }
 
 /**
- * Whether `graph` is the one that the user asked for, with an error if not. An
+ * Whether a load of `files` gives what the user asked for, with an error if not. An
  * environment without an env file gets a warning, because it can be a typo.
  */
-function isRequestedGraph(context: CommandContext, graph: LoadedEnvGraph): boolean {
-  const files = loadedPaths(graph);
+function isRequestedLoad(context: CommandContext, files: ReadonlyArray<string>): boolean {
   // `varlock load --format json-full` exits with code 0 when it loads no file,
   // such as from a `varlock.loadPath` directory without a schema or env file.
   if (files.length === 0) {
@@ -94,7 +94,7 @@ function isRequestedGraph(context: CommandContext, graph: LoadedEnvGraph): boole
     return false;
   }
   const { env } = context.args;
-  const warning = env ? unmatchedEnvWarning(graph, env) : undefined;
+  const warning = env ? unmatchedEnvWarning(files, env) : undefined;
   if (warning !== undefined) {
     warnMsg(warning);
   }
@@ -118,7 +118,7 @@ async function loadGraph(
   if (graph === undefined && exitCode === 0) {
     errorMsg(UNREADABLE_GRAPH);
   }
-  return graph !== undefined && isRequestedGraph(context, graph)
+  return graph !== undefined && isRequestedLoad(context, loadedPaths(graph))
     ? { exitCode, graph }
     : { exitCode: exitCode || 1, graph: undefined };
 }
@@ -161,14 +161,28 @@ async function runPrint(context: CommandContext): Promise<number> {
   return 0;
 }
 
+/** The files that varlock loads for the environment `env`, or `undefined` when it cannot load them. */
+async function filesToLoad(
+  { cwd, varlock }: CommandContext,
+  env: string,
+): Promise<Array<string> | undefined> {
+  const files = filesForEnvironment(cwd, env);
+  if (files !== undefined) {
+    return files;
+  }
+  // Without an item, varlock calls only the functions of the header, which run again after this.
+  const argv = loadGraphArgs(env, '--filter', '!*');
+  const { stdout } = await runCommandSilently(varlock(argv));
+  const graph = parseEnvGraph(stdout.toString('utf8'));
+  return graph === undefined || graph.errors?.root !== undefined ? undefined : loadedPaths(graph);
+}
+
 async function runExplain(context: CommandContext): Promise<number> {
   const { args, varlock } = context;
   if (args.env) {
     // varlock says nothing when the schema ignores `--env`, or for a typo.
-    const { stdout } = await runCommandSilently(varlock(loadGraphArgs(args.env)));
-    const graph = parseEnvGraph(stdout.toString('utf8'));
-    const isReadable = graph !== undefined && graph.errors?.root === undefined;
-    if (isReadable && !isRequestedGraph(context, graph)) {
+    const files = await filesToLoad(context, args.env);
+    if (files !== undefined && !isRequestedLoad(context, files)) {
       return 1;
     }
   }
@@ -215,7 +229,7 @@ async function runScan(context: CommandContext): Promise<number> {
     }
     return exitCode || 1;
   }
-  if (!isRequestedGraph(context, graph)) {
+  if (!isRequestedLoad(context, loadedPaths(graph))) {
     return 1;
   }
   return reportScan({ cwd, ...args }, graph);

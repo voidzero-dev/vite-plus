@@ -8,7 +8,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { removeCopiedVariables, unresolvedCopies, withoutCopies } from '../copied-env.ts';
 import type { LoadedEnvGraph } from '../integration.ts';
-import { recordAppliedGraph } from '../load-request.ts';
+import { recordAppliedGraph, requestLoad } from '../load-request.ts';
+import { loadEnv as loadEnvOfVitePlus, recordTestEnv } from '../own-env.ts';
 import { recordLoadedSchema, startEnvironment } from '../process-schema.ts';
 import { createFakeVarlock, resetProcessState } from './fake-integration.ts';
 
@@ -204,31 +205,169 @@ it('names the copies of a file that another file overrides', () => {
 const own = (testEnv: NodeJS.ProcessEnv, shell: NodeJS.ProcessEnv = {}) =>
   withoutCopies(testEnv, root, 'production', shell);
 
-it('takes the copies out of `test.env`, but no value that changes what the tests get', () => {
-  write(FILES);
+/** The variables of the env files in `testEnv`, without those of the shell. */
+const ofFiles = (testEnv: NodeJS.ProcessEnv) =>
+  Object.fromEntries(Object.entries(testEnv).filter(([name]) => !(name in startEnvironment())));
+
+it('takes the result of `loadEnv` out of `test.env`, but no other value', () => {
+  write({ ...FILES, '.env.test': 'VP_LABEL=\n' });
   const env = loadEnv('production', root, '');
-  const loaded = Object.fromEntries(NAMES.map((name) => [name, env[name]]));
-  expect(own({ ...loaded, TZ: 'UTC' })).toEqual({ TZ: 'UTC' });
-  const parsed = { ...parseEnv(FILES['.env.local']), ...parseEnv(FILES['.env.production']) };
-  expect(own(parsed)).toEqual({});
-  // `.env.local` has another title.
-  expect(own(parseEnv(FILES['.env']))).toEqual({ VP_TITLE: 'Acme' });
+  expect(ofFiles(own({ ...env, VP_ZONE: 'UTC' }))).toEqual({ VP_ZONE: 'UTC' });
+  expect(ofFiles(own({ ...env, VP_TITLE: 'Acme' }))).toEqual({ VP_TITLE: 'Acme' });
+  write({ '.env.production': `${FILES['.env.production']}VP_LABEL=\n` });
+  expect(ofFiles(own(loadEnv('production', root, '')))).toEqual({});
+  // Without a mode, the result has only the variables of the first two files.
+  write({ '.env': `${FILES['.env']}VP_ZONE=\n` });
+  const withoutMode = loadEnv('', root, '');
+  expect(ofFiles(withoutMode)).toMatchObject({ VP_ZONE: '' });
+  expect(ofFiles(own({ ...withoutMode, VP_LABEL: '' }))).toEqual({ VP_LABEL: '' });
+});
+
+it('keeps each variable of `test.env` that has the text of an env file', () => {
+  write({
+    ...FILES,
+    '.env.production': `${FILES['.env.production']}VP_LABEL=\nVP_TAGS=["a","b"]\n`,
+  });
+  const set = {
+    // varlock reads this line of the file as no value, and gives the default.
+    VP_LABEL: '',
+    VP_TAGS: '["a","b"]',
+    VP_HOST: 'api.test',
+    VP_TITLE: 'Acme',
+    VP_URL: 'https://api.test/v1',
+  };
+  // `undefined`: varlock reads the file, also when a global setup sets another value. It
+  // resolves a reference with the other variables of `test.env`, and `.env.local` has
+  // another title, so these two stay.
+  const result = { ...set, VP_TAGS: undefined, VP_HOST: undefined };
+  expect(own(set)).toStrictEqual(result);
+  // The config can add variables to those of the shell.
+  expect(ofFiles(own({ ...startEnvironment(), ...set }))).toStrictEqual(result);
+});
+
+it('leaves a text to the file that varlock loads for `@currentEnv`', () => {
+  write({
+    '.env.schema': '# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=staging\nVP_FLAG=true\n',
+    '.env.production': 'VP_FLAG=false\n',
+    '.env.staging': 'VP_FLAG=off\n',
+  });
+  // Before the first load, no file is known.
+  expect(own({ VP_FLAG: 'false' })).toStrictEqual({ VP_FLAG: 'false' });
+  expect(own({ VP_FLAG: 'off' })).toStrictEqual({ VP_FLAG: 'off' });
+  recordLoadedSchema(root, {
+    integration: createFakeVarlock().integration,
+    userEnv: () => ({}),
+    forgetEnv() {},
+    directory: root,
+  });
+  requestLoad({
+    environment: 'production',
+    varlockDirectory: root,
+    allowsMissingBootValues: false,
+    isProvisional: false,
+    variables: {},
+  });
+  recordAppliedGraph(
+    {
+      config: {},
+      basePath: root,
+      sources: [{ path: '.env.schema' }, { path: '.env.staging' }],
+      absentSourcePaths: ['.env.staging.local'],
+    },
+    'production',
+  );
+  expect(own({ VP_FLAG: 'false' })).toStrictEqual({ VP_FLAG: 'false' });
+  expect(own({ VP_FLAG: 'off' })).toStrictEqual({ VP_FLAG: undefined });
+});
+
+it('takes a text out of `test.env` that only varlock can resolve', () => {
+  write(FILES);
+  expect(own({ VP_KEY: 'exec("get-key")', VP_URL: 'https://$VP_HOST/v1' })).toStrictEqual({});
   write({ '.env.production': 'VP_KEY=key\n' });
-  expect(own({ VP_KEY: 'exec("get-key")' })).toEqual({});
+  expect(own({ VP_KEY: 'exec("get-key")' })).toStrictEqual({});
+  write({ '.env.production': 'VP_URL=https://api.test/?key=$VP_KEY\n' });
+  const { VP_URL } = loadEnv('production', root, '');
+  expect(VP_URL).toContain('?key=exec(');
+  expect(own({ VP_URL })).toStrictEqual({});
+});
+
+it('lets varlock read a text of `test.env` whose type it finds only in a file', () => {
+  write({ '.env.production': 'VP_TAGS=[a, b]\nVP_LIMITS={cpu=1}\nVP_FLAG=false\n' });
+  const texts = { VP_TAGS: '[a, b]', VP_LIMITS: '{cpu=1}', VP_FLAG: 'false' };
+  // As in `{ ...loadEnv(mode, process.cwd()), VP_ZONE: 'UTC' }`.
+  expect(own({ ...texts, VP_ZONE: 'UTC' }, { VP_FLAG: 'true' })).toStrictEqual({
+    VP_TAGS: undefined,
+    VP_LIMITS: undefined,
+    VP_FLAG: undefined,
+    VP_ZONE: 'UTC',
+  });
+});
+
+it('takes a text out of `test.env` that lost a reference in `loadEnv`', () => {
+  write({
+    '.env': 'VP_TITLE=$VP_NAME\nVP_LOOP=$VP_LOOP2\nVP_LOOP2=$VP_LOOP\n',
+    '.env.production':
+      'VP_URL=https://$VP_HOST/v1\nVP_KEY=<$VP_TITLE>\nVP_ZONE=${VP_REGION:-eu}\nVP_LABEL=a$VP_SHELL\n',
+  });
+  vi.stubEnv('VP_SHELL', 'b');
+  const { VP_URL, VP_KEY, VP_ZONE, VP_LABEL } = loadEnv('production', root, '');
+  expect({ VP_URL, VP_KEY, VP_ZONE, VP_LABEL }).toEqual({
+    VP_URL: 'https:///v1',
+    VP_KEY: '<>',
+    VP_ZONE: 'eu',
+    VP_LABEL: 'ab',
+  });
+  // Only the schema has `VP_HOST`, `VP_NAME`, and `VP_REGION`.
+  expect(own({ VP_URL, VP_KEY, VP_ZONE, VP_LABEL })).toStrictEqual({ VP_LABEL });
+  // For varlock, an empty line is no value, so the schema decides about these too.
+  write({ '.env': 'VP_TITLE=$VP_NAME\nVP_NAME=\nVP_HOST=\nVP_REGION=\n' });
+  expect(own({ VP_URL, VP_KEY, VP_ZONE, VP_LABEL })).toStrictEqual({ VP_LABEL });
+});
+
+it('keeps an empty text of `test.env` also when a file has a reference', () => {
+  write({ '.env.production': 'VP_KEY=$VP_SECRET\n' });
+  expect(loadEnv('production', root, 'VP_').VP_KEY).toBe('');
+  expect(own({ VP_KEY: '' })).toStrictEqual({ VP_KEY: '' });
+});
+
+it('takes a text out of `test.env` with a reference that a cached task hides', () => {
+  write({ '.env.production': 'VP_HOST=file.test\nVP_URL=https://$VP_HOST/v1\n' });
+  const { VP_URL } = loadEnv('production', root, '');
+  expect(own({ VP_URL })).toStrictEqual({ VP_URL: 'https://file.test/v1' });
+  runner.env = { VP_HOST: 'live.test' };
+  expect(own({ VP_URL })).toStrictEqual({});
+});
+
+it('takes the result of the `loadEnv` of Vite+ out of `test.env`, also with a prefix', () => {
+  write({ ...FILES, '.env.production': `${FILES['.env.production']}VP_LABEL=\nAPP_ID=\n` });
+  const set = { VP_LABEL: '', APP_ID: '' };
+  expect(own(set)).toStrictEqual(set);
+  const env = loadEnvOfVitePlus('production', root, 'VP_');
+  // The config can use a result for something else, such as `define`.
+  recordTestEnv({ ...env });
+  expect(ofFiles(own({ ...env, VP_KEY: 'key' }))).toMatchObject({ VP_LABEL: '', VP_KEY: 'key' });
+  recordTestEnv(env);
+  expect(ofFiles(own(env))).toStrictEqual({});
+  // A project can add variables to those of the root config, and change some.
+  const changed = { APP_ID: '', VP_TITLE: 'Acme' };
+  expect(ofFiles(own({ ...env, ...changed }))).toStrictEqual(changed);
+  // Without the other variables, it is no result.
+  expect(own(set)).toStrictEqual(set);
+  // The config can set a variable of the process after it called `loadEnv`.
+  expect(ofFiles(own(env, { VP_HOST: 'live.test' }))).toStrictEqual({ VP_HOST: undefined });
 });
 
 it('lets each variable of `test.env` win over the shell, also a copy', () => {
   write(FILES);
   const host = { VP_HOST: 'api.test' };
-  expect(own(host, { VP_HOST: 'live.test' })).toStrictEqual(host);
-  expect(own(host, host)).toStrictEqual({});
-  // varlock calls the function, and does not get the variable of the shell.
+  // varlock reads the file or calls the function, and does not get the variable of the shell.
+  expect(own(host, { VP_HOST: 'live.test' })).toStrictEqual({ VP_HOST: undefined });
   const key = { VP_KEY: 'exec("get-key")' };
   expect(own(key, { VP_KEY: 'live' })).toStrictEqual({ VP_KEY: undefined });
   expect(own({ VP_KEY: undefined }, { VP_KEY: 'live' })).toStrictEqual({ VP_KEY: undefined });
   // A cached task does not have the variables of the shell.
   runner.env = { VP_HOST: 'live.test' };
-  expect(own(host)).toStrictEqual(host);
+  expect(own(host)).toStrictEqual({ VP_HOST: undefined });
   // `loadEnv` gives the text of the file there, and the one of the shell elsewhere.
   expect(own(loadEnv('production', root, ''))).not.toHaveProperty('VP_HOST');
 });

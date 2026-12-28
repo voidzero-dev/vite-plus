@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { isRangeSubset, normalizeRange, satisfies } from 'verkit';
@@ -8,7 +9,7 @@ import type { WorkspaceInfoOptional } from '../types/workspace.ts';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { getParentDirectories, pkgRoot, realPath } from '../utils/path.ts';
-import { setsCurrentEnv } from './schema-header.ts';
+import { hasOtherImports, setsCurrentEnv, wholeImports } from './schema-header.ts';
 
 // This module is part of the config graph that `defineConfig` loads, so it
 // reads JSON without `utils/json.ts`, which pulls in `jsonc-parser`.
@@ -93,6 +94,65 @@ export function schemaEntries(root: string): Array<SchemaEntry> {
 /** The files whose header configures the schema that varlock loads in `root`. */
 export function schemaEntryFiles(root: string): Array<string> {
   return schemaEntries(root).map(({ file }) => file);
+}
+
+/**
+ * The schemas that varlock loads in `root`, with those that they import as a whole. The
+ * first one with a value for an item decides: a schema comes before its imports, and a
+ * later import before an earlier one. The paths of files that exist are real paths.
+ */
+export function includedSchemas(root: string): Array<SchemaEntry> {
+  const included: Array<SchemaEntry> = [];
+  const include = (entry: SchemaEntry) => {
+    const file = realPath(entry.file);
+    const directory = entry.directory === undefined ? undefined : realPath(entry.directory);
+    const known = included.filter((other) => other.file === file);
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    // varlock reports the path of a directory without a `/` at its end.
+    if (stat?.isDirectory() || known.some((other) => other.directory === directory)) {
+      return;
+    }
+    included.push({ file, directory });
+    if (known.length > 0 || stat === undefined) {
+      return;
+    }
+    for (const target of wholeImports(fs.readFileSync(file, 'utf8')).toReversed()) {
+      const imported = target.startsWith('~/')
+        ? path.join(os.homedir(), target.slice(2))
+        : path.resolve(path.dirname(entry.file), target);
+      include(schemaEntry(imported, target.endsWith('/')));
+    }
+  };
+  for (const entry of schemaEntries(root).toReversed()) {
+    include(entry);
+  }
+  return included;
+}
+
+/**
+ * The files that varlock loads in `root` for the environment `env`, without a run of it.
+ * `undefined` when only varlock can tell: it reads the values for an import with a
+ * condition, for example.
+ */
+export function filesForEnvironment(root: string, env: string): Array<string> | undefined {
+  const names = [`.env.${env}.local`, `.env.${env}`, '.env.local', '.env'];
+  const files = new Set<string>();
+  for (const { file, directory } of includedSchemas(root)) {
+    const envFiles = directory === undefined ? [] : names.map((name) => path.join(directory, name));
+    for (const candidate of [...envFiles, file]) {
+      // 1Password makes a pipe for `.env`, and Python can make a directory.
+      if (fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory() !== false) {
+        continue;
+      }
+      const schema = fs.readFileSync(candidate, 'utf8');
+      // The files of an import in an env file are not in `includedSchemas`.
+      if (hasOtherImports(schema, candidate === file ? wholeImports(schema).length : 0)) {
+        return undefined;
+      }
+      files.add(candidate);
+    }
+  }
+  return [...files];
 }
 
 /** A file that varlock loads, with its text. */

@@ -147,3 +147,167 @@ varlock validates it
   hook: 'configureVitest'
 }
 ```
+
+## `vpt write-file .env.schema '# @defaultSensitive=false
+# ---
+
+# @type=url
+VITE_API_URL=https://api.example.com
+
+# @optional
+VITE_LABEL=default
+'`
+
+
+## `vpt write-file .env.test 'VITE_API_URL=https://three.example.com
+VITE_LABEL=
+'`
+
+
+## `vpt write-file setup.ts 'export default () => {
+  process.env.VITE_API_URL = '\''https://setup.example.com'\'';
+};
+'`
+
+
+## `vpt write-file vite.config.ts 'import { defineConfig } from '\''vite-plus'\'';
+
+export default defineConfig({
+  test: {
+    globalSetup: '\''./setup.ts'\'',
+    env: { VITE_API_URL: '\''https://three.example.com'\'', VITE_LABEL: '\'''\'' },
+  },
+});
+'`
+
+
+## `vpt write-file src/url.test.ts 'import { ENV } from '\''varlock/env'\'';
+import { expect, test } from '\''vite-plus/test'\'';
+
+test.each([ENV, process.env, import.meta.env])('\''has the values of test.env'\'', (env) => {
+  expect([env.VITE_API_URL, env.VITE_LABEL]).toEqual(['\''https://three.example.com'\'', '\'''\'']);
+});
+'`
+
+
+## `vp test run src/url.test.ts`
+
+test.env also decides with the texts of .env.test: over the global setup, and over the default
+
+```
+
+ RUN  <version> <workspace>
+
+ ✓ src/url.test.ts (3 tests) <duration>
+   ✓ has the values of test.env <duration>
+   ✓ has the values of test.env <duration>
+   ✓ has the values of test.env <duration>
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  <time>
+   Duration  <duration> (<timing>)
+```
+
+## `vpt write-file .env.schema '# @defaultSensitive=false
+# ---
+
+API_HOST=api.example.com
+
+# @type=url
+VITE_API_URL=
+
+# @required
+VITE_LABEL=default
+'`
+
+
+## `vpt write-file .env.test 'VITE_API_URL=https://$API_HOST/v1
+VITE_LABEL=
+'`
+
+
+## `vpt write-file vite.config.ts 'import { defineConfig, loadEnv } from '\''vite-plus'\'';
+
+export default defineConfig(({ mode }) => ({
+  test: { env: loadEnv(mode, process.cwd()) },
+}));
+'`
+
+
+## `vpt write-file src/url.test.ts 'import { ENV } from '\''varlock/env'\'';
+import { expect, test } from '\''vite-plus/test'\'';
+
+test.each([ENV, process.env, import.meta.env])('\''has the values of varlock'\'', (env) => {
+  expect([env.VITE_API_URL, env.VITE_LABEL]).toEqual(['\''https://api.example.com/v1'\'', '\''default'\'']);
+});
+'`
+
+
+## `vp test run src/url.test.ts`
+
+a result of loadEnv in test.env leaves a reference and an empty line to varlock
+
+```
+
+ RUN  <version> <workspace>
+
+ ✓ src/url.test.ts (3 tests) <duration>
+   ✓ has the values of varlock <duration>
+   ✓ has the values of varlock <duration>
+   ✓ has the values of varlock <duration>
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  <time>
+   Duration  <duration> (<timing>)
+```
+
+## `vpt write-file .env.schema '# @defaultSensitive=false
+# ---
+
+VITE_FLAG=true
+
+# @type=array
+VITE_TAGS=
+'`
+
+
+## `vpt write-file .env.test 'VITE_FLAG=false
+VITE_TAGS=[a, b]
+'`
+
+
+## `vpt write-file vite.config.ts 'import { defineConfig, loadEnv } from '\''vite-plus'\'';
+
+export default defineConfig(({ mode }) => ({
+  test: { env: { ...loadEnv(mode, process.cwd()), TZ: '\''UTC'\'' } },
+}));
+'`
+
+
+## `vpt write-file src/url.test.ts 'import { ENV } from '\''varlock/env'\'';
+import { expect, test } from '\''vite-plus/test'\'';
+
+test('\''has the types of varlock'\'', () => {
+  expect([ENV.VITE_FLAG, ENV.VITE_TAGS]).toEqual([false, ['\''a'\'', '\''b'\'']]);
+});
+'`
+
+
+## `vp test run src/url.test.ts`
+
+a spread of it in test.env keeps the types of the env file
+
+```
+
+ RUN  <version> <workspace>
+
+ ✓ src/url.test.ts (1 test) <duration>
+   ✓ has the types of varlock <duration>
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  <time>
+   Duration  <duration> (<timing>)
+```

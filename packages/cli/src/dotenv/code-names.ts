@@ -25,11 +25,12 @@ function missingNames(output: string): Array<string> | undefined {
 }
 
 /**
- * The names of the variables that the code in `directory` reads, without those that
- * its env files have. `undefined` when varlock cannot look.
+ * The names of the variables that the code in `directory` and `appDirectory` reads,
+ * without those that the env files in `directory` have. `undefined` when varlock cannot look.
  */
 export async function namesInCode(
   directory: string,
+  appDirectory: string,
   varlock: RunVarlock,
 ): Promise<Array<string> | undefined> {
   const file = path.join(directory, DOTENV_SCHEMA_FILE);
@@ -38,7 +39,10 @@ export async function namesInCode(
   // next `vp dotenv init` takes the file for a draft of `varlock init`.
   fs.writeFileSync(file, EXAMPLE_ITEM);
   try {
-    const { stdout, stderr } = await varlock(['audit']);
+    // Without a target, varlock looks in the directory of the schema. It leaves out a
+    // directory with a schema below a target, so it needs both.
+    const target = path.relative(directory, appDirectory);
+    const { stdout, stderr } = await varlock(target === '' ? ['audit'] : ['audit', '.', target]);
     const names = missingNames(`${stdout.toString('utf8')}\n${stderr.toString('utf8')}`);
     return names?.filter((name) => !VITE_KEYS.test(name) && !DOTENV_KEYS.test(name));
   } finally {

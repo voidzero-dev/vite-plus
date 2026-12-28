@@ -52,17 +52,39 @@ describe('namesInCode', () => {
 
 ${UNUSED}`;
     // Not the keys that Vite puts on `import.meta.env`, and not those of dotenvx.
-    expect(await namesInCode(dir, varlock(output))).toEqual(['APP_ONE', 'VITE_TWO', 'NODE_ENV']);
+    expect(await namesInCode(dir, dir, varlock(output))).toEqual([
+      'APP_ONE',
+      'VITE_TWO',
+      'NODE_ENV',
+    ]);
+    expect(fs.existsSync(schema)).toBe(false);
+  });
+
+  it('looks in the directory of the app too when the schema is in another one', async () => {
+    const calls: Array<ReadonlyArray<string>> = [];
+    const run = varlock(UNUSED);
+    const envDirectory = path.join(dir, 'env');
+    fs.mkdirSync(envDirectory);
+    schema = path.join(envDirectory, '.env.schema');
+    const names = await namesInCode(envDirectory, dir, async (argv) => {
+      calls.push(argv);
+      return await run(argv);
+    });
+    expect(names).toEqual([]);
+    // varlock skips a directory with a schema below the target, so it needs both.
+    expect(calls).toEqual([['audit', '.', '..']]);
     expect(fs.existsSync(schema)).toBe(false);
   });
 
   it('finds no name in code without a variable', async () => {
-    expect(await namesInCode(dir, varlock(UNUSED))).toEqual([]);
+    expect(await namesInCode(dir, dir, varlock(UNUSED))).toEqual([]);
   });
 
   it('returns nothing when varlock cannot look, and puts the schema back', async () => {
     fs.writeFileSync(schema, '# A draft\r\n');
-    expect(await namesInCode(dir, varlock('-- Problems encountered in .env --'))).toBeUndefined();
+    expect(
+      await namesInCode(dir, dir, varlock('-- Problems encountered in .env --')),
+    ).toBeUndefined();
     expect(fs.readFileSync(schema, 'utf8')).toBe('# A draft\r\n');
   });
 });

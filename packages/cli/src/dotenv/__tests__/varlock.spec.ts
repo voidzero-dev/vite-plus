@@ -4,11 +4,13 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { envFileDirectories } from '../process-schema.ts';
 import type { AddWorkspace, VarlockCommandArgs } from '../varlock.ts';
 import {
   addVarlockArgs,
   addVarlockCommand,
   addVarlockHint,
+  filesForEnvironment,
   findVarlockPackage,
   hasDotenvSchema,
   missingVarlockMessage,
@@ -219,6 +221,92 @@ describe('package lookups', () => {
 
   it('reads the supported range from the vite-plus peer dependency', () => {
     expect(supportedVarlockRange()).toMatch(/^\^1\./);
+  });
+});
+
+describe('filesForEnvironment', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-files-')));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const write = (file: string, text = '') => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), text);
+  };
+  const filesOf = (env: string) =>
+    filesForEnvironment(dir, env)?.map((file) =>
+      path.relative(dir, file).replaceAll(path.sep, '/'),
+    );
+
+  it('lists the files of the environment, the one that decides first', () => {
+    ['.env', '.env.local', '.env.production', '.env.production.local', '.env.test'].map((file) =>
+      write(file),
+    );
+    expect(filesOf('production')).toEqual([
+      '.env.production.local',
+      '.env.production',
+      '.env.local',
+      '.env',
+    ]);
+    write('.env.schema');
+    expect(filesOf('test')).toEqual(['.env.test', '.env.local', '.env', '.env.schema']);
+  });
+
+  it('follows each import, a later one before an earlier one', () => {
+    vi.spyOn(os, 'homedir').mockReturnValue(path.join(dir, 'home'));
+    write('.env.schema', '# @import(`./a/`) @import(~/b/) @import(./missing/)\n# ---\n');
+    write('a/.env.schema', '# @import(../.env.schema) @import(../d/)\n# ---\n');
+    write('home/b/.env.schema', '# @import(../e/.env.shared)\n# ---\n');
+    write('d/.env.test');
+    ['.env.shared', '.env.test'].map((file) => write(`home/e/${file}`));
+    write('home/b/.env.test');
+    expect(filesOf('test')).toEqual([
+      '.env.schema',
+      'home/b/.env.test',
+      'home/b/.env.schema',
+      'home/e/.env.shared',
+      'a/.env.schema',
+      'd/.env.test',
+    ]);
+  });
+
+  it('lists the files of `varlock.loadPath`', () => {
+    write('package.json', JSON.stringify({ varlock: { loadPath: ['./a/', './b/.env.schema'] } }));
+    ['a/.env.schema', 'a/.env.test', 'b/.env.schema', 'b/.env.test'].map((file) => write(file));
+    expect(filesOf('test')).toEqual(['b/.env.schema', 'a/.env.test', 'a/.env.schema']);
+  });
+
+  it.each([
+    ['an import with a condition', '.env.schema', '# @import(./a/, enabled=$A)'],
+    ['an import of some items', '.env.schema', '# @import(./a/, pick=[A])'],
+    [
+      'an import after a call of several lines',
+      '.env.schema',
+      '# @setValuesBulk(\n#   exec("node bulk.cjs"), format=json) @import(./a/)',
+    ],
+    ['an import in an env file', '.env.local', '# @import(./a/)'],
+    ['a file that is off', '.env.test', '# @disable'],
+  ])('cannot tell the files with %s', (_, file, header) => {
+    write('.env.schema');
+    write('a/.env.schema');
+    write(file, `${header}\n# ---\n`);
+    expect(filesOf('test')).toBeUndefined();
+  });
+
+  it('leaves the error about a directory without a slash to varlock', () => {
+    write('.env.schema', '# @import(./a)\n# ---\n');
+    write('a/.env.schema');
+    // A virtual environment of Python can have this name.
+    write('.env/pyvenv.cfg');
+    expect(filesOf('test')).toEqual(['.env.schema']);
+    expect(envFileDirectories(dir)).toEqual([dir]);
   });
 });
 

@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RunCommandResult } from '../../utils/command.ts';
-import type { EnvFiles } from '../env-files.ts';
+import type { EnvFiles, RunVarlock } from '../env-files.ts';
 import {
   environmentsOf,
   findEnvFiles,
@@ -14,6 +14,7 @@ import {
   withoutSourceLines,
 } from '../env-files.ts';
 import type { LoadedEnvGraph } from '../integration.ts';
+import { wholeImports } from '../schema-header.ts';
 
 let dir: string;
 
@@ -157,10 +158,16 @@ describe('withoutSourceLines', () => {
   });
 });
 
-/** A varlock CLI that answers `load --path <name>` from `files`. */
+/** The env file that `load --path <file>` of varlock reads. An example has an entry in a directory with its name. */
+function loadedName(argv: ReadonlyArray<string>): string {
+  const file = argv[argv.indexOf('--path') + 1];
+  return path.isAbsolute(file) ? path.basename(path.dirname(file)) : file;
+}
+
+/** A varlock CLI that answers `load` from `files`, by name. */
 function varlock(files: Record<string, Partial<LoadedEnvGraph> | string>) {
   return async (argv: ReadonlyArray<string>): Promise<RunCommandResult> => {
-    const answer = files[argv[argv.indexOf('--path') + 1]];
+    const answer = files[loadedName(argv)];
     const [stdout, stderr] =
       typeof answer === 'string' ? ['', answer] : [JSON.stringify({ config: {}, ...answer }), ''];
     return await Promise.resolve({
@@ -185,7 +192,7 @@ async function varlockWithShellValue(
 /** A varlock CLI that cannot parse a file, for `reason`, at `position` in `stderr`. */
 function varlockWithParseError(reason: string, position = '') {
   return async (argv: ReadonlyArray<string>): Promise<RunCommandResult> => {
-    const file = argv[argv.indexOf('--path') + 1];
+    const file = loadedName(argv);
     const root = [`../a/${file}: Parse error: ${reason}`];
     const result = await varlock({ [file]: { errors: { root } } })(argv);
     const stderr =
@@ -269,16 +276,106 @@ describe('readEnvFiles', () => {
       dir,
       { ...NO_FILES, examples: ['.env.local.example', '.env.example.docker'] },
       async (argv) => {
-        const file = argv[argv.indexOf('--path') + 1];
-        copies.push(file);
-        const [, value] = /PORT=(\d)/.exec(fs.readFileSync(file, 'utf8')) ?? [];
-        return await varlock({ [file]: { config: { PORT: { value } } } })(argv);
+        const entry = argv[argv.indexOf('--path') + 1];
+        const [target] = wholeImports(fs.readFileSync(entry, 'utf8'));
+        const copy = path.resolve(path.dirname(entry), target);
+        copies.push(copy);
+        const [, value] = /PORT=(\d)/.exec(fs.readFileSync(copy, 'utf8')) ?? [];
+        return await varlock({ [loadedName(argv)]: { config: { PORT: { value } } } })(argv);
       },
     );
-    expect(copies.map((file) => path.basename(file))).toEqual(['.env.example', '.env.example']);
+    expect(copies.map((file) => path.basename(file))).toEqual(['.env.copy', '.env.copy']);
     expect(copies.map((file) => path.dirname(file))).not.toContain(dir);
     expect(copies.map((file) => fs.existsSync(file))).toEqual([false, false]);
     expect(env.examples.get('PORT')).toBe('1');
+  });
+
+  it('gives varlock an example file as an import, which runs no generator of it', async () => {
+    write({ '.env.example': '# @generateTsTypes(path=env.d.ts)\n# ---\nPORT=1\n', 'env.d.ts': '' });
+    let entry = '';
+    const { examples, replaced } = await readEnvFiles(
+      dir,
+      { ...NO_FILES, examples: ['.env.example'] },
+      async (argv) => {
+        entry = fs.readFileSync(argv[argv.indexOf('--path') + 1], 'utf8');
+        return await varlock({ '.env.example': { config: { PORT: { value: 1 } } } })(argv);
+      },
+    );
+    expect(replaced).toEqual([]);
+    const example = path.relative(path.parse(dir).root, path.join(dir, '.env.example'));
+    expect(wholeImports(entry)).toEqual([`/${example.replaceAll(path.sep, '/')}`]);
+    expect(examples.get('PORT')).toBe('1');
+  });
+
+  it.each([
+    [
+      '.env',
+      '# @generateTsTypes(path=env.d.ts)',
+      '.env: `@generateTsTypes(...)` would replace your env.d.ts. Remove it: .env.schema writes the types.',
+    ],
+    [
+      '.env',
+      '# @generatePythonEnv(path=env.d.ts)',
+      '.env: `@generatePythonEnv(...)` would replace your env.d.ts. Change its `path`, for example to env.varlock.d.ts.',
+    ],
+    [
+      '.env',
+      '# @generatePythonEnv(path=$OUT)',
+      '.env: `@generatePythonEnv(...)` can replace one of your files, because Vite+ cannot read its `path`. Use a plain `path`.',
+    ],
+    [
+      '.env.example',
+      '# @generateTsTypes(path=env.d.ts, executeWhenImported=true)',
+      '.env.example: `@generateTsTypes(...)` would replace your env.d.ts. Remove it: .env.schema writes the types.',
+    ],
+    [
+      '.env.example',
+      '# @generatePythonEnv(path=env.d.ts, executeWhenImported="true")',
+      '.env.example: `@generatePythonEnv(...)` would replace your env.d.ts. Change its `path`, for example to env.varlock.d.ts.',
+    ],
+  ])(
+    'runs no varlock when %s with %j replaces a file of the user',
+    async (name, header, reason) => {
+      write({ [name]: `${header}\n# ---\nPORT=1\n`, '.env.local': 'KEY=1\n', 'env.d.ts': 'mine' });
+      const load = vi.fn<RunVarlock>();
+      const example = name === '.env.example';
+      const { replaced } = await readEnvFiles(
+        dir,
+        {
+          ...NO_FILES,
+          loaded: example ? [] : [name, '.env.local'],
+          examples: example ? [name] : [],
+        },
+        load,
+      );
+      expect(replaced).toEqual([reason]);
+      expect(load).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['.env', '.env.example'])('reads %s with a generator that no load runs', async (name) => {
+    const header = '# @generateTsTypes(path=env.d.ts, executeWhenImported=true, auto=false)';
+    write({ [name]: `${header}\n# ---\nPORT=1\n`, 'env.d.ts': 'mine' });
+    const files =
+      name === '.env'
+        ? { ...NO_FILES, loaded: [name] }
+        : { ...NO_FILES, loaded: [], examples: [name] };
+    const { replaced, problems } = await readEnvFiles(dir, files, varlock({}));
+    expect(replaced).toEqual([]);
+    expect(problems).toEqual([]);
+  });
+
+  it('names only the example file when varlock cannot import it', async () => {
+    const { problems } = await readEnvFiles(
+      dir,
+      { ...NO_FILES, examples: ['.env.example'] },
+      async (argv) => {
+        const entry = path.relative(dir, argv[argv.indexOf('--path') + 1]);
+        const root = [`${entry}: Import path does not exist: /app/.env.example`];
+        return await varlock({ '.env.example': { errors: { root } } })(argv);
+      },
+    );
+    expect(problems).toEqual(['.env.example: Import path does not exist: /app/.env.example']);
   });
 
   it('gives the position of a parse error, and no line of the file', async () => {

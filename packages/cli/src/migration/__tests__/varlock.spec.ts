@@ -312,6 +312,23 @@ describe('migrateVarlockToVitePlus', () => {
     expect(read('package.json')).not.toContain('@varlock/vite-integration');
   });
 
+  it.each([
+    ['build/plugins.ts', './build/plugins'],
+    ['package.json', '#varlock'],
+  ])('keeps the integration for a config that gets it through %s', (file, source) => {
+    if (file === 'package.json') {
+      packageJson({ imports: { [source]: '@varlock/vite-integration' } });
+    } else {
+      write(file, "export { varlockVitePlugin } from '@varlock/vite-integration';\n");
+    }
+    const config = VITE_CONFIG.replace("'@varlock/vite-integration'", `'${source}'`);
+
+    expectUnchanged(config, [
+      `Kept the @varlock/vite-integration dependency in package.json: ${file} still uses it.`,
+    ]);
+    expect(read('package.json')).toContain('"@varlock/vite-integration": "^1.5.0"');
+  });
+
   it('adds varlock when the project had it only through the integration', () => {
     packageJson({ dependencies: { react: '^19.0.0' } });
 

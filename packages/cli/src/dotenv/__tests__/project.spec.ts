@@ -5,7 +5,14 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { findEnvFiles } from '../env-files.ts';
-import { clientPrefixes, layoutProblem, otherFramework, readProject } from '../project.ts';
+import {
+  appDirectory,
+  clientPrefixes,
+  layoutProblem,
+  otherFramework,
+  readProject,
+} from '../project.ts';
+import { EXAMPLE_ITEM } from '../varlock-draft.ts';
 
 let dir: string;
 
@@ -138,6 +145,22 @@ function problemIn(cwd: string, config: string, files: Array<string> = []): stri
   return layoutProblem(directory, readProject(directory), findEnvFiles(directory));
 }
 
+describe('appDirectory', () => {
+  it.each([
+    ['the package for its `envDir`', 'env', "{ envDir: 'env' }", '.'],
+    ['the package for the `root` of its config', 'app', "{ root: '.', envDir: 'app' }", '.'],
+    ['another directory with env files', 'server', "{ envDir: 'env' }", 'server'],
+    ['the package itself', '.', '{}', '.'],
+  ])('is %s', (_, cwd, config, expected) => {
+    expect(problemIn(cwd, config, ['.env'])).toBeUndefined();
+    const directory = path.join(dir, cwd);
+    expect(appDirectory(directory, readProject(directory))).toBe(path.join(dir, expected));
+    // An `init` that did not end leaves its draft.
+    fs.writeFileSync(path.join(directory, '.env.schema'), EXAMPLE_ITEM);
+    expect(appDirectory(directory, readProject(directory))).toBe(path.join(dir, expected));
+  });
+});
+
 describe('layoutProblem', () => {
   it('accepts the package, and a directory with env files', () => {
     expect(problemIn('.', '{}')).toBeUndefined();
@@ -160,6 +183,9 @@ describe('layoutProblem', () => {
     );
     expect(problemIn(name, config)).toBeUndefined();
     expect(problemIn('src', config)).toMatch(/^src has no package\.json/);
+    // A draft of `varlock init` there changes nothing.
+    fs.writeFileSync(path.join(dir, name, '.env.schema'), EXAMPLE_ITEM);
+    expect(problemIn(name, config)).toBeUndefined();
   });
 
   it('names a directory with the name of an env file', () => {

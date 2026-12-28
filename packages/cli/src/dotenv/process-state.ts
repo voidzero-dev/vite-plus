@@ -90,6 +90,10 @@ interface ProcessState {
   temporaryKeys?: Set<string>;
   /** A digest of each value that the parent processes resolved, and whether it is a secret. */
   parentValues?: Readonly<JsonObject>;
+  /** The results of the `loadEnv` that Vite+ exports. */
+  loadEnvResults: WeakSet<object>;
+  /** The names in each of them that a config has as its `test.env`, by the list of the names. */
+  testEnvResults: Map<string, ReadonlySet<string>>;
   /** In a test worker, `true` for the code of a vite.config.ts function. */
   configScope?: AsyncLocalStorage<true>;
 }
@@ -108,5 +112,7 @@ export function processState(): ProcessState {
     lastCall: Promise.resolve(),
     loadedTexts: new Map(),
     runningBuilds: new Set(),
+    loadEnvResults: new WeakSet(),
+    testEnvResults: new Map(),
   });
 }

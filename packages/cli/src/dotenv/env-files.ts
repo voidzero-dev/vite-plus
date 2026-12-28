@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import type { RunCommandResult } from '../utils/command.ts';
 import { parseEnvGraph } from './env-graph.ts';
+import { replacedFiles } from './generated-files.ts';
 import { ignoredFiles } from './git-ignore.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { loadedText } from './integration.ts';
@@ -180,6 +181,8 @@ export interface EnvFileValues {
   examples: ReadonlyMap<string, string>;
   /** Why varlock cannot read a file, with the position. Not with text of the file. */
   problems: ReadonlyArray<string>;
+  /** Why varlock read no file: it would replace a file of the user (`replacedFiles`). */
+  replaced: ReadonlyArray<string>;
 }
 
 /**
@@ -201,21 +204,22 @@ export type RunVarlock = (
   without?: ReadonlyArray<string>,
 ) => Promise<RunCommandResult>;
 
-/** An env file that varlock read alone. */
-interface ReadFile {
+/** An env file with its text. */
+interface EnvFile {
   name: string;
   text: string;
+  isExample: boolean;
+}
+
+/** An env file that varlock read alone. */
+interface ReadFile extends EnvFile {
   graph: LoadedEnvGraph | undefined;
   /** Why varlock cannot read the file. */
   problem: string | undefined;
 }
 
 /** Why varlock could not read the file `name` with `text`: `reason`, and the position from its output. */
-function readProblem(
-  { name, text }: Pick<ReadFile, 'name' | 'text'>,
-  reason: string | undefined,
-  stderr: string,
-): string {
+function readProblem({ name, text }: EnvFile, reason: string | undefined, stderr: string): string {
   if (text.startsWith('\uFEFF')) {
     return `${name} starts with a byte order mark. Save it as UTF-8 without one.`;
   }
@@ -230,23 +234,45 @@ function readProblem(
 }
 
 /**
- * Read the env file `name` in `cwd` with the parser of varlock, whose CLI `load`
- * runs. The file has its own load, because a later file hides the values of an
- * earlier one.
+ * An `@import` of `file`. varlock takes a path that starts with `/`, also on Windows,
+ * where it is one on the current drive. `undefined` for a path that no quotes can take.
+ */
+function importOf(file: string): string | undefined {
+  const { root } = path.parse(file);
+  const target = `/${file.slice(root.length).split(path.sep).join('/')}`;
+  const quote = target.includes("'") ? '"' : "'";
+  return quote === '"' && /["\\$]/.test(target) ? undefined : `@import(${quote}${target}${quote})`;
+}
+
+/**
+ * The file that varlock loads for the example `name`: one in `directory` that imports
+ * it. varlock runs no generator of an import, such as `@generateTsTypes`, which would
+ * replace the file at its `path`. A name that varlock does not load gets a copy.
+ */
+function exampleEntry(cwd: string, { name, text }: EnvFile, directory: string): string {
+  const folder = path.join(directory, name);
+  fs.mkdirSync(folder);
+  let source = LOADABLE.test(name) ? importOf(path.join(cwd, name)) : undefined;
+  if (source === undefined) {
+    fs.writeFileSync(path.join(folder, '.env.copy'), text);
+    source = '@import(./.env.copy)';
+  }
+  const entry = path.join(folder, '.env.example');
+  fs.writeFileSync(entry, `# ${source}\n# ---\n`);
+  return entry;
+}
+
+/**
+ * Read an env file in `cwd` with the parser of varlock, whose CLI `load` runs. The
+ * file has its own load, because a later file hides the values of an earlier one.
  */
 async function readEnvFile(
   cwd: string,
-  name: string,
+  envFile: EnvFile,
   load: RunVarlock,
   directory: string,
 ): Promise<ReadFile> {
-  const text = readText(path.join(cwd, name));
-  let file = name;
-  if (!LOADABLE.test(name)) {
-    file = path.join(directory, name, '.env.example');
-    fs.mkdirSync(path.dirname(file));
-    fs.writeFileSync(file, text);
-  }
+  const file = envFile.isExample ? exampleEntry(cwd, envFile, directory) : envFile.name;
   const argv = loadGraphArgs(undefined, '--path', file);
   let result = await load(argv);
   let graph = parseEnvGraph(result.stdout.toString('utf8'));
@@ -255,15 +281,15 @@ async function readEnvFile(
     result = await load(argv, graph.overrideKeys);
     graph = parseEnvGraph(result.stdout.toString('utf8'));
   }
-  const reason = graph?.errors?.root?.[0];
+  const [label, ...rest] = graph?.errors?.root?.[0]?.split(': ') ?? [];
+  // For a file that varlock cannot import, the label is the path of the entry.
+  const isOfEntry = label?.includes(path.basename(directory)) === true && rest.length > 0;
+  const reason = isOfEntry ? rest.join(': ') : graph?.errors?.root?.[0];
   const isRead = graph !== undefined && reason === undefined;
   return {
-    name,
-    text,
+    ...envFile,
     graph,
-    problem: isRead
-      ? undefined
-      : readProblem({ name, text }, reason, result.stderr.toString('utf8')),
+    problem: isRead ? undefined : readProblem(envFile, reason, result.stderr.toString('utf8')),
   };
 }
 
@@ -273,17 +299,26 @@ export async function readEnvFiles(
   files: EnvFiles,
   load: RunVarlock,
 ): Promise<EnvFileValues> {
-  const names = [...files.loaded, ...files.examples];
-  const read = await withTemporaryDirectory(
-    async (directory) =>
-      await Promise.all(names.map(async (name) => await readEnvFile(cwd, name, load, directory))),
+  const envFiles = [...files.loaded, ...files.examples].map((name) => ({
+    name,
+    text: readText(path.join(cwd, name)),
+    isExample: files.examples.includes(name),
+  }));
+  const replaced = envFiles.flatMap(({ name, text, isExample }) =>
+    replacedFiles(cwd, name, text, isExample ? 'import' : 'load'),
+  );
+  const read = await withTemporaryDirectory(async (directory) =>
+    replaced.length > 0
+      ? []
+      : await Promise.all(
+          envFiles.map(async (envFile) => await readEnvFile(cwd, envFile, load, directory)),
+        ),
   );
   const texts = new Map<string, Map<string, string>>();
   const values = new Map<string, Array<string>>();
   const lists = new Set<string>();
   const examples = new Map<string, string>();
-  for (const { name, text, graph } of read) {
-    const isExample = files.examples.includes(name);
+  for (const { name, text, isExample, graph } of read) {
     for (const [key, raw] of isExample ? [] : itemValues(text)) {
       texts.set(key, (texts.get(key) ?? new Map<string, string>()).set(name, raw));
     }
@@ -309,5 +344,6 @@ export async function readEnvFiles(
     lists: [...lists],
     examples,
     problems: read.flatMap(({ problem }) => problem ?? []),
+    replaced,
   };
 }

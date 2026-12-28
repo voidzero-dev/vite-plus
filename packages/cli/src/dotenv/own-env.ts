@@ -174,17 +174,7 @@ function isEnvOfTests(mode: string, envDir: string | false): boolean {
 /** The variables that Vite's `loadEnv` copies from the env files into `process.env`. */
 const COPIED_BY_VITE = ['VITE_USER_NODE_ENV', 'BROWSER', 'BROWSER_ARGS'];
 
-/**
- * Vite's `loadEnv` for vite.config.ts. It reads the env files and the shell,
- * and not the values that varlock resolved for an earlier config of the
- * process. So a config gets the same result in the first build of a script and
- * in the next ones, and after a restart of `vp dev`.
- *
- * A config that imports `varlock/auto-load` asks for the resolved values, and so
- * does a test file or a setup file that reads the env files of the tests. The
- * config of an app that such a file builds does not.
- */
-export const loadEnv: typeof viteLoadEnv = (mode, envDir, prefixes) => {
+const loadOwnEnv: typeof viteLoadEnv = (mode, envDir, prefixes) => {
   const schema = loadedSchema();
   const isResolved =
     schema === undefined
@@ -203,6 +193,34 @@ export const loadEnv: typeof viteLoadEnv = (mode, envDir, prefixes) => {
   }
   return env;
 };
+
+/**
+ * Vite's `loadEnv` for vite.config.ts. It reads the env files and the shell,
+ * and not the values that varlock resolved for an earlier config of the
+ * process. So a config gets the same result in the first build of a script and
+ * in the next ones, and after a restart of `vp dev`.
+ *
+ * A config that imports `varlock/auto-load` asks for the resolved values, and so
+ * does a test file or a setup file that reads the env files of the tests. The
+ * config of an app that such a file builds does not.
+ */
+export const loadEnv: typeof viteLoadEnv = (...args) => {
+  const env = loadOwnEnv(...args);
+  // `recordTestEnv` can tell a result from other objects.
+  processState().loadEnvResults.add(env);
+  return env;
+};
+
+/**
+ * Record that a config has `env` as its `test.env`, when `env` is a result of `loadEnv`.
+ * Vite and Vitest copy the object, so only the config itself shows where it comes from.
+ */
+export function recordTestEnv(env: object | undefined): void {
+  if (env !== undefined && processState().loadEnvResults.has(env)) {
+    const names = Object.keys(env);
+    processState().testEnvResults.set(names.join(), new Set(names));
+  }
+}
 
 /**
  * Give the client env of `config` its own values. Vite's `loadEnv` prefers a

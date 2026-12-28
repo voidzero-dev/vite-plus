@@ -26,8 +26,10 @@ export function textsInFiles(directory: string, mode: string): Map<string, FileT
     return texts;
   }
   const start = startEnvironment();
-  // Vite replaces the references in a text, and other readers keep them.
-  const expanded = withEnvironment({ ...start }, () => loadEnv(mode, directory, ''));
+  // Vite replaces the references in a text, and other readers keep them. It refuses the
+  // name `local`, which `@currentEnv` can select. The file with this name has no mode.
+  const viteMode = mode === 'local' ? '' : mode;
+  const expanded = withEnvironment({ ...start }, () => loadEnv(viteMode, directory, ''));
   for (const { file, variables } of files) {
     for (const [name, text = ''] of Object.entries(variables)) {
       const known = texts.get(name) ?? {

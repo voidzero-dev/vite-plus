@@ -318,6 +318,127 @@ describe('mergeIntoTarget', () => {
     },
   );
 
+  it.each([
+    ['.env\n!.env.*\n*.local*\n', ['.env.production.local', 'api/.env.local']],
+    ['!.env.example\napi/*\n', ['api/.env.example']],
+    ['!.env.defaults\napi/.env*\n', ['api/.env.defaults']],
+    ['.env*\n!.env.staging\n/web/**\n', ['web/.env.staging']],
+  ])('keeps the files ignored that the rules %j ignore', (rules, names) => {
+    execFileSync('git', ['init', '-q'], { cwd: rootDir });
+    write(targetDir, '.gitignore', rules);
+    names.forEach((name) => write(targetDir, name, 'mine'));
+    write(sourceDir, '.env.example', 'template');
+    ensureDefaultGitignoreEntries(sourceDir);
+    const ignored = () =>
+      execFileSync(
+        'git',
+        ['ls-files', '--others', '--ignored', '--exclude-standard', '--', ...names],
+        { cwd: targetDir, encoding: 'utf8' },
+      );
+    const before = ignored();
+    expect(before.trimEnd().split('\n')).toEqual(names);
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(ignored()).toBe(before);
+  });
+
+  it.each([
+    ['!.env.example\n.env*\n', '.env.*\n!.env.test\n'],
+    ['.env.*\n!.env.example\n', '.env.*\n!.env.test\n'],
+    ['.env*\n', '.env.*\n!.env.test\n*.local\n'],
+    ['!/.env.test\n.env*\n', '.env.*\n!.env.test\n'],
+  ])('shows only the `.env.test` files of the template with the rules %j and %j', (rules, own) => {
+    execFileSync('git', ['init', '-q'], { cwd: rootDir });
+    write(targetDir, '.gitignore', rules);
+    write(targetDir, 'api/.env.test', 'mine');
+    write(sourceDir, '.gitignore', own);
+    write(sourceDir, '.env.test', 'template');
+    write(sourceDir, 'web/.env.test', 'template');
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(
+      execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--', '*.env.test'], {
+        cwd: targetDir,
+        encoding: 'utf8',
+      }),
+    ).toBe('.env.test\nweb/.env.test\n');
+  });
+
+  it.each(['.env\n', '.env*\n', 'node_modules\n.env\n.env.local\n'])(
+    'shows only the `.env` files of the template with the rules %j',
+    (rules) => {
+      execFileSync('git', ['init', '-q'], { cwd: rootDir });
+      write(targetDir, '.gitignore', rules);
+      write(targetDir, 'api/.env', 'mine');
+      write(sourceDir, '.gitignore', '.env.*\n!.env\n');
+      write(sourceDir, '.env', 'template');
+      write(sourceDir, 'web/.env', 'template');
+      ensureDefaultGitignoreEntries(sourceDir);
+
+      mergeIntoTarget(sourceDir, targetDir);
+
+      expect(
+        execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--', '*.env'], {
+          cwd: targetDir,
+          encoding: 'utf8',
+        }),
+      ).toBe('.env\nweb/.env\n');
+    },
+  );
+
+  it.each([
+    ['.gitignore', '.env.*\n'],
+    ['.gitignore', '*.env*\n'],
+    ['.gitignore', '*.env\n*.env.*\n'],
+    ['.gitignore', '.env.test\napi/*\n'],
+    ['../.gitignore', '.env*\n'],
+  ])('exposes no file for an exception without a file, with %s of %j', (file, rules) => {
+    execFileSync('git', ['init', '-q'], { cwd: rootDir });
+    write(targetDir, file, rules);
+    write(targetDir, 'api/.env.test', 'mine');
+    write(sourceDir, '.gitignore', '.env.*\n!.env.test\n');
+
+    mergeIntoTarget(sourceDir, targetDir);
+    // The user can add this file later, with local values.
+    if (file === '.gitignore') {
+      write(targetDir, '.env.test', 'mine');
+    }
+
+    expect(
+      execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--', '*.env.test'], {
+        cwd: targetDir,
+        encoding: 'utf8',
+      }),
+    ).toBe('');
+  });
+
+  it.each(['.env\n', '*.local\n', '.env.*\n!.env.example\n'])(
+    'keeps an exception of the template for other files after its rule, with %j',
+    (rules) => {
+      execFileSync('git', ['init', '-q'], { cwd: rootDir });
+      write(targetDir, '.gitignore', rules);
+      write(
+        sourceDir,
+        '.gitignore',
+        '.vscode/*\n!.vscode/*.code-snippets\n*.d.ts\n!src/**/*.d.ts\n',
+      );
+      write(sourceDir, '.vscode/app.code-snippets', '{}');
+      write(sourceDir, 'src/types/app.d.ts', '');
+      ensureDefaultGitignoreEntries(sourceDir);
+
+      mergeIntoTarget(sourceDir, targetDir);
+
+      expect(
+        execFileSync('git', ['ls-files', '--others', '--exclude-standard'], {
+          cwd: targetDir,
+          encoding: 'utf8',
+        }),
+      ).toBe('.gitignore\n.vscode/app.code-snippets\nsrc/types/app.d.ts\n');
+    },
+  );
+
   it('keeps env files with an exception visible after adding the default exclusion', () => {
     execFileSync('git', ['init', '-q'], { cwd: rootDir });
     write(targetDir, '.gitignore', '.env*\n!/.env.example\n!/\\[a]/.env.example\n!.env.defaults\n');
@@ -330,15 +451,7 @@ describe('mergeIntoTarget', () => {
     expect(mergeIntoTarget(sourceDir, targetDir).gitignorePatterns).toEqual([
       {
         path: '.gitignore',
-        patterns: [
-          'node_modules',
-          '.env',
-          '.env.*',
-          '!.env.schema',
-          '!/.env.example',
-          String.raw`!/\[a]/.env.example`,
-          '!.env.defaults',
-        ],
+        patterns: ['node_modules', '.env', '.env.*', '!.env.schema'],
       },
     ]);
 
@@ -385,6 +498,24 @@ describe('mergeIntoTarget', () => {
     expect(read(targetDir, '.gitignore')).toBe(
       '# template\r\n.env.*\r\n*.local\r\n!*.example.local\r\n',
     );
+  });
+
+  it.each(['.env.test', '.env'])('exposes no existing %s with a new .gitignore', (name) => {
+    execFileSync('git', ['init', '-q'], { cwd: rootDir });
+    write(rootDir, '.gitignore', '.env*\n');
+    write(targetDir, name, 'mine');
+    write(targetDir, `api/${name}`, 'mine');
+    write(sourceDir, '.gitignore', `node_modules\n.env*\n!${name}\n`);
+    write(sourceDir, `web/${name}`, 'template');
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(
+      execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--', '*.env*'], {
+        cwd: targetDir,
+        encoding: 'utf8',
+      }),
+    ).toBe(`web/${name}\n`);
   });
 
   it('checks negations against the directory of a nested .gitignore', () => {

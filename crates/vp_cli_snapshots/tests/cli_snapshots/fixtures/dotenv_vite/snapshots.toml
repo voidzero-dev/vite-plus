@@ -77,6 +77,22 @@ steps = [
   { argv = ["vp", "test", "run", "src/url.test.ts"], comment = "test.env in vite.config.ts overrides the env files" },
   { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  test: { env: { VITE_API_URL: 'not-a-url' } },\n});\n"], snapshot = false },
   { argv = ["vp", "test", "run", "src/url.test.ts"], comment = "varlock validates it", continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nVITE_API_URL=https://api.example.com\n\n# @optional\nVITE_LABEL=default\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.test", "VITE_API_URL=https://three.example.com\nVITE_LABEL=\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "setup.ts", "export default () => {\n  process.env.VITE_API_URL = 'https://setup.example.com';\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  test: {\n    globalSetup: './setup.ts',\n    env: { VITE_API_URL: 'https://three.example.com', VITE_LABEL: '' },\n  },\n});\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "src/url.test.ts", "import { ENV } from 'varlock/env';\nimport { expect, test } from 'vite-plus/test';\n\ntest.each([ENV, process.env, import.meta.env])('has the values of test.env', (env) => {\n  expect([env.VITE_API_URL, env.VITE_LABEL]).toEqual(['https://three.example.com', '']);\n});\n"], snapshot = false },
+  { argv = ["vp", "test", "run", "src/url.test.ts"], comment = "test.env also decides with the texts of .env.test: over the global setup, and over the default" },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\nAPI_HOST=api.example.com\n\n# @type=url\nVITE_API_URL=\n\n# @required\nVITE_LABEL=default\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.test", "VITE_API_URL=https://$API_HOST/v1\nVITE_LABEL=\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig, loadEnv } from 'vite-plus';\n\nexport default defineConfig(({ mode }) => ({\n  test: { env: loadEnv(mode, process.cwd()) },\n}));\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "src/url.test.ts", "import { ENV } from 'varlock/env';\nimport { expect, test } from 'vite-plus/test';\n\ntest.each([ENV, process.env, import.meta.env])('has the values of varlock', (env) => {\n  expect([env.VITE_API_URL, env.VITE_LABEL]).toEqual(['https://api.example.com/v1', 'default']);\n});\n"], snapshot = false },
+  { argv = ["vp", "test", "run", "src/url.test.ts"], comment = "a result of loadEnv in test.env leaves a reference and an empty line to varlock" },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\nVITE_FLAG=true\n\n# @type=array\nVITE_TAGS=\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.test", "VITE_FLAG=false\nVITE_TAGS=[a, b]\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig, loadEnv } from 'vite-plus';\n\nexport default defineConfig(({ mode }) => ({\n  test: { env: { ...loadEnv(mode, process.cwd()), TZ: 'UTC' } },\n}));\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "src/url.test.ts", "import { ENV } from 'varlock/env';\nimport { expect, test } from 'vite-plus/test';\n\ntest('has the types of varlock', () => {\n  expect([ENV.VITE_FLAG, ENV.VITE_TAGS]).toEqual([false, ['a', 'b']]);\n});\n"], snapshot = false },
+  { argv = ["vp", "test", "run", "src/url.test.ts"], comment = "a spread of it in test.env keeps the types of the env file" },
 ]
 
 [[case]]

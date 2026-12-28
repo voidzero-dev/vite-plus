@@ -25,6 +25,7 @@ const NO_VALUES: EnvFileValues = {
   lists: [],
   examples: new Map(),
   problems: [],
+  replaced: [],
 };
 
 function exposures(...groups: Array<[Exposure, ReadonlyArray<string>]>): Array<[string, Exposure]> {

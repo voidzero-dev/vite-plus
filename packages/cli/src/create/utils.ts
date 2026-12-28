@@ -311,12 +311,9 @@ export function renameFiles(projectDir: string): void {
 /** The exceptions for the env files that belong in Git. */
 const TRACKED_ENV_FILES = ['!.env.example', `!${DOTENV_SCHEMA_FILE}`];
 
-const DOTENV_GITIGNORE_LINES = [
-  '# dotenv environment variable files',
-  '.env',
-  '.env.*',
-  ...TRACKED_ENV_FILES,
-];
+const DOTENV_GITIGNORE_HEADER = '# dotenv environment variable files';
+
+const DEFAULT_GITIGNORE_RULES = ['node_modules', '.env', '.env.*', ...TRACKED_ENV_FILES];
 
 /**
  * Make sure the scaffolded project's `.gitignore` excludes default generated
@@ -335,25 +332,18 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
     // No existing .gitignore — we'll write a fresh one below.
   }
 
-  const lines: Array<string> = [];
-  const existing = gitignoreLines(content);
-  if (!existing.some(isNodeModulesRule)) {
-    lines.push('node_modules');
-  }
-
-  const missingDotenvLines = DOTENV_GITIGNORE_LINES.filter((line) => !existing.includes(line));
-  if (missingDotenvLines.length > 0) {
-    const startsDotenvSection = missingDotenvLines[0] === DOTENV_GITIGNORE_LINES[0];
-    if (lines.length > 0 || (startsDotenvSection && content.trim() !== '')) {
+  const { first, last } = missingGitignoreRules(content, DEFAULT_GITIGNORE_RULES, projectDir);
+  const lines = last.filter(isNodeModulesRule);
+  const dotenvRules = last.filter((line) => !isNodeModulesRule(line));
+  if (dotenvRules.length > 0) {
+    const hasHeader = gitignoreLines(content).includes(DOTENV_GITIGNORE_HEADER);
+    if (lines.length > 0 || (!hasHeader && content.trim() !== '')) {
       lines.push('');
     }
-    lines.push(...missingDotenvLines);
-    if (missingDotenvLines.some(isEnvFileRule)) {
-      lines.push(...envFileExceptions(content, TRACKED_ENV_FILES));
-    }
+    lines.push(...(hasHeader ? [] : [DOTENV_GITIGNORE_HEADER]), ...dotenvRules);
   }
-
-  appendGitignoreLines(gitignorePath, content, withoutRepeats(lines));
+  const start = first.length > 0 ? [DOTENV_GITIGNORE_HEADER, ...first] : [];
+  addGitignoreLines(gitignorePath, start, lines);
 }
 
 /**
@@ -369,7 +359,7 @@ export function ensureGitignoreFolder(projectDir: string, name: string): void {
   }
   const listed = gitignoreLines(content).some((entry) => entry.replaceAll(/^\/|\/$/g, '') === name);
   if (!listed) {
-    appendGitignoreLines(gitignorePath, content, [`/${name}/`]);
+    addGitignoreLines(gitignorePath, [], [`/${name}/`]);
   }
 }
 
@@ -392,98 +382,141 @@ function isNodeModulesRule(line: string): boolean {
   return /^(?:\*\*\/)?node_modules\/?$/.test(line);
 }
 
+/** Whether the rule ignores env files, such as `.env.*` or `*.local`. */
 function isEnvFileRule(line: string): boolean {
-  return line === '.env' || line === '.env.*';
+  return /^(?!!)(?:.*\/)?(?:\*?\.env(?:[.*]|$)|\*\.local$)/.test(line);
 }
 
-/** Whether the rule is an exception for a file of `TRACKED_ENV_FILES`, in any directory. */
-function isTrackedEnvFileException(line: string): boolean {
+/** Whether the rule is an exception for names of env files, such as `!.env.*`. */
+function isNamedEnvFileException(line: string): boolean {
+  return /^!(?:.*\/)?\.env(?:[.*?[\\]|$)/.test(line);
+}
+
+/** Whether the rule is an exception that can match an env file, such as `!.env.*` or `!.*`. */
+function isEnvFileException(line: string): boolean {
+  if (!line.startsWith('!')) {
+    return false;
+  }
+  const name = path.posix.basename(line.slice(1));
+  const [start] = name.split(/[*?[\\]/, 1);
   return (
-    line.startsWith('!') && TRACKED_ENV_FILES.includes(`!${path.posix.basename(line.slice(1))}`)
+    name === '.env' || start.startsWith('.env.') || (name !== start && '.env'.startsWith(start))
   );
-}
-
-/** `lines` without the ones that come again. The last matching pattern decides. */
-function withoutRepeats(lines: ReadonlyArray<string>): Array<string> {
-  return lines.filter((line, index) => lines.lastIndexOf(line) === index);
 }
 
 /**
- * The rules for env files in a `.gitignore`, from the first exception on, such
- * as `!.env.example`. The last matching pattern decides, so a new `.env` or
- * `.env.*` needs the exceptions after it. The rules behind an exception come
- * with it: after `!.env.*`, only its own rule keeps `.env.local` out of Git.
- * Such a rule can be `.env*`, so the exceptions in `tracked` come again after it.
+ * Whether the rule is an exception for a file of `TRACKED_ENV_FILES`, in any directory,
+ * or for one env file that exists, by its path in `dir`, such as `!/.env.test`. The user
+ * can add another file later, with local values.
  */
-function envFileExceptions(content: string, tracked: ReadonlyArray<string>): Array<string> {
-  const lines = gitignoreLines(content);
-  const first = lines.findIndex((line) => /^!(?:.*\/)?\.env(?:\.|$)/.test(line));
-  const rules = first === -1 ? [] : lines.slice(first);
-  const ofEnvFiles = rules.filter((line) =>
-    /^!?(?:.*\/)?(?:\.env(?:[.*]|$)|\*\.local$)/.test(line),
+function isTrackedEnvFileException(line: string, dir: string): boolean {
+  if (!line.startsWith('!')) {
+    return false;
+  }
+  const pattern = line.slice(1);
+  return (
+    TRACKED_ENV_FILES.includes(`!${path.posix.basename(pattern)}`) ||
+    (/^(?:\\.|[^*?[\\])*\/\.env[^*?[\\/]*$/.test(pattern) &&
+      fs.existsSync(path.join(dir, pattern.replaceAll(/\\(.)/g, '$1'))))
   );
-  return ofEnvFiles.every((line) => line.startsWith('!'))
-    ? ofEnvFiles
-    : [...ofEnvFiles, ...tracked];
 }
 
-function appendGitignoreLines(
-  gitignorePath: string,
+/**
+ * The rules of `template` that the `.gitignore` in `dir` with `content` does not have.
+ *
+ * The last matching pattern decides. A new `.env.*` at the end would override an
+ * exception such as `!.env.defaults`, and a copy of the exception after it would
+ * override the next rules, such as `*.local*`. So when the file has an exception for
+ * env files, the new rules for them go before all others (`first`), which keep their
+ * order and their effect.
+ */
+function missingGitignoreRules(
   content: string,
-  lines: ReadonlyArray<string>,
+  template: ReadonlyArray<string>,
+  dir: string,
+): { first: Array<string>; last: Array<string> } {
+  const existing = gitignoreLines(content);
+  const isTracked = (line: string) => isTrackedEnvFileException(line, dir);
+  const lastWideRule = existing.findLastIndex((line) => /^(?:\*\*)?\/?\.env\.?\*$/.test(line));
+  const missing = template.filter((line) => {
+    if (isNodeModulesRule(line)) {
+      return !existing.some(isNodeModulesRule);
+    }
+    const index = existing.lastIndexOf(line);
+    // `.env*` after `!.env.example` ignores the example again.
+    return index === -1 || (isTracked(line) && index < lastWideRule);
+  });
+
+  // Another exception of the template, such as `!.env.*`, must not show a file that the
+  // existing rules ignore. One for other files stays after the rule that it changes.
+  const envFileRules = missing.filter(
+    (line) => isEnvFileRule(line) || (isNamedEnvFileException(line) && !isTracked(line)),
+  );
+  const isOrdered =
+    existing.some(isEnvFileException) ||
+    (existing.some(isEnvFileRule) && envFileRules.some(isNamedEnvFileException));
+  const first = isOrdered ? envFileRules : [];
+  return { first, last: missing.filter((line) => !first.includes(line)) };
+}
+
+const BYTE_ORDER_MARK = Buffer.from('\uFEFF');
+
+/** Add `first` before the lines of a `.gitignore`, and `last` after them. */
+function addGitignoreLines(
+  gitignorePath: string,
+  first: ReadonlyArray<string>,
+  last: ReadonlyArray<string>,
 ): void {
-  if (lines.length === 0) {
+  if (first.length === 0 && last.length === 0) {
     return;
   }
-  const prefix = content === '' || content.endsWith('\n') ? '' : '\n';
-  fs.appendFileSync(gitignorePath, `${prefix}${lines.join('\n')}\n`);
+  // A pattern can have bytes that are not UTF-8.
+  const content = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath) : Buffer.alloc(0);
+  const start = content.indexOf(BYTE_ORDER_MARK) === 0 ? BYTE_ORDER_MARK.length : 0;
+  const lineBreak = content.length === 0 || content.at(-1) === 0x0a ? '' : '\n';
+  fs.writeFileSync(
+    gitignorePath,
+    Buffer.concat([
+      content.subarray(0, start),
+      Buffer.from(first.length > 0 ? `${first.join('\n')}\n\n` : ''),
+      content.subarray(start),
+      Buffer.from(last.length > 0 ? `${lineBreak}${last.join('\n')}\n` : ''),
+    ]),
+  );
 }
 
 /**
- * Append missing template patterns, and repeat the exceptions for env files
- * when a new `.env` or `.env.*` rule would override them.
+ * Append the missing template patterns. Those for env files can go before the
+ * existing rules (`missingGitignoreRules`).
  *
- * Returns the appended patterns.
+ * Returns the added patterns.
  */
 export function appendMissingGitignorePatterns(
   gitignorePath: string,
   templateContent: string,
 ): Array<string> {
   const content = fs.readFileSync(gitignorePath, 'utf8');
-  const existing = new Set(gitignoreLines(content));
-  const hasNodeModules = [...existing].some(isNodeModulesRule);
-  const hasCoverage = [...existing].some((entry) =>
+  const hasCoverage = gitignoreLines(content).some((entry) =>
     /^!?(?:\*\*\/|\/)?coverage(?:\/|$)/.test(entry),
   );
-  const added: Array<string> = [];
-  const templateLines = gitignoreLines(templateContent);
-  for (const line of templateLines) {
-    if (line === '' || line.startsWith('#')) {
-      continue;
-    }
-    // `/coverage/` would override an exception such as `!coverage/.gitkeep`.
-    if (line === '/coverage/' && hasCoverage) {
-      continue;
-    }
-    const present = isNodeModulesRule(line) ? hasNodeModules : existing.has(line);
-    if (!present) {
-      added.push(line);
-    }
-  }
-  if (added.some(isEnvFileRule)) {
-    // A general `!.env.example` would expose the ignored examples that the project already has.
-    added.push(...envFileExceptions(content, templateLines.filter(isTrackedEnvFileException)));
-  }
-  const missing = withoutRepeats(added);
-  if (missing.length > 0) {
-    const separator = content.trim() === '' ? [] : [''];
-    appendGitignoreLines(gitignorePath, content, [
-      ...separator,
-      '# Added by vp create',
-      ...missing,
-    ]);
-  }
-  return missing;
+  const template = gitignoreLines(templateContent).filter(
+    (line, index, lines) =>
+      line !== '' &&
+      !line.startsWith('#') &&
+      // `/coverage/` would override an exception such as `!coverage/.gitkeep`.
+      !(line === '/coverage/' && hasCoverage) &&
+      // The last matching pattern decides.
+      lines.lastIndexOf(line) === index,
+  );
+  const { first, last } = missingGitignoreRules(content, template, path.dirname(gitignorePath));
+  const header = '# Added by vp create';
+  const separator = content.trim() === '' ? [] : [''];
+  addGitignoreLines(
+    gitignorePath,
+    first.length > 0 ? [header, ...first] : [],
+    last.length > 0 ? [...separator, header, ...last] : [],
+  );
+  return template.filter((line) => first.includes(line) || last.includes(line));
 }
 
 const VSCODE_SETTINGS_PATH = '.vscode/settings.json';
@@ -542,7 +575,7 @@ function appendGitignoreBlock(
   if (content.trimEnd().endsWith(block.join('\n'))) {
     return;
   }
-  appendGitignoreLines(gitignorePath, content, block);
+  addGitignoreLines(gitignorePath, [], block);
 }
 
 export function formatDisplayTargetDir(targetDir: string) {

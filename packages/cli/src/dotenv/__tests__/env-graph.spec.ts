@@ -81,13 +81,11 @@ describe('checkPassMessage', () => {
 
 describe('unmatchedEnvWarning', () => {
   it('warns when --env loaded no file of that environment', () => {
+    expect(unmatchedEnvWarning(['.env.schema', '.env.staging'], 'staging')).toBeUndefined();
     expect(
-      unmatchedEnvWarning(graph({}, '.env.schema', '.env.staging'), 'staging'),
+      unmatchedEnvWarning(['.env.schema', 'config/.env.staging.local'], 'staging'),
     ).toBeUndefined();
-    expect(
-      unmatchedEnvWarning(graph({}, '.env.schema', 'config/.env.staging.local'), 'staging'),
-    ).toBeUndefined();
-    expect(unmatchedEnvWarning(graph({}, '.env.schema', '.env.staging'), 'stagign')).toBe(
+    expect(unmatchedEnvWarning(['.env.schema', '.env.staging'], 'stagign')).toBe(
       'varlock loaded no .env.stagign or .env.stagign.local file for `--env stagign`. Check the environment name.',
     );
   });

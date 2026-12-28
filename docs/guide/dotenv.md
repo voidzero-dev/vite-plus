@@ -260,7 +260,7 @@ The import has costs:
 
 Prefer `ENV` to `loadEnv()`, which reads the env files without the schema. It does not validate or convert a value, and it returns a function such as `exec()` as text. Import it from `vite-plus`: in a script that runs several builds, the one from `vite` returns values of an earlier build.
 
-You do not need to copy the result of `loadEnv()` into `process.env`: the Vite commands put the validated values there. Such a copy counts as a part of its env file, not as a variable of your shell. A warning names each copied variable that another env file overrides.
+You do not need to copy the result of `loadEnv()` into `process.env`, or to use it as `test.env`: the Vite commands and the tests have the validated values. Such a copy counts as a part of its env file, not as a variable of your shell. A warning names each copied variable that another env file overrides.
 
 A variable that `vite.config.ts` sets in `process.env` counts as one of your shell: it overrides the env files, and varlock validates it. A plugin that sets one in its `config` hook needs `enforce: 'pre'` and `order: 'pre'`. If you merge configs, also write `defineConfig(mergeConfig(shared, app))`, because the first `defineConfig` loads the schema. The `vp dotenv` commands do not run the config, so make the item optional when no file has a value for it. A `define` for `import.meta.env.VITE_COMMIT` does not change `ENV.VITE_COMMIT` in `vp dev` and `vp build`. It does in `vp test`, because Vitest puts the value into `process.env`.
 
@@ -428,7 +428,7 @@ The prefix rule uses `VITE_`, the first `envPrefix` of `vite.config.ts`, or the 
 
 The values in `.env` files stay out of the schema. A value in `.env.example` becomes the default in each environment. The output names the variables that had no value until now, in all environments or in one, such as production. When Git ignores `.env.example`, the schema gets only the names of its variables. A placeholder, such as `<your key>` or `https://api.example.com`, becomes `@example`, and so does the example value of a secret. A type, such as `url` or `port`, fits all values that `init` finds. The digits of an ID, a phone number, or a ZIP code get `@type=string`, because a number loses a zero at its start.
 
-`init` stops when varlock cannot read an env file, and names the position. It warns when Git does not ignore a file with a secret, when a public variable has the name of a secret, and when varlock reads a value in another way than Vite did.
+`init` stops when varlock cannot read an env file, and names the position. Before it creates a schema, it also stops when a decorator in an env file, such as `@generatePythonEnv(path=env.py)`, would replace a file of yours. It warns when Git does not ignore a file with a secret, when a public variable has the name of a secret, and when varlock reads a value in another way than Vite did.
 
 Next.js, Nuxt, and Astro do not read `vite.config.ts`, so they do not load the schema. Start such a framework with [`vp dotenv exec`](#vp-dotenv-exec), or add the varlock integration that `init` names.
 

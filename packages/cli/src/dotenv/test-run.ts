@@ -8,7 +8,7 @@ import type { TestProject, Vitest } from 'vitest/node';
 
 import { hookError } from '../utils/error.ts';
 import { displayRelative, pkgRoot } from '../utils/path.ts';
-import { unresolvedCopies, withoutCopies } from './copied-env.ts';
+import { environmentOf, textsOfFiles, unresolvedCopies, withoutCopies } from './copied-env.ts';
 import { handlerOf } from './integration-hooks.ts';
 import type { LoadedEnvGraph, VarlockPluginOptions } from './integration.ts';
 import { BUILD_PHASE, isInlined, loadFailed, TEST_ENV_MARK } from './integration.ts';
@@ -74,14 +74,21 @@ function schemaConflict(roots: ReadonlyArray<string>): Error {
   );
 }
 
-/** The names of the items that not all of `environments` set to the same value. */
+/**
+ * The names of the items that would not have the same value with each of
+ * `environments`. An item that one does not set has the value of the shell, or the
+ * one of `files`.
+ */
 function differentItems(
   { integration, userEnv }: VarlockModules,
   environments: ReadonlyArray<NodeJS.ProcessEnv>,
+  files: ReturnType<typeof textsOfFiles>,
 ): Array<string> {
   const shell = userEnv();
   return Object.keys(integration.varlockLoadedEnv?.config ?? {}).filter((name) => {
-    const values = environments.map((testEnv) => (name in testEnv ? testEnv : shell)[name]);
+    const values = environments.map(
+      (testEnv) => (name in testEnv ? testEnv : shell)[name] ?? files.get(name)?.text,
+    );
     return new Set(values).size > 1;
   });
 }
@@ -96,15 +103,29 @@ function loadForTests(
   mode: string,
   projects: TestProjects,
 ): void {
-  const environments = projects.map(({ config, vitest }) =>
-    withoutCopies({ ...vitest.config.env, ...config.env }, schemaRoot, mode, varlock.userEnv()),
-  );
-  const testEnv: NodeJS.ProcessEnv = {};
-  for (const environment of environments.toReversed()) {
-    Object.assign(testEnv, environment);
+  const load = () => {
+    const environments = projects.map(({ config, vitest }) =>
+      withoutCopies({ ...vitest.config.env, ...config.env }, schemaRoot, mode, varlock.userEnv()),
+    );
+    const testEnv: NodeJS.ProcessEnv = {};
+    for (const environment of environments.toReversed()) {
+      Object.assign(testEnv, environment);
+    }
+    loadSchema(varlock, schemaRoot, { mode, testEnv });
+    return environments;
+  };
+  const expected = environmentOf(schemaRoot, mode);
+  let environments = load();
+  const environment = environmentOf(schemaRoot, mode);
+  if (environment !== expected) {
+    // `@currentEnv` selected other files.
+    environments = load();
   }
-  loadSchema(varlock, schemaRoot, { mode, testEnv });
-  const names = differentItems(varlock, environments);
+  if (environments.length === 1) {
+    return;
+  }
+  const files = textsOfFiles(schemaRoot, environment ?? mode);
+  const names = differentItems(varlock, environments, files);
   if (names.length > 0) {
     warnOnce(
       projects[0].vite.config,

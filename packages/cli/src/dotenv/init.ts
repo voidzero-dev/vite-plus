@@ -18,6 +18,13 @@ import { namesInCode } from './code-names.ts';
 import type { EnvFiles, EnvFileValues, RunVarlock } from './env-files.ts';
 import { environmentsOf, findEnvFiles, readEnvFiles, withoutSourceLines } from './env-files.ts';
 import { parseEnvGraph } from './env-graph.ts';
+import {
+  availableTypesFile,
+  isUserFile,
+  replacedFiles,
+  sourceOfTypesFile,
+  typesFileState,
+} from './generated-files.ts';
 import { ignoredFiles, includeSchemaInGit } from './git-ignore.ts';
 import type { Report } from './init-report.ts';
 import {
@@ -38,18 +45,21 @@ import {
 } from './init-report.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { hasOwnValue, newSchema } from './new-schema.ts';
-import {
-  availableTypesFile,
-  ignoreInFormatter,
-  includeInTsconfig,
-  isUserFile,
-  missingOxfmtIgnore,
-  sourceOfTypesFile,
-  typesFileState,
-} from './project-setup.ts';
+import { ignoreInFormatter, includeInTsconfig, missingOxfmtIgnore } from './project-setup.ts';
 import type { Project } from './project.ts';
-import { clientPrefixes, layoutProblem, otherFramework, readProject } from './project.ts';
-import { importsSchema, isPublicByDefault, setsCurrentEnv } from './schema-header.ts';
+import {
+  appDirectory,
+  clientPrefixes,
+  layoutProblem,
+  otherFramework,
+  readProject,
+} from './project.ts';
+import {
+  importsSchema,
+  isPublicByDefault,
+  setsCurrentEnv,
+  withoutViteDecorators,
+} from './schema-header.ts';
 import { itemNames } from './schema-items.ts';
 import {
   installArgs,
@@ -268,15 +278,14 @@ function setUpFormatter(
   }
 }
 
-/** Set up the files with types that varlock wrote for `schema`: in the type check, not in the formatter. */
+/** Set up `typesFiles`, which varlock wrote: in the type check, not in the formatter. */
 function setUpTypes(
   context: InitContext,
-  schema: string,
+  typesFiles: ReadonlyArray<string>,
   unloaded: UnloadedSchema | undefined,
 ): void {
   const { cwd, project, report } = context;
-  const types = typesFileState(cwd, schema);
-  for (const file of types.status === 'generated' ? types.typesFiles : []) {
+  for (const file of typesFiles) {
     const typesFile = path.resolve(cwd, file);
     if (!fs.existsSync(typesFile) || isUserFile(typesFile)) {
       report.warnings.push(
@@ -462,27 +471,43 @@ function selectionNote(files: EnvFiles, schema: string, clientApp: boolean): Arr
   return setsCurrentEnv(schema) ? [] : environmentNote(names, clientApp);
 }
 
+const REPLACES_FILES = 'varlock would replace your files';
+
+/** The error for a project whose env files give no schema. */
+function reportNoSchema(reason: string, details: ReadonlyArray<string>): number {
+  errorMsg(
+    `${reason}, so Vite+ created no schema:\n${details.map((detail) => `  ${detail}`).join('\n')}`,
+  );
+  return 1;
+}
+
 /** Create the schema. `draft` is the one that a `varlock init` of the user left, if any. */
 async function createSchema(context: InitContext, draft: string | undefined): Promise<number> {
   const { cwd, project, report, varlock } = context;
   const files = findEnvFiles(cwd);
   const env = await readEnvFiles(cwd, files, varlock);
+  if (env.replaced.length > 0) {
+    return reportNoSchema(REPLACES_FILES, env.replaced);
+  }
   if (env.problems.length > 0) {
     const count = env.problems.length === 1 ? 'an env file' : `${env.problems.length} env files`;
-    errorMsg(
-      `varlock cannot read ${count}, so Vite+ created no schema:\n${env.problems.map((problem) => `  ${problem}`).join('\n')}`,
-    );
-    return 1;
+    return reportNoSchema(`varlock cannot read ${count}`, env.problems);
   }
-  checkGit(context, files);
   const textInDraft = draft === undefined ? '' : textOfDraft(draft);
   const isAdapted = itemNames(textInDraft).length > 0;
   const exampleFile = isAdapted ? undefined : chooseExampleFile(context, files);
   const example =
     exampleFile === undefined ? textInDraft : fs.readFileSync(path.join(cwd, exampleFile), 'utf8');
+  // The new schema keeps the other generators of its text, such as `@generatePythonEnv`.
+  const source = exampleFile ?? DOTENV_SCHEMA_FILE;
+  const replacedBySchema = replacedFiles(cwd, source, withoutViteDecorators(example), 'load');
+  if (replacedBySchema.length > 0) {
+    return reportNoSchema(REPLACES_FILES, replacedBySchema);
+  }
+  checkGit(context, files);
   const keys = itemNames(example);
   // An example file has each variable of the project.
-  const inCode = keys.length > 0 ? [] : await namesInCode(cwd, varlock);
+  const inCode = keys.length > 0 ? [] : await namesInCode(cwd, appDirectory(cwd, project), varlock);
   if (inCode === undefined) {
     report.warnings.push(
       'varlock cannot look for variables in the code, so the schema has only those of the env files.',
@@ -536,7 +561,7 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
     await reportChangedValues(context, load, env);
   }
   const unloaded = clientApp ? unloadedByVite(context) : undefined;
-  setUpTypes(context, schema, unloaded);
+  setUpTypes(context, [typesFile], unloaded);
   reportUnloaded(context, unloaded);
   if (clientApp) {
     reportUnknownDirectory(context);
@@ -636,7 +661,7 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
       errorMsg(`varlock cannot write the types of ${DOTENV_SCHEMA_FILE}.`);
       return 1;
     }
-    setUpTypes(context, schema, unloaded);
+    setUpTypes(context, types.typesFiles, unloaded);
     for (const file of types.typesFiles) {
       const source = sourceOfTypesFile(cwd, file);
       if (source !== undefined) {

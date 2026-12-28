@@ -61,6 +61,41 @@ export function readProject(cwd: string): Project {
   };
 }
 
+/** Whether both paths name the same directory. */
+function isSameDirectory(directory: string, other: string): boolean {
+  return path.resolve(directory) === path.resolve(other);
+}
+
+/**
+ * The directory where the Vite commands look for a schema, and the Vite root. The
+ * schema can exist already, as a draft of `varlock init` or of an earlier `init`.
+ */
+function schemaLocation({ config }: Project): { root: string; source: string } | undefined {
+  const integration = config?.integration;
+  switch (integration?.state) {
+    case 'loads':
+      return { root: integration.root, source: integration.schemaRoot };
+    case 'no-schema':
+      return { root: integration.root, source: integration.envDirectory };
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The directory with the code that gets the env files in `cwd`: the project, when
+ * `cwd` is only the `envDir` of its Vite config. The env files in another directory
+ * of the project can be those of a server there.
+ */
+export function appDirectory(cwd: string, project: Project): string {
+  const location = schemaLocation(project);
+  const isEnvDirectory =
+    location !== undefined &&
+    isSameDirectory(location.source, cwd) &&
+    !isSameDirectory(location.root, cwd);
+  return isEnvDirectory ? project.directory : cwd;
+}
+
 /**
  * Whether Vite serves or builds an app for browsers in the project, which has
  * `variables` in its schema. Only then do `VITE_*` variables reach a browser. A
@@ -131,27 +166,22 @@ export function clientPrefixes(
 
 /** Why `init` cannot create a schema in `cwd`, which has the env files `files`. */
 export function layoutProblem(cwd: string, project: Project, files: EnvFiles): string | undefined {
-  const isCwd = (directory: string) => path.resolve(directory) === path.resolve(cwd);
+  const isCwd = (directory: string) => isSameDirectory(directory, cwd);
   const hasEnvFiles = files.loaded.length > 0 || files.examples.length > 0;
-  const integration = project.config?.integration;
-  // The place where the Vite commands look for a schema that does not exist yet.
-  const isEnvDirectory = integration?.state === 'no-schema' && isCwd(integration.envDirectory);
-  if (!isCwd(project.directory) && !hasEnvFiles && !isEnvDirectory) {
+  const location = schemaLocation(project);
+  const isSource = location !== undefined && isCwd(location.source);
+  if (!isCwd(project.directory) && !hasEnvFiles && !isSource) {
     return `${path.basename(cwd)} has no package.json and no env files. Run \`vp dotenv init\` in ${project.directory}.`;
   }
   const [folder] = files.directories;
   if (folder !== undefined) {
     return `${folder} is a directory, but varlock reads each \`.env.*\` entry as a file. Rename it, then run \`vp dotenv init\` again.`;
   }
-  if (integration?.state !== 'loads' && integration?.state !== 'no-schema') {
-    return undefined;
-  }
-  const source = integration.state === 'loads' ? integration.schemaRoot : integration.envDirectory;
   // A schema in the root would take the place of the one in the `envDir`. In
   // another directory, the env files there can be those of a server.
-  if (isCwd(source) || (!isCwd(integration.root) && hasEnvFiles)) {
+  if (location === undefined || isSource || (!isCwd(location.root) && hasEnvFiles)) {
     return undefined;
   }
   const config = displayRelative(project.config?.file ?? '', cwd);
-  return `${config} reads its env files from ${displayRelative(source, cwd)}, so the Vite commands look for ${DOTENV_SCHEMA_FILE} there. Run \`vp dotenv init\` in that directory.`;
+  return `${config} reads its env files from ${displayRelative(location.source, cwd)}, so the Vite commands look for ${DOTENV_SCHEMA_FILE} there. Run \`vp dotenv init\` in that directory.`;
 }

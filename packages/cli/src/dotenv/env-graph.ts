@@ -47,12 +47,12 @@ export function loadedFiles(graph: LoadedEnvGraph, cwd: string): Array<string> {
 }
 
 /**
- * The warning for `--env <name>` when varlock loaded neither `.env.<name>` nor
- * `.env.<name>.local`: varlock accepts any name, so a typo passes silently.
+ * The warning for `--env <name>` when neither `.env.<name>` nor `.env.<name>.local` is
+ * one of `files`, which varlock loads: it accepts any name, so a typo passes silently.
  */
-export function unmatchedEnvWarning(graph: LoadedEnvGraph, env: string): string | undefined {
+export function unmatchedEnvWarning(files: ReadonlyArray<string>, env: string): string | undefined {
   const names = new Set([`.env.${env}`, `.env.${env}.local`]);
-  return loadedPaths(graph).some((file) => names.has(path.basename(file)))
+  return files.some((file) => names.has(path.basename(file)))
     ? undefined
     : `varlock loaded no .env.${env} or .env.${env}.local file for \`--env ${env}\`. Check the environment name.`;
 }

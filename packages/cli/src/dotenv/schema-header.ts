@@ -98,6 +98,9 @@ const TYPES_PATH_ARGUMENT = /(?:^|[\s,])path\s*=\s*(?:'([^']*)'|"([^"]*)"|([^,\s
 // The decorators that write a file on every load. varlock reserves this prefix
 // for generators, those of its plugins included, and adds new languages.
 const GENERATOR_DECORATOR = onDecoratorLine(/@(generate[A-Z]\w*)\(/g);
+// varlock takes each value but `false`, also a text.
+const WHEN_IMPORTED_ARGUMENT = /(?:^|[\s,])executeWhenImported\s*=\s*(?!false\b)/;
+const MANUAL_ARGUMENT = /(?:^|[\s,])auto\s*=\s*false\b/;
 const TS_LANGUAGE_ARGUMENT = /(?:^|[\s,])lang\s*=\s*(?:'ts'|"ts"|ts\b)/;
 
 /** A decorator in the header that makes varlock write a file. */
@@ -127,17 +130,38 @@ function plainPathArgument(args: string): string | undefined {
 }
 
 /**
+ * What varlock does with a schema: `varlock codegen`, a load, or a load of another
+ * file that imports the schema.
+ */
+export type GeneratorRun = 'codegen' | 'load' | 'import';
+
+/** Whether varlock writes the file of a generator with the arguments `args` in a `run`. */
+function runsGenerator(args: string, run: GeneratorRun): boolean {
+  return (
+    (run === 'codegen' || !MANUAL_ARGUMENT.test(args)) &&
+    (run !== 'import' || WHEN_IMPORTED_ARGUMENT.test(args))
+  );
+}
+
+/**
  * The decorators in the header that make varlock write a file, in order:
  * `@generateTsTypes`, the deprecated `@generateTypes(lang=ts, ...)`, and the
- * generators of other languages. varlock writes every one of them on each
- * load, and replaces the file at its `path`.
+ * generators of other languages. In each `run`, varlock replaces the file at the
+ * `path`. A load leaves out a decorator with `auto=false`, and an import each one
+ * without `executeWhenImported=true`.
  */
-export function generatedOutputs(schema: string): Array<GeneratedOutput> {
+export function generatedOutputs(
+  schema: string,
+  run: GeneratorRun = 'codegen',
+): Array<GeneratedOutput> {
   const header = schemaHeader(schema);
   const outputs: Array<GeneratedOutput> = [];
   for (const match of header.matchAll(GENERATOR_DECORATOR)) {
     const start = match.index + match[0].length;
     const args = header.slice(start, argumentsEnd(header, start) ?? header.length);
+    if (!runsGenerator(args, run)) {
+      continue;
+    }
     const isLegacy = match[1] === 'generateTypes';
     // varlock rejects `@generateTypes` for another language than TypeScript.
     if (!isLegacy || TS_LANGUAGE_ARGUMENT.test(args)) {
@@ -155,7 +179,7 @@ const IMPORT_DECORATOR = onDecoratorLine(/@import\(/g);
 // Of the options, only `allowMissing` keeps every item. `pick` and `omit` leave
 // some out, and `enabled` can turn the import off.
 const WHOLE_IMPORT =
-  /^\s*(?:"([^"]*)"|'([^']*)'|([^\s,"'()]+))[\s,]*(?:allowMissing\s*=\s*\w+[\s,]*)?$/;
+  /^\s*(?:(["'`])([^"'`]*)\1|([^\s,"'`()]+))[\s,]*(?:allowMissing\s*=\s*\w+[\s,]*)?$/;
 
 /** Whether the header has an `@import`, which can bring items from another file. */
 export function importsSchema(schema: string): boolean {
@@ -172,9 +196,19 @@ export function wholeImports(schema: string): Array<string> {
     const start = match.index + match[0].length;
     // The call can have line breaks, each with the `#` of the next line.
     const args = header.slice(start, argumentsEnd(header, start)).replaceAll('\n#', ' ');
-    const [, double, single, bare] = WHOLE_IMPORT.exec(args) ?? [];
-    return double ?? single ?? bare ?? [];
+    const [, , quoted, bare] = WHOLE_IMPORT.exec(args) ?? [];
+    return quoted ?? bare ?? [];
   });
+}
+
+/**
+ * Whether varlock can load other files for the header than the `known` number of imports,
+ * or leave the file out. The answer is also yes for a decorator in a comment, or in a
+ * place where the other functions of this file do not find it.
+ */
+export function hasOtherImports(schema: string, known: number): boolean {
+  const header = schemaHeader(schema);
+  return [...header.matchAll(/@import\(/g)].length !== known || /@disable\b/.test(header);
 }
 
 /** Whether the header makes items public unless they are marked `@sensitive`. */

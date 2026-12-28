@@ -32,7 +32,7 @@ import type { InlineConfig as VitestInlineConfig } from 'vitest/node';
 
 import { withConfigMetadataResolution } from './config-metadata.ts';
 import type { CreateTemplateEntry } from './create/org-manifest.ts';
-import { callConfig } from './dotenv/own-env.ts';
+import { callConfig, recordTestEnv } from './dotenv/own-env.ts';
 import type { DotenvOptions } from './dotenv/vite-plugin.ts';
 import { dotenvEntry, isDotenvEntry } from './dotenv/vite-plugin.ts';
 import type { PackUserConfig } from './pack.ts';
@@ -1188,12 +1188,15 @@ function injectPluginIntoProject(project: TestProjectConfiguration): TestProject
 function injectIndependentProject(
   config: UserWorkspaceConfig & { extends?: string | boolean },
 ): UserWorkspaceConfig {
-  return config.extends === false || typeof config.extends === 'string'
-    ? injectPlugin(config)
-    : config;
+  if (config.extends === false || typeof config.extends === 'string') {
+    return injectPlugin(config);
+  }
+  recordTestEnv(config.test?.env);
+  return config;
 }
 
 function injectPlugin<T extends UserConfig>(config: T): T {
+  recordTestEnv(config.test?.env);
   const injected = injectPluginIntoInlineConfig(config);
   const projects = injected.test?.projects;
   if (!projects || projects.length === 0) {

@@ -701,7 +701,7 @@ The varlock support in Vite+ is experimental (see [Env Files](/guide/dotenv)). A
 
   Migration does not read the packages in `node_modules`. Add the import yourself for a plugin that reads `process.env` as the config calls it, such as `sentryVitePlugin()` without `authToken`.
 
-- Removes the `@varlock/vite-integration` dependency when no source file imports it. In a workspace, migration rewrites the configs of every package first, so a root that declares the dependency for the config of a package loses it in the same run.
+- Removes the `@varlock/vite-integration` dependency when no source file and no `imports` entry of `package.json` uses it. In a workspace, migration rewrites the configs of every package first, so a root that declares the dependency for the config of a package loses it in the same run.
 - Keeps the `varlock` dependency, which the project uses for the CLI, `varlock/env`, and the server runtime. When the project had `varlock` only as the integration's peer dependency, migration adds it to `dependencies` with the range that Vite+ supports. When the project's range allows older versions, such as `^1.10.0`, migration keeps it and warns, with the `vp add` command that updates it.
 
 Migration removes the calls only all together. It keeps every call, with a warning, in these cases:

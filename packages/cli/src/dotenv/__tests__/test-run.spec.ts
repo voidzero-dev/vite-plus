@@ -51,6 +51,8 @@ beforeEach(async () => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-test-run-')));
   // A run with a schema sets it.
   vi.stubEnv(TEST_ENV_MARK, undefined);
+  // A second load sets the variable of an item that this varlock did not write.
+  vi.stubEnv('STAGE', undefined);
   resetProcessState();
   modules = await importModules();
   // vite.config.ts imports vite-plus first.
@@ -259,7 +261,7 @@ describe('the variables of `test.env`', () => {
     userEnv = { STAGE: 'live', FLAG: 'live', SHARED: 'live' };
     const app = projectWith('app', { STAGE: 'test', FLAG: 'exec("get-flag")', SHARED: undefined });
     await run([app]);
-    const testEnv = { STAGE: 'test', FLAG: undefined, SHARED: undefined };
+    const testEnv = { STAGE: undefined, FLAG: undefined, SHARED: undefined };
     expect(varlock.loads.map((load) => load.testEnv)).toStrictEqual([testEnv]);
     expect(warnings).toEqual([]);
     await run([app, { root: 'app', test: { name: 'without' } }]);
@@ -283,8 +285,8 @@ describe('the variables of `test.env`', () => {
   });
 });
 
-describe('the result of `loadEnv` in `test.env`', () => {
-  it('leaves the env files to varlock', async () => {
+describe('a text of an env file in `test.env`', () => {
+  it('is one that varlock reads in the file', async () => {
     write('app/.env.schema');
     write('app/.env.test', 'STAGE=exec("get-stage")\nFLAG=on\n');
     vi.stubEnv('SHARED', 'shell');
@@ -296,8 +298,78 @@ describe('the result of `loadEnv` in `test.env`', () => {
       { root: 'app', test: { name: 'without' } },
     ]);
     await vitest.close();
-    expect(varlock.loads.map((load) => load.testEnv)).toEqual([{ SHARED: 'shell' }]);
+    // The other project gets the same value of the file.
+    expect(varlock.loads.map((load) => load.testEnv)).toStrictEqual([
+      { FLAG: undefined, SHARED: 'shell' },
+    ]);
     expect(warnings).toEqual([]);
+  });
+
+  it.each<[string, string, Record<string, string>, boolean]>([
+    ['the file of the root', 'root', { 'app/.env.test': 'STAGE=root' }, false],
+    ['the file of an import', 'shared', { 'app/.env.test': 'STAGE=root' }, true],
+    ['the file of an import', 'shared', {}, false],
+    ['the file of an earlier import', 'shared', { 'app/later/.env.test': 'STAGE=later' }, true],
+    ['a file below a value of the schema', 'shared', { 'app/.env.schema': 'STAGE=schema' }, true],
+  ])('compares %s with the value that varlock gives', async (_, stage, files, isDifferent) => {
+    const header = '# @import(./shared/)\n# @import(./later/)\n# ---\n';
+    write('app/.env.schema', `${header}STAGE=\n`);
+    write('app/shared/.env.test', 'STAGE=shared\n');
+    write('app/later/.env.schema', 'STAGE=\n');
+    for (const [file, text] of Object.entries(files)) {
+      write(file, file.endsWith('.schema') ? `${header}${text}\n` : `${text}\n`);
+    }
+    varlock.graph = { config: { STAGE: { value: stage } } };
+    await run([projectWith('app', { STAGE: stage }), { root: 'app', test: { name: 'without' } }]);
+    const isAboutStage = warnings.map((text) => text.includes('have the same STAGE in `test.env`'));
+    expect(isAboutStage).toEqual(isDifferent ? [true] : []);
+  });
+
+  it('compares it with the file of the environment that `@currentEnv` selects', async () => {
+    write('app/.env.schema');
+    write('app/.env.test', 'STAGE=test\n');
+    write('app/.env.staging', 'STAGE=staging\n');
+    varlock.graph = {
+      config: { APP_ENV: { value: 'staging' }, STAGE: { value: 'test' } },
+      basePath: path.join(root, 'app'),
+      sources: [{ path: '.env.schema' }, { path: '.env.staging' }],
+      absentSourcePaths: ['.env.staging.local'],
+    };
+    await run([projectWith('app', { STAGE: 'test' }), { root: 'app', test: { name: 'without' } }]);
+    expect(warnings).toEqual([expect.stringContaining('have the same STAGE in `test.env`')]);
+    // The first load takes the file of the mode. varlock does not read that one.
+    expect(varlock.loads.map((load) => load.testEnv)).toStrictEqual([
+      { STAGE: undefined },
+      { STAGE: 'test' },
+    ]);
+    // Then the environment is known.
+    await run([projectWith('app', { STAGE: 'staging' })]);
+    expect(varlock.loads.at(-1)?.testEnv).toStrictEqual({ STAGE: undefined });
+  });
+
+  it('compares it also for an environment whose name Vite refuses', async () => {
+    write('app/.env.schema');
+    write('app/.env.local', 'STAGE=local\n');
+    varlock.graph = {
+      config: { APP_ENV: { value: 'local' }, STAGE: { value: 'local' } },
+      basePath: path.join(root, 'app'),
+      sources: [{ path: '.env.schema' }, { path: '.env.local' }],
+      absentSourcePaths: ['.env.local.local'],
+    };
+    const without = { root: 'app', test: { name: 'without' } };
+    await run([projectWith('app', { STAGE: 'local' }), without]);
+    expect(warnings).toEqual([]);
+    await run([projectWith('app', { STAGE: 'other' }), without]);
+    expect(warnings).toEqual([expect.stringContaining('have the same STAGE in `test.env`')]);
+  });
+
+  it('gives the empty text to the tests of each project, with a warning', async () => {
+    write('app/.env.schema');
+    write('app/.env.test', 'FLAG=\n');
+    varlock.graph = { config: { FLAG: { value: '' } } };
+    await run([projectWith('app', { FLAG: '' }), { root: 'app', test: { name: 'without' } }]);
+    expect(varlock.loads.map((load) => load.testEnv)).toEqual([{ FLAG: '' }]);
+    expect(warnings).toEqual([expect.stringContaining('have the same FLAG in `test.env`')]);
   });
 });
 

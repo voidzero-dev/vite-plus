@@ -5,6 +5,7 @@ import {
   currentEnvReferences,
   currentEnvVariable,
   generatedOutputs,
+  hasOtherImports,
   importsSchema,
   isPublicByDefault,
   modeMismatchWarning,
@@ -234,6 +235,29 @@ describe('wholeImports', () => {
     ];
     expect(wholeImports(header.join('\n'))).toEqual(['./a/', './b c/', './.env.d']);
     expect(wholeImports('TOKEN=')).toEqual([]);
+  });
+});
+
+describe('hasOtherImports', () => {
+  it('finds an import that `wholeImports` does not have', () => {
+    expect(hasOtherImports('# @import(./a/) @import(./b/, pick=[TOKEN])\n# ---\n', 1)).toBe(true);
+    expect(hasOtherImports('# @import(./a/, enabled=forEnv(test))\n# ---\n', 0)).toBe(true);
+    expect(hasOtherImports('# @import(./a/) @import(./b/, allowMissing=true)\n# ---\n', 2)).toBe(
+      false,
+    );
+    expect(hasOtherImports('# @setValuesBulk(\n#   exec("x")) @import(./a/)\n# ---\n', 0)).toBe(
+      true,
+    );
+    expect(hasOtherImports('TOKEN=', 0)).toBe(false);
+  });
+
+  it('finds `@disable` in the header, also with a condition', () => {
+    expect(hasOtherImports('# @disable\n# ---\nA=1\n', 0)).toBe(true);
+    expect(hasOtherImports('# @defaultRequired=false @disable=forEnv(test)\n# ---\n', 0)).toBe(
+      true,
+    );
+    expect(hasOtherImports('# @disableProcessEnvInjection\n# ---\n', 0)).toBe(false);
+    expect(hasOtherImports('# ---\n# @disable\nA=1\n', 0)).toBe(false);
   });
 });
 

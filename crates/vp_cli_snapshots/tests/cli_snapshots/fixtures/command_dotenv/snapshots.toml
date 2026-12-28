@@ -18,6 +18,26 @@ steps = [
 ]
 
 [[case]]
+name = "command_dotenv_explain_once"
+vp = "global"
+comment = "A command with --env calls the function of an item once, and `explain` also one in the header."
+steps = [
+  { argv = ["vpt", "write-file", "stamp.cjs", "const fs = require('node:fs');\n\nfs.appendFileSync('calls.txt', 'call\\n');\nconsole.log(fs.readFileSync('calls.txt', 'utf8').split('\\n').length - 1);\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\nCALLS=exec(\"node stamp.cjs\")\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.production", "LOG_LEVEL=info\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "explain", "CALLS", "--env", "production"], comment = "the first call", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "explain", "--env", "production"], comment = "the second call", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "exec", "--env", "production", "--", "node", "-p", "process.env.CALLS"], comment = "the third call", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "bulk.cjs", "const fs = require('node:fs');\n\nfs.appendFileSync('calls.txt', 'call\\n');\nconsole.log(JSON.stringify({ CALLS: fs.readFileSync('calls.txt', 'utf8').split('\\n').length - 1 }));\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# @setValuesBulk(exec(\"node bulk.cjs\"), format=json)\n# ---\n\nCALLS=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "explain", "CALLS", "--env", "production"], comment = "the fourth call", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "shared/.env.schema", "# @currentEnv=$APP_ENV\n# ---\n\nAPP_ENV=development\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# @import(./shared/, enabled=eq($REGION, eu))\n# ---\n\nREGION=us\nCALLS=exec(\"node stamp.cjs\")\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "explain", "CALLS", "--env", "production"], comment = "the fifth call, after varlock decided about the import", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "explain", "CALLS", "--env", "production"], envs = [["REGION", "eu"]], comment = "the import selects the environment", continue-on-failure = true },
+]
+
+[[case]]
 name = "command_dotenv_schema"
 vp = "global"
 steps = [

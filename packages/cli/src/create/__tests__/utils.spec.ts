@@ -358,7 +358,7 @@ describe('ensureDefaultGitignoreEntries', () => {
     );
   });
 
-  it('repeats the exceptions for env files after a new `.env.*`', () => {
+  it('adds the rules for env files before the existing ones with an exception for env files', () => {
     execFileSync('git', ['init', '-q'], { cwd: projectDir });
     const existing =
       'node_modules\n.env*\n!.env.schema\n!.env.defaults\n!apps/web/.env.defaults\n!.envrc\n';
@@ -370,7 +370,7 @@ describe('ensureDefaultGitignoreEntries', () => {
     ensureDefaultGitignoreEntries(projectDir);
 
     expect(gitignore()).toBe(
-      `${existing}\n# dotenv environment variable files\n.env\n.env.*\n!.env.example\n!.env.schema\n!.env.defaults\n!apps/web/.env.defaults\n`,
+      `# dotenv environment variable files\n.env\n.env.*\n\n${existing}\n# dotenv environment variable files\n!.env.example\n`,
     );
     expect(
       execFileSync('git', ['ls-files', '--others', '--exclude-standard'], {
@@ -383,6 +383,9 @@ describe('ensureDefaultGitignoreEntries', () => {
   it.each([
     '.env*\n!.env.*\n.env.local\n.env.*.local\n',
     '.env\n!.env.*\n*.local\n',
+    '.env\n!.env.*\n*.local*\n',
+    '.env\n!.env.*\n.env.l*\n*.production.*\n',
+    '!.*\n.env\n/.env.[lp]*\n',
     '.env*\n!.env.*\n!.env.local\n.env.local\n/.env.production.local\n',
     '!.env.example\n.env*\n',
     // Git keeps this whitespace in the pattern, so these lines have no effect.
@@ -717,10 +720,66 @@ describe('appendMissingGitignorePatterns', () => {
     expect(fs.readFileSync(gitignorePath, 'utf8')).toBe('# Added by vp create\ndist\n');
   });
 
-  it.each(['!.env', '!/.env', '!apps/web/.env'])('repeats %s after a new `.env`', (exception) => {
-    fs.writeFileSync(gitignorePath, `${exception}\n`);
+  it.each(['!.env', '!/.env', '!apps/web/.env', '!.*', '!apps/web/**'])(
+    'adds a new `.env` before %s',
+    (exception) => {
+      fs.writeFileSync(gitignorePath, `\uFEFFlogs\n${exception}`);
 
-    expect(appendMissingGitignorePatterns(gitignorePath, '.env\n')).toEqual(['.env', exception]);
+      expect(appendMissingGitignorePatterns(gitignorePath, '.env\ndist\n')).toEqual([
+        '.env',
+        'dist',
+      ]);
+      expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(
+        `\uFEFF# Added by vp create\n.env\n\nlogs\n${exception}\n\n# Added by vp create\ndist\n`,
+      );
+    },
+  );
+
+  it('changes no byte of the existing rules', () => {
+    // `caf\u00E9` in Latin-1, which is not UTF-8.
+    const existing = Buffer.concat([
+      Buffer.from('\uFEFF!.env.*\r\ncaf'),
+      Buffer.from([0xe9]),
+      Buffer.from('/'),
+    ]);
+    fs.writeFileSync(gitignorePath, existing);
+
+    appendMissingGitignorePatterns(gitignorePath, '.env\ndist\n');
+
+    expect(fs.readFileSync(gitignorePath)).toEqual(
+      Buffer.concat([
+        Buffer.from('\uFEFF# Added by vp create\n.env\n\n'),
+        existing.subarray(3),
+        Buffer.from('\n\n# Added by vp create\ndist\n'),
+      ]),
+    );
+  });
+
+  it.each(['!.envrc', '!.vscode/settings.json', '!.gitkeep', '!env/'])(
+    'adds a new `.env` after %s, which matches no env file',
+    (exception) => {
+      fs.writeFileSync(gitignorePath, `${exception}\n`);
+
+      appendMissingGitignorePatterns(gitignorePath, '.env\n');
+
+      expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(
+        `${exception}\n\n# Added by vp create\n.env\n`,
+      );
+    },
+  );
+
+  it('keeps the order of the template when the file has a later rule of it', () => {
+    fs.writeFileSync(gitignorePath, '*.local\n');
+
+    const template = '.env\n!.env.*\n*.local\n!.env.example\n';
+    expect(appendMissingGitignorePatterns(gitignorePath, template)).toEqual([
+      '.env',
+      '!.env.*',
+      '!.env.example',
+    ]);
+    expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(
+      '# Added by vp create\n.env\n!.env.*\n\n*.local\n\n# Added by vp create\n!.env.example\n',
+    );
   });
 
   it.each([' !.env.local', '!.env.local\t', '!.env.local\r\r', 'Icon\r\r'])(

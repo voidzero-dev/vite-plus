@@ -35,7 +35,12 @@ import {
   VITE_PLUGIN,
 } from '../varlock/vite-config.ts';
 import type { DependencyBag } from './shared.ts';
-import { CODE_EXTENSIONS, findDeclaredSpec, readPackageJsonIfExists } from './shared.ts';
+import {
+  CODE_EXTENSIONS,
+  findDeclaredSpec,
+  readPackageJsonIfExists,
+  RETENTION_SCAN_SKIP_DIRS,
+} from './shared.ts';
 
 const VARLOCK = 'varlock';
 const LAZY_PLUGINS = 'lazyPlugins';
@@ -202,6 +207,9 @@ function findIntegrationUse(dir: string, isRoot: boolean): string | undefined {
       // The root can serve any package, so its scan covers the whole workspace.
       crossPackageBoundaries: isRoot,
       extensions: CODE_EXTENSIONS,
+      // The config can get the plugin from a helper in `build`, or from an alias in `imports`.
+      includePackageReferences: true,
+      skipDirs: RETENTION_SCAN_SKIP_DIRS,
     },
   );
   return found === undefined ? undefined : displayRelative(found);

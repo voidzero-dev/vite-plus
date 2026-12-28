@@ -18,6 +18,10 @@ export default defineConfig({ envDir: '\''env'\'' });
 '`
 
 
+## `vpt write-file src/main.ts 'console.log(import.meta.env.VITE_API_URL, import.meta.env.VITE_CODE_ONLY, process.env.SERVER_NAME);
+'`
+
+
 ## `vp dotenv init`
 
 init names the directory to use
@@ -30,12 +34,33 @@ error: vite.config.ts reads its env files from env, so the Vite commands look fo
 
 ## `cd shop/env && vp dotenv init`
 
+the schema also has the names that only the code of the app has
+
 ```
-pass: Created .env.schema with 1 item from .env
-  public           VITE_API_URL
+pass: Created .env.schema with 3 items from .env and the source code
+  public           VITE_API_URL, VITE_CODE_ONLY
+  unclear          SERVER_NAME
   changed          env.d.ts, ../tsconfig.json, ../vite.config.ts
-pass: Found no errors in 1 config item (1 has a value), loaded from .env.schema, .env
+Unclear items are sensitive, as each item without the `VITE_` prefix. Mark those that are no secret `@public`.
+pass: Found no errors in 3 config items (1 has a value), loaded from .env.schema, .env
 Review .env.schema. Items without a value there are optional. Mark those that the app needs `@required`, so that `vp dotenv check` finds a missing value.
+```
+
+## `vpt print-file env/.env.schema`
+
+```
+# This env file uses @env-spec - see https://varlock.dev/env-spec for more info
+#
+# @defaultRequired=infer @defaultSensitive=inferFromPrefix('VITE_')
+# @generateTsTypes(path=env.d.ts, importMetaEnv=none)
+# ----------
+
+# @type=url
+VITE_API_URL=
+
+SERVER_NAME=
+
+VITE_CODE_ONLY=
 ```
 
 ## `vpt print-file tsconfig.json`

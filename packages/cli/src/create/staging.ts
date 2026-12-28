@@ -175,12 +175,13 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
     const content = template
       .split('\n')
       .flatMap((line) => {
-        const pattern = isNew ? /^(!\S+) *\r?$/.exec(line)?.[1] : line.trim();
-        if (!pattern?.startsWith('!')) {
+        const pattern = line.replace(/(?<!\\) *\r?$/, '');
+        if (!pattern.startsWith('!')) {
           return line;
         }
         const name = pattern.slice(pattern.startsWith('!/') ? 2 : 1);
-        if (isNew && !DEFAULT_EXCEPTION_PATHS.has(name)) {
+        const envFile = /^!(\.env(?:\.[^*?[\\/]+)?)$/.exec(pattern)?.[1];
+        if (isNew && envFile === undefined && !DEFAULT_EXCEPTION_PATHS.has(name)) {
           return line;
         }
         // A schema has no local values, so Git can also have one that the target had.
@@ -200,10 +201,10 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
           isCreated(relative) ||
           fs.lstatSync(path.join(targetDir, relative), { throwIfNoEntry: false }) === undefined;
         // Git matches a bare name at every depth, even with a trailing slash.
-        if (pattern === '!.env.example') {
-          const nested = nestedExampleExceptions(path.dirname(targetPath), createdFiles);
-          const examples = available ? ['!/.env.example'].concat(nested) : nested;
-          return line.endsWith('\r') ? examples.map((example) => `${example}\r`) : examples;
+        if (envFile !== undefined) {
+          const nested = nestedFileExceptions(path.dirname(targetPath), createdFiles, envFile);
+          const exceptions = available ? [`!/${envFile}`].concat(nested) : nested;
+          return line.endsWith('\r') ? exceptions.map((rule) => `${rule}\r`) : exceptions;
         }
         if (!available) {
           return [];
@@ -260,11 +261,16 @@ export function findKeptLintStagedConfig(
   );
 }
 
-function nestedExampleExceptions(dir: string, createdFiles: ReadonlyArray<string>): Array<string> {
+/** An exception for each of `createdFiles` with the name `name` in a directory below `dir`. */
+function nestedFileExceptions(
+  dir: string,
+  createdFiles: ReadonlyArray<string>,
+  name: string,
+): Array<string> {
   const exceptions: Array<string> = [];
-  for (const file of createdFiles.filter((file) => path.basename(file) === '.env.example')) {
+  for (const file of createdFiles.filter((file) => path.basename(file) === name)) {
     const relative = path.relative(dir, file).replaceAll(path.sep, '/');
-    if (relative === '.env.example' || relative.startsWith('../') || /[\r\n]/.test(relative)) {
+    if (relative === name || relative.startsWith('../') || /[\r\n]/.test(relative)) {
       continue;
     }
     // A generated directory name like `[app]` must not become a Git pattern.
