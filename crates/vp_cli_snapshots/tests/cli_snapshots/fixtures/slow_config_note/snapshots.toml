@@ -10,5 +10,7 @@ steps = [
   { argv = ["vp", "pack"], comment = "The pack entry loads the config." },
   { argv = ["vp", "run", "lint"], comment = "Only vp run prints the note, not the task." },
   { argv = ["vp", "lint", "--silent", "src"], comment = "No note with --silent." },
+  { argv = ["vp", "pack", "--logLevel", "silent"], comment = "No note with the log level silent." },
+  { argv = ["vpt", "pipe-stdin", "x", "--", "vp", "lint", "src"], comment = "No note if only stdin is piped, as in a pre-push hook." },
   { argv = ["vp", "lint", "src"], envs = [["CI", "true"]], comment = "No note in CI." },
 ]

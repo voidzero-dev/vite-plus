@@ -66,6 +66,24 @@ Found 0 warnings and 0 errors.
 Finished in <duration> on 1 file with <n> rules using <n> threads.
 ```
 
+## `vp pack --logLevel silent`
+
+No note with the log level silent.
+
+```
+ℹ Build start
+ℹ Cleaning <n> files
+```
+
+## `vpt pipe-stdin x -- vp lint src`
+
+No note if only stdin is piped, as in a pre-push hook.
+
+```
+Found 0 warnings and 0 errors.
+Finished in <duration> on 1 file with <n> rules using <n> threads.
+```
+
 ## `CI=true vp lint src`
 
 No note in CI.
