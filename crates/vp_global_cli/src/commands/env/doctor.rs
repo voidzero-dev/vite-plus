@@ -19,7 +19,7 @@ use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 use super::{
     config::{
         self, ShimMode, get_bin_dir, get_node_modules_dir, get_packages_dir, load_config,
-        resolve_version,
+        npm_command_target, resolve_version,
     },
     list::list_installed_versions,
     package_manager,
@@ -1468,29 +1468,15 @@ fn npm_prefixes() -> Vec<PathBuf> {
 
 /// Returns the packages whose commands npm linked in this prefix.
 fn linked_packages(prefix: &Path) -> BTreeSet<String> {
-    #[cfg(windows)]
-    let target = |entry: std::fs::DirEntry| {
-        let command = entry.path();
-        let shim = (command.extension()? == "cmd").then(|| std::fs::read_to_string(command))?;
-        Some(shim.ok()?.split_once(r"\node_modules\")?.1.replace('\\', "/"))
-    };
-    #[cfg(not(windows))]
-    let target = |entry: std::fs::DirEntry| {
-        // `/usr/bin` can have thousands of files.
-        let is_link = entry.file_type().ok()?.is_symlink();
-        let link = is_link.then(|| std::fs::read_link(entry.path()))?.ok()?;
-        Some(link.to_str()?.strip_prefix("../lib/node_modules/")?.to_owned())
-    };
     let bin = if cfg!(windows) { prefix.to_path_buf() } else { prefix.join("bin") };
     std::fs::read_dir(bin)
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|entry| {
-            let file = target(entry)?;
-            let (end, _) = file.match_indices('/').nth(usize::from(file.starts_with('@')))?;
-            Some(file[..end].to_owned())
-        })
+        // `/usr/bin` can have thousands of files.
+        .filter(|entry| cfg!(windows) || entry.file_type().is_ok_and(|file| file.is_symlink()))
+        .filter_map(|entry| npm_command_target(&entry.path()))
+        .map(|(package, _)| package)
         .collect()
 }
 

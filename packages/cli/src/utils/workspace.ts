@@ -8,8 +8,12 @@ import { isPrerelease } from 'verkit';
 import { isSeq, Scalar, YAMLSeq } from 'yaml';
 
 import { detectWorkspace as detectWorkspaceBinding } from '../../binding/index.js';
-import type { DependencyType } from '../types/index.ts';
-import type { WorkspaceInfo, WorkspaceInfoOptional, WorkspacePackage } from '../types/index.ts';
+import type {
+  DependencyType,
+  WorkspaceInfo,
+  WorkspaceInfoOptional,
+  WorkspacePackage,
+} from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
 import { isPackageManager } from '../types/package.ts';
 import { versionAtLeast } from './catalog.ts';
