@@ -36,13 +36,13 @@ vp create vite:library --directory vite-plugin-hello
 
 For an existing plugin, run [`vp migrate`](./migrate.md). It keeps your peer ranges and the upstream imports of a declared peer.
 
+The examples on this page use pnpm and its catalog. For other package managers, see [Manual Installation](./local-cli.md#manual-installation).
+
 ## Vite Plugins
 
 Add `vite` to both fields. The `devDependencies` entry is the alias of Vite+ core that your overrides already use:
 
-::: code-group
-
-```json [pnpm]
+```json [package.json]
 {
   "name": "vite-plugin-hello",
   "peerDependencies": {
@@ -55,22 +55,7 @@ Add `vite` to both fields. The `devDependencies` entry is the alias of Vite+ cor
 }
 ```
 
-```json [npm / Yarn / Bun]
-{
-  "name": "vite-plugin-hello",
-  "peerDependencies": {
-    "vite": "^8.0.0"
-  },
-  "devDependencies": {
-    "vite": "npm:@voidzero-dev/vite-plus-core@<core-version>",
-    "vite-plus": "<vite-plus-version>"
-  }
-}
-```
-
-:::
-
-If your project does not have the catalog entry or the override yet, see [Manual Installation](./local-cli.md#manual-installation). With npm, the alias must be the same as in `overrides.vite`. Without this entry, `npm install` fails with `EOVERRIDE`.
+`vp create` and `vp migrate` add the catalog entries and the overrides to `pnpm-workspace.yaml`. The [Vitest section](#vitest-plugins) shows this file.
 
 ::: warning Write the peer range out
 Do not use `catalog:` for `vite` in `peerDependencies`. The catalog entry is the Vite+ alias, so the published package would ask your users for `@voidzero-dev/vite-plus-core`.
@@ -126,9 +111,7 @@ These steps apply to plugins with a [`configureVitest`](https://vitest.dev/api/a
 
 Pin `vitest` to the version that `vp toolchain vitest` shows, in `devDependencies` and in the overrides. Also add the `vite` alias to `devDependencies`. Without it, pnpm before 11.18.0 can install upstream Vite and a second copy of Vitest.
 
-::: code-group
-
-```json [pnpm package.json]
+```json [package.json]
 {
   "name": "vitest-plugin-hello",
   "peerDependencies": {
@@ -151,28 +134,6 @@ overrides:
   vite@*: 'catalog:'
   vitest@*: 'catalog:'
 ```
-
-```json [npm / Bun package.json]
-{
-  "name": "vitest-plugin-hello",
-  "peerDependencies": {
-    "vitest": "^5.0.0"
-  },
-  "devDependencies": {
-    "vite": "npm:@voidzero-dev/vite-plus-core@<core-version>",
-    "vite-plus": "<vite-plus-version>",
-    "vitest": "<vitest-version>"
-  },
-  "overrides": {
-    "vite": "npm:@voidzero-dev/vite-plus-core@<core-version>",
-    "vitest": "<vitest-version>"
-  }
-}
-```
-
-:::
-
-With Yarn, put the same values in `resolutions` instead of `overrides`.
 
 Import from `vitest` in the source, and declare your types for `vitest`:
 
@@ -214,7 +175,7 @@ Vite+ contains Rolldown but does not install the `rolldown` package. Add it with
   },
   "devDependencies": {
     "rolldown": "<rolldown-version>",
-    "vite-plus": "<vite-plus-version>"
+    "vite-plus": "catalog:"
   }
 }
 ```
@@ -256,7 +217,7 @@ A plugin that reads or changes the tsdown config uses the [tsdown hooks](https:/
   },
   "devDependencies": {
     "tsdown": "<tsdown-version>",
-    "vite-plus": "<vite-plus-version>"
+    "vite-plus": "catalog:"
   }
 }
 ```
@@ -312,7 +273,7 @@ For rules that you use only in your own repository, see [Writing Your Own Rules]
     "@oxlint/plugins": "^1.43.0"
   },
   "devDependencies": {
-    "vite-plus": "<vite-plus-version>"
+    "vite-plus": "catalog:"
   }
 }
 ```
@@ -371,7 +332,5 @@ Then install the tarball in a project outside the repository that does not use V
 npm install -D vite ../vite-plugin-hello/vite-plugin-hello-0.0.0.tgz
 npx vite build
 ```
-
-With Yarn, use the file name that `vp pm pack` prints, because it is different.
 
 Test the oldest and the newest version in your peer range. If the install brings in `@voidzero-dev/vite-plus-core`, or a file in `dist` imports `vite-plus`, check the peer range and the imports again.
