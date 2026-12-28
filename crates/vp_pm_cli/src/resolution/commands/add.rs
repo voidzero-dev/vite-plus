@@ -229,7 +229,8 @@ impl Npm {
             return cmd.into();
         }
 
-        cmd.arg("install")
+        cmd.npm_workspace_scope(args.workspace_root, &args.filter)
+            .arg("install")
             .repeated("--workspace", args.filter.iter())
             .arg_if("--include-workspace-root", args.workspace_root);
         match args.save_dependency.target() {

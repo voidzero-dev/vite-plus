@@ -91,7 +91,12 @@ impl Resolve<PublishArgs> for Pnpm {
 impl Npm {
     fn resolve_publish(args: &PublishArgs) -> CommandResolution {
         let mut cmd = CommandBuilder::new("npm");
-        cmd.arg("publish").arg_if("--workspaces", args.recursive);
+        // npm ignores workspace flags for a tarball or another folder, and resolves it from the
+        // current directory.
+        let selects_workspaces = args.recursive && args.target.as_deref().is_none_or(|t| t == ".");
+        cmd.npm_workspace_scope(selects_workspaces, args.filter.as_deref().unwrap_or_default())
+            .arg("publish")
+            .arg_if("--workspaces", args.recursive);
         if let Some(filters) = &args.filter {
             cmd.repeated("--workspace", filters.iter());
         }

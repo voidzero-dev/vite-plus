@@ -96,7 +96,7 @@ impl Resolve<ListArgs> for Pnpm {
 impl Npm {
     fn resolve_list(&self, args: &ListArgs) -> CommandResolution {
         let mut cmd = CommandBuilder::new("npm");
-        cmd.arg("list");
+        cmd.npm_workspace_scope(args.recursive, &args.filter).arg("list");
         if let Some(pattern) = &args.pattern {
             cmd.arg(pattern);
         }
