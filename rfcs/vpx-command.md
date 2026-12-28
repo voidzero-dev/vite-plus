@@ -61,6 +61,7 @@ All flags must come before positional arguments (like `npx`).
 - `--package, -p <name>`: Specifies which package(s) to download. Can be specified multiple times.
 - `--shell-mode, -c`: Executes the command within a shell environment (`/bin/sh` on UNIX, `cmd.exe` on Windows).
 - `--silent, -s`: Suppresses all output except the executed command's output.
+- `--yes, -y`: Downloads a package that is not installed without asking.
 
 ### Usage Examples
 
@@ -181,7 +182,9 @@ On Windows, `vpx.exe` is a trampoline executable (consistent with existing `node
 
 `always` saves `allow` and `never` saves `deny`. The error names `vp dlx <pkg>`, which always downloads.
 
-A version, `--package`, `--shell-mode`, and a path to a package directory name what to run, so they go to `vp dlx` without a question. The project-local `vpx` bin never downloads a package by name alone, so the setting does not apply to it.
+`--yes` skips the question and the setting, like `npx --yes`. An installed binary still runs first.
+
+A version, `--package`, `--shell-mode`, and a path to a package directory name what to run, so they go to `vp dlx` without a question. The project-local `vpx` bin never downloads a package by name without `--yes`, so the setting does not apply to it.
 
 ## Design Decisions
 
@@ -355,6 +358,7 @@ Options:
   -p, --package <NAME>  Package(s) to download
   -c, --shell-mode      Execute the command within a shell environment
   -s, --silent          Suppress all output except the command's output
+  -y, --yes             Download a package that is not installed without asking
   -h, --help            Print help
 
 Examples:

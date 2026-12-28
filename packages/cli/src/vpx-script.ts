@@ -184,6 +184,8 @@ export interface VpxFlags {
   packages: Array<string>;
   shellMode: boolean;
   silent: boolean;
+  /** Download a package that is not installed. */
+  yes: boolean;
   tsconfig?: string;
   help: boolean;
   version: boolean;
@@ -195,6 +197,7 @@ export function parseVpxArgs(args: Array<string>) {
     packages: [],
     shellMode: false,
     silent: false,
+    yes: false,
     help: false,
     version: false,
   };
@@ -212,6 +215,8 @@ export function parseVpxArgs(args: Array<string>) {
       flags.shellMode = true;
     } else if (arg === '-s' || arg === '--silent') {
       flags.silent = true;
+    } else if (arg === '-y' || arg === '--yes') {
+      flags.yes = true;
     } else if (arg === '-h' || arg === '--help') {
       flags.help = true;
     } else if (arg === '-v' || arg === '--version') {
@@ -538,7 +543,8 @@ export type PackageInvocation =
  * `node_modules/.bin`, or an existing executable file, runs directly, as the global CLI
  * execs the path it finds. A versioned package, `--package`, `--shell-mode`, or a local
  * package directory runs with this package's `vp dlx`. Global packages and `PATH` are
- * not searched, so a binary that is not installed is an error rather than a download.
+ * not searched. A binary that is not installed is an error, and a download only with
+ * `--yes`.
  */
 export function packageInvocation(
   flags: VpxFlags,
@@ -579,6 +585,9 @@ export function packageInvocation(
       };
     }
     return { command: 'run', file: bin.file, args: rest };
+  }
+  if (flags.yes) {
+    return { command: 'dlx', args: [...silent, spec, ...rest] };
   }
   return {
     error: `'${name}' is not installed in node_modules`,

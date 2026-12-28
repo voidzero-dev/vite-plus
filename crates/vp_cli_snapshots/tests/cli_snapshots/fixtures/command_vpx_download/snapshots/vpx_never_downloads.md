@@ -46,3 +46,11 @@ So does vp dlx
 ```
 hello
 ```
+
+## `vpx -y -s vp-test-echo hello`
+
+--yes needs no terminal and overrides the saved answer
+
+```
+hello
+```

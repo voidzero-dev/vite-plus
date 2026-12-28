@@ -29,6 +29,7 @@ vpx [options] <pkg[@version]> [args...]
 - `-p, --package <name>` installs the named package before running the command. Repeat it for each package, including the one that provides the command
 - `-c, --shell-mode` executes the command inside a shell
 - `-s, --silent` suppresses Vite+ output and only shows the command output
+- `-y, --yes` downloads the package without asking if it is not installed
 
 ### Examples
 
@@ -39,7 +40,7 @@ vpx oxlint@1.85.0 --version
 vpx -p cowsay -c 'echo "hi" | cowsay'
 ```
 
-Package managers and `vp run` put `node_modules/.bin` first on `PATH`, so `package.json` scripts run the `vpx` bin of the project's `vite-plus` package. That bin does not need the global CLI, and it looks only in local `node_modules/.bin` directories. It runs an installed binary directly, as the global `vpx` does, and `pkg@version`, `--package/-p`, or `--shell-mode` via `vp dlx`. A binary that is not installed is an error, so a script never downloads a package by accident:
+Package managers and `vp run` put `node_modules/.bin` first on `PATH`, so `package.json` scripts run the `vpx` bin of the project's `vite-plus` package. That bin does not need the global CLI, and it looks only in local `node_modules/.bin` directories. It runs an installed binary directly, as the global `vpx` does, and `pkg@version`, `--package/-p`, or `--shell-mode` via `vp dlx`. Without `--yes`, a binary that is not installed is an error, so a script never downloads a package by accident:
 
 ```
 error: vpx: 'eslint' is not installed in node_modules
@@ -67,11 +68,11 @@ $ vpx cowsay hello
 - `"allow"` downloads without asking.
 - `"deny"` fails without asking.
 
-`vp dlx`, `pkg@version`, `--package/-p`, and `--shell-mode` ask for a download, so they never need a confirmation. Use one of them in CI:
+With `--yes`, `vpx` never asks, and it downloads the package even with `"deny"`. `vp dlx`, `pkg@version`, `--package/-p`, and `--shell-mode` do not need a confirmation either. Use one of them in CI:
 
 ```bash
+vpx -y cowsay hello
 vp dlx cowsay hello
-vpx cowsay@latest hello
 ```
 
 ## Running Scripts

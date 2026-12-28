@@ -5,8 +5,9 @@
  * not the global `vpx`, runs in package.json scripts. It never hands off to the global
  * CLI. Script files run with the loader shipped in this package, and `--watch` runs the
  * watcher in `script-watch.ts` in this process. A binary installed in
- * `node_modules/.bin` runs directly; a versioned package, `--package`, or
- * `--shell-mode` runs with this package's `vp dlx`. See `packageInvocation`.
+ * `node_modules/.bin` runs directly; a versioned package, `--package`, `--shell-mode`,
+ * or, with `--yes`, a package that is not installed runs with this package's `vp dlx`.
+ * See `packageInvocation`.
  *
  * Only `vp dlx` loads the CLI bundle and the native binding. A script's own Node.js
  * process loads the binding through `script-preload.cjs`.
@@ -204,6 +205,7 @@ Options:
   -p, --package <NAME>  Package(s) to download
   -c, --shell-mode      Execute the command within a shell environment
   -s, --silent          Suppress all output except the command's output
+  -y, --yes             Download a package that is not installed
       --tsconfig <PATH> tsconfig.json to use when running a script
   -v, --version         Print the Vite+ version
   -h, --help            Print help
@@ -211,7 +213,8 @@ Options:
 Before a script, --watch reruns it when a file it uses changes (see \`vpx --watch --help\`).
 
 This project-local vpx runs in package.json scripts. It runs binaries installed in
-node_modules/.bin, and downloads a package only for a version, --package, or --shell-mode.
+node_modules/.bin, and downloads a package only for --yes, a version, --package, or
+--shell-mode.
 
 Examples:
   vpx eslint .                           # Run eslint from node_modules/.bin

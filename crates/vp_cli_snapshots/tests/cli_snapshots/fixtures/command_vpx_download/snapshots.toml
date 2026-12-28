@@ -30,6 +30,7 @@ steps = [
   { argv = ["vpx", "vp-test-echo", "hello"], comment = "The next run fails without a question", continue-on-failure = true },
   { argv = ["vpx", "-s", "vp-test-echo@1.0.0", "hello"], comment = "A version asks for a download" },
   { argv = ["vp", "dlx", "-s", "vp-test-echo", "hello"], comment = "So does vp dlx" },
+  { argv = ["vpx", "-y", "-s", "vp-test-echo", "hello"], tty = false, comment = "--yes needs no terminal and overrides the saved answer" },
 ]
 
 [[case]]
@@ -38,4 +39,14 @@ vp = "global"
 steps = [
   { argv = ["vpx", "vp-test-echo", "hello"], tty = false, comment = "Nobody can answer without a terminal", continue-on-failure = true },
   { argv = ["vpx", "vp-test-echo", "hello"], envs = [["CI", "true"]], comment = "CI can have a terminal, but nobody answers there either", continue-on-failure = true },
+]
+
+[[case]]
+name = "local_vpx_downloads_with_yes"
+vp = "local"
+local-registry = true
+comment = "The project-local vpx never asks. It downloads a package by name only with --yes, so that `npx -y` in a package.json script can become `vpx -y`."
+steps = [
+  { argv = ["vpx", "vp-test-echo", "hello"], continue-on-failure = true },
+  { argv = ["vpx", "-y", "-s", "vp-test-echo", "hello"] },
 ]

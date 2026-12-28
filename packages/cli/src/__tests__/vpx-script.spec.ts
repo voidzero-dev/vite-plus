@@ -152,6 +152,7 @@ describe('parseVpxArgs', () => {
         packages: [],
         shellMode: false,
         silent: true,
+        yes: false,
         help: false,
         version: false,
         tsconfig: 't.json',
@@ -163,6 +164,8 @@ describe('parseVpxArgs', () => {
       shellMode: true,
     });
     expect(parseVpxArgs(['-v']).flags.version).toBe(true);
+    expect(parseVpxArgs(['-y', 'cowsay']).flags.yes).toBe(true);
+    expect(parseVpxArgs(['cowsay', '--yes']).flags.yes).toBe(false);
     expect(parseVpxArgs(['--tsconfig'])).toMatchObject({ positional: ['--tsconfig'] });
     expect(parseVpxArgs(['--tsconfig']).flags.tsconfig).toBeUndefined();
     expect(parseVpxArgs(['./a.ts', '--version'])).toMatchObject({
@@ -283,6 +286,20 @@ describe('packageInvocation', () => {
     expect(runPackage(['eslint', '.'], project({}))).toEqual({
       error: "'eslint' is not installed in node_modules",
       note: 'Add it to devDependencies, or run `vp dlx eslint` to download and run it.',
+    });
+  });
+
+  it('downloads a package that is not installed with --yes', () => {
+    expect(runPackage(['--yes', '-s', 'eslint', '.'], project({}))).toEqual({
+      command: 'dlx',
+      args: ['--silent', 'eslint', '.'],
+    });
+    const dir = project({ [bin]: '' });
+    chmodSync(path.join(dir, bin), 0o755);
+    expect(runPackage(['-y', 'eslint', '.'], dir)).toEqual({
+      command: 'run',
+      file: path.join(dir, bin),
+      args: ['.'],
     });
   });
 

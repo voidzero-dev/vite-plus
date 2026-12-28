@@ -8,7 +8,7 @@
 //! 4. Remote download via `vp dlx`, if the user allows it (see [`allow_download`])
 //!
 //! A version (`vpx eslint@9`), `--package`, or `--shell-mode` asks for a download, so it
-//! goes to `vp dlx` directly.
+//! goes to `vp dlx` directly. `--yes` still prefers an installed binary.
 //!
 //! An explicit path (`vpx ./tools/deploy.sh`) names its own program, so it skips the
 //! lookups by name: a file runs, and a package directory goes to `vp dlx`.
@@ -37,6 +37,8 @@ pub struct VpxFlags {
     pub shell_mode: bool,
     /// Suppress output (-s/--silent)
     pub silent: bool,
+    /// Download a package that is not installed without asking (-y/--yes)
+    pub yes: bool,
     /// tsconfig for script mode (--tsconfig)
     pub tsconfig: Option<String>,
     /// Show help (-h/--help)
@@ -61,14 +63,15 @@ Options:
   -p, --package <NAME>  Package(s) to download
   -c, --shell-mode      Execute the command within a shell environment
   -s, --silent          Suppress all output except the command's output
+  -y, --yes             Download a package that is not installed without asking
       --tsconfig <PATH> tsconfig.json to use when running a script
   -v, --version         Print the Vite+ version
   -h, --help            Print help
 
 Before a script, --watch reruns it when a file it uses changes (see `vpx --watch --help`).
 
-If a package is not installed, vpx asks before it downloads it. A version, --package, or
---shell-mode downloads without asking.
+If a package is not installed, vpx asks before it downloads it. --yes, a version, --package,
+or --shell-mode downloads without asking.
 
 Examples:
   vpx eslint .                           # Run local eslint (or ask to download it)
@@ -223,7 +226,7 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
         }
 
         // A path to a package directory names its source, as a version does.
-        if !is_path {
+        if !is_path && !flags.yes {
             match allow_download(cmd_spec).await {
                 Ok(true) => {}
                 Ok(false) => return 1,
@@ -595,6 +598,9 @@ pub fn parse_vpx_args(args: &[String]) -> (VpxFlags, Vec<String>) {
             "-s" | "--silent" => {
                 flags.silent = true;
             }
+            "-y" | "--yes" => {
+                flags.yes = true;
+            }
             // Without a value, `--tsconfig` stays positional, where script detection
             // reports the missing path as it does after Node.js options.
             "--tsconfig" if i + 1 == args.len() => {
@@ -800,6 +806,18 @@ mod tests {
         let (flags, positional) = parse_vpx_args(&args);
         assert!(flags.silent);
         assert_eq!(positional, vec!["create-vue", "my-app"]);
+    }
+
+    #[test]
+    fn test_parse_vpx_args_yes() {
+        for flag in ["-y", "--yes"] {
+            let args: Vec<String> =
+                [flag, "cowsay", "-y"].iter().map(ToString::to_string).collect();
+            let (flags, positional) = parse_vpx_args(&args);
+            assert!(flags.yes);
+            assert_eq!(positional, vec!["cowsay", "-y"]);
+        }
+        assert!(!parse_vpx_args(&["cowsay".to_string(), "--yes".to_string()]).0.yes);
     }
 
     #[test]
