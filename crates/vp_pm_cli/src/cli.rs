@@ -891,6 +891,10 @@ mod tests {
             (vec!["install", "-w", "react"], true),
             // Without packages, npm would install every workspace from the root.
             (vec!["install", "-w"], false),
+            (vec!["remove", "-w", "react", "--", "--workspace=../utils"], false),
+            (vec!["remove", "-w", "react", "--", "--workspace", "../utils"], false),
+            (vec!["remove", "-r", "react", "--", "-w", "../utils"], false),
+            (vec!["remove", "-w", "react", "--", "--no-audit"], true),
             (vec!["update", "-w"], true),
             (vec!["update", "-r"], true),
             (vec!["update", "-r", "--filter", "app"], false),
