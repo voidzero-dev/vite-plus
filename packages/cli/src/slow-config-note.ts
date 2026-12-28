@@ -104,11 +104,15 @@ export async function measureConfigLoad<T>(file: string, load: () => Promise<T>)
   } finally {
     activeLoads -= 1;
     if (activeLoads === 0) {
-      const durationMs = Math.round(performance.now() - startedAt);
-      if (durationMs > (slowest?.durationMs ?? THRESHOLD_MS)) {
-        slowest = { durationMs, files };
-      }
+      recordConfigLoad(files, Math.round(performance.now() - startedAt));
     }
+  }
+}
+
+/** Use this directly for a config that another process loaded for this command. */
+export function recordConfigLoad(loaded: Array<string>, durationMs: number): void {
+  if (durationMs > (slowest?.durationMs ?? THRESHOLD_MS)) {
+    slowest = { durationMs, files: loaded };
   }
 }
 

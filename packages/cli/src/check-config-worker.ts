@@ -12,11 +12,17 @@ const fields = (['lint', 'fmt'] as const).filter((field) => args.includes(field)
 const fail = () => process.exit(1);
 process.on('unhandledRejection', fail);
 try {
+  // The time covers only the config, not the import of Vite.
+  await import('vite');
+  const startedAt = performance.now();
   const result = await loadUserConfig({ configFile, fields, skipStaticExtraction: true });
+  const durationMs = Math.round(performance.now() - startedAt);
   const entry = result && serializeConfig({ result, fields });
   // The config can have left a timer or a server open. Node.js reports an unhandled rejection
   // only after the callback, so exit a moment later.
-  process.send?.({ entry }, undefined, undefined, () => setImmediate(() => process.exit()));
+  process.send?.({ entry, durationMs }, undefined, undefined, () =>
+    setImmediate(() => process.exit()),
+  );
 } catch {
   fail();
 }
