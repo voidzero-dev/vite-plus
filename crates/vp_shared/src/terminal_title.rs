@@ -2,10 +2,10 @@
 
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
-use std::{
-    io::{self, Write},
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(unix)]
+use nix::libc;
 
 /// Clears the title, then takes back the title that [`set`] saved. Terminals
 /// without a title stack, such as Windows Terminal, show their default title.
@@ -22,15 +22,16 @@ pub fn set(title: &str) -> bool {
     }
     // At its end, a background job would take back the title of the command in the foreground.
     #[cfg(unix)]
-    if crate::is_background_job(nix::libc::STDOUT_FILENO) {
+    if crate::is_background_job(libc::STDOUT_FILENO) {
         return false;
     }
-    write(&title_sequence(title));
-    CHANGED.store(true, Ordering::Relaxed);
-    true
+    let changed = write(&title_sequence(title));
+    CHANGED.store(changed, Ordering::Relaxed);
+    changed
 }
 
 /// Give the terminal back the title that it had before [`set`], if that changed it.
+/// Async-signal-safe on Unix.
 pub fn restore() {
     if CHANGED.swap(false, Ordering::Relaxed) {
         write(RESTORE);
@@ -57,15 +58,31 @@ fn title_sequence(title: &str) -> String {
     format!("\x1b[22;0t\x1b]0;{title}\x1b\\")
 }
 
-/// The terminal can already be gone, so a failure must not end the command.
-fn write(sequence: &str) {
-    let mut stdout = io::stdout().lock();
-    let _ = stdout.write_all(sequence.as_bytes()).and_then(|()| stdout.flush());
+/// Returns whether the terminal took the sequence. It can already be gone, or its output can
+/// be paused with Ctrl+S. Then a write would block, and a signal could not end the process.
+#[cfg(unix)]
+fn write(sequence: &str) -> bool {
+    // A slow terminal needs some time to show the output before this.
+    const TIMEOUT_MS: libc::c_int = 100;
+    let mut stdout = libc::pollfd { fd: libc::STDOUT_FILENO, events: libc::POLLOUT, revents: 0 };
+    // SAFETY: both pointers are valid for these calls.
+    unsafe {
+        libc::poll(&raw mut stdout, 1, TIMEOUT_MS) > 0
+            && libc::write(stdout.fd, sequence.as_ptr().cast(), sequence.len()) != -1
+    }
+}
+
+#[cfg(not(unix))]
+fn write(sequence: &str) -> bool {
+    use std::io::Write;
+
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(sequence.as_bytes()).and_then(|()| stdout.flush()).is_ok()
 }
 
 #[cfg(unix)]
 mod signals {
-    use std::sync::{OnceLock, atomic::Ordering};
+    use std::sync::OnceLock;
 
     use nix::{
         libc,
@@ -85,12 +102,10 @@ mod signals {
 
     pub(super) fn install(signal: Signal) {
         let Some(slot) = previous(signal) else { return };
-        let action = SigAction::new(
-            SigHandler::Handler(restore_and_raise),
-            // Without a previous handler, the second signal gets the default action.
-            SaFlags::SA_RESETHAND,
-            SigSet::empty(),
-        );
+        // This does not reset itself to the default action. A second signal, for example from
+        // `timeout`, could then end the process while the first one restores the title.
+        let handler = SigHandler::Handler(restore_and_raise);
+        let action = SigAction::new(handler, SaFlags::empty(), SigSet::empty());
         // SAFETY: the handler only calls async-signal-safe functions.
         if let Ok(previous) = unsafe { sigaction(signal, &action) } {
             // The handler of Node.js sends the signal again and relies on this flag to
@@ -103,17 +118,11 @@ mod signals {
 
     extern "C" fn restore_and_raise(signal: libc::c_int) {
         let Ok(signal) = Signal::try_from(signal) else { return };
-        // SAFETY: `write`, `sigaction`, and `raise` are async-signal-safe, and the
-        // previous handler was in use before.
-        unsafe {
-            if super::CHANGED.swap(false, Ordering::Relaxed) {
-                let restore = super::RESTORE.as_bytes();
-                libc::write(libc::STDOUT_FILENO, restore.as_ptr().cast(), restore.len());
-            }
-            if let Some(previous) = previous(signal).and_then(OnceLock::get) {
-                let _ = sigaction(signal, previous);
-            }
-        }
+        super::restore();
+        let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+        let next = previous(signal).and_then(OnceLock::get).unwrap_or(&default);
+        // SAFETY: `sigaction` is async-signal-safe, and the previous handler was in use before.
+        let _ = unsafe { sigaction(signal, next) };
         let _ = raise(signal);
     }
 }
@@ -139,10 +148,14 @@ mod tests {
 
         use nix::{
             libc,
-            sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, raise, sigaction},
+            sys::{
+                signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, raise, sigaction},
+                termios::{FlowArg, tcflow},
+            },
         };
 
         const CHILD: &str = "VP_SHARED_TERMINAL_TITLE_CHILD";
+        const PAUSED: &str = "VP_SHARED_TERMINAL_TITLE_PAUSED";
         if let Ok(name) = std::env::var(CHILD) {
             // Node.js has such a handler too.
             extern "C" fn raise_again(signal: libc::c_int) {
@@ -156,11 +169,16 @@ mod tests {
             unsafe { sigaction(signal, &action) }.unwrap();
             assert!(super::set("app - vp dev"));
             super::restore_on_signal(&name);
+            if std::env::var_os(PAUSED).is_some() {
+                tcflow(std::io::stdout(), FlowArg::TCOOFF).unwrap();
+            }
             raise(signal).unwrap();
             unreachable!("the signal did not end the process");
         }
 
-        for signal in [Signal::SIGINT, Signal::SIGTERM] {
+        for (signal, paused) in
+            [(Signal::SIGINT, false), (Signal::SIGTERM, false), (Signal::SIGTERM, true)]
+        {
             let pty = nix::pty::openpty(None, None).unwrap();
             let status = Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -169,11 +187,17 @@ mod tests {
                 ])
                 .env_clear()
                 .envs([(CHILD, signal.as_str()), ("TERM", "xterm")])
+                .envs(paused.then_some((PAUSED, "1")))
                 .stdin(pty.slave.try_clone().unwrap())
                 .stdout(pty.slave.try_clone().unwrap())
                 .status()
                 .unwrap();
             assert_eq!(status.signal(), Some(signal as libc::c_int), "{status}");
+
+            // macOS lets nothing read from a paused terminal.
+            if paused {
+                continue;
+            }
 
             let mut output = [0; 1024];
             let length = File::from(pty.master).read(&mut output).unwrap();

@@ -33,4 +33,4 @@ requires-js-build = true
 requires = ["bash"]
 skip-platforms = ["windows"]
 comment = "A background job leaves the title to the command in the foreground."
-steps = [["vpt", "print-titles", "--", "bash", "-c", "set -m; vp build apps/web & wait"]]
+steps = [["vpt", "print-titles", "--", "bash", "-c", "set -m; vp build apps/web & wait $!"]]

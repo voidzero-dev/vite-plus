@@ -40,10 +40,9 @@ fn title(directory: &AbsolutePath, args: &[String]) -> Option<Str> {
 
 /// Whether Vitest prints data for a program. A title would be part of that data.
 fn prints_data(args: &[String]) -> bool {
-    // A value is in the same argument as its option, or in the next one.
-    args.iter()
-        .filter_map(|arg| arg.rsplit('=').next())
-        .any(|value| matches!(value, "--json" | "json" | "junit" | "tap" | "tap-flat"))
+    let is_data = |reporter: &str| matches!(reporter, "json" | "junit" | "tap" | "tap-flat");
+    args.iter().any(|arg| arg == "--json" || arg.strip_prefix("--reporter=").is_some_and(is_data))
+        || args.windows(2).any(|pair| pair[0] == "--reporter" && is_data(&pair[1]))
 }
 
 #[cfg(test)]
@@ -69,6 +68,7 @@ mod tests {
             ("web", &["test", "--reporter=json"], None),
             ("web", &["test", "run", "--reporter", "junit"], None),
             ("web", &["test", "list", "--json"], None),
+            ("web", &["test", "json", "--coverage.reporter=json"], Some("@acme/web - vp test")),
             ("web", &["run"], Some("@acme/web - vp run")),
             ("web", &["run", "--filter", "api", "api#dev"], Some("@acme/web - vp run api#dev")),
             ("web", &["run", "--json"], None),
