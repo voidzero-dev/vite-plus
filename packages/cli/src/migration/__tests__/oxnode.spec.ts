@@ -270,7 +270,6 @@ describe('oxnode inline code', () => {
 });
 
 describe('oxnode migration', () => {
-  const initialCwd = process.cwd();
   let root: string;
   const write = (file: string, content: string | JsonObject) => {
     const target = path.join(root, file);
@@ -287,9 +286,6 @@ describe('oxnode migration', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-    // On Windows, `cross-spawn` changes to the mocked `process.cwd()`, and Windows does not remove
-    // the current directory.
-    process.chdir(initialCwd);
     fs.rmSync(root, { recursive: true, force: true });
   });
 

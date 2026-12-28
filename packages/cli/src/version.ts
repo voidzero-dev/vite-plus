@@ -5,8 +5,7 @@ import cliPkg from '../package.json' with { type: 'json' };
 import { VITE_PLUS_NAME } from './utils/constants.ts';
 import { renderCliDoc } from './utils/help.ts';
 import { isStringRecord } from './utils/json-value.ts';
-import { readJsonFile } from './utils/json.ts';
-import { detectPackageMetadata, hasVitePlusDependency } from './utils/package.ts';
+import { detectPackageMetadata, isVitePlusDeclaredInAncestors } from './utils/package.ts';
 import { accent, log, printHeader } from './utils/terminal.ts';
 
 /** Tool display names in the order shown by `vp --version`. */
@@ -39,27 +38,6 @@ function getLocalMetadata(cwd: string): LocalPackageMetadata | null {
     return null;
   }
   return detectPackageMetadata(cwd, VITE_PLUS_NAME) ?? null;
-}
-
-function isVitePlusDeclaredInAncestors(cwd: string): boolean {
-  let currentDir = path.resolve(cwd);
-  while (true) {
-    const packageJsonPath = path.join(currentDir, 'package.json');
-    try {
-      const pkg = readJsonFile(packageJsonPath);
-      if (hasVitePlusDependency(pkg)) {
-        return true;
-      }
-    } catch {
-      // no package.json at this level
-    }
-    const parentDir = path.dirname(currentDir);
-    if (parentDir === currentDir) {
-      break;
-    }
-    currentDir = parentDir;
-  }
-  return false;
 }
 
 /**

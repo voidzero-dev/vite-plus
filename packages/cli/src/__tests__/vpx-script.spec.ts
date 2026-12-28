@@ -1,4 +1,13 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import type { ResolveFnOutput } from 'node:module';
 import Module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -18,12 +27,11 @@ import {
   withRequireAsyncModuleCode,
 } from '../../../../oxc-node/packages/core/loader.mjs';
 import { oxcNode } from '../../binding/index.js';
+import { canRegisterSyncHooks, hooksThreadLoadsSync } from '../script-hooks-support.ts';
 import {
-  canRegisterSyncHooks,
   createGlobMatcher,
   createHelperResolver,
   HELPER_MODULE_NAME,
-  hooksThreadLoadsSync,
   isSupportedNodeVersion,
   loadOxcNode,
   rejectLostFieldName,
@@ -359,6 +367,32 @@ describe('script hooks', () => {
     expect(canRegisterSyncHooks('26.0.0')).toBe(true);
   });
 
+  // Each start of a script pays for what this entry loads.
+  it.runIf(canRegisterSyncHooks(process.versions.node))(
+    'loads no hooks in the `--import` entry where the in-thread hooks work',
+    () => {
+      const entry = new URL('../script-register.ts', import.meta.url).href;
+      const { stdout, stderr } = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '--eval',
+          `import { registerHooks } from 'node:module';
+          const urls = [];
+          registerHooks({ load: (url, context, next) => (urls.push(url), next(url, context)) });
+          await import(${JSON.stringify(entry)});
+          console.log(JSON.stringify(urls));`,
+        ],
+        { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } },
+      );
+      expect(stdout, stderr).not.toBe('');
+      expect(JSON.parse(stdout)).toEqual([
+        entry,
+        new URL('../script-hooks-support.ts', import.meta.url).href,
+      ]);
+    },
+  );
+
   it('knows which releases load without a promise on the thread of module.register()', () => {
     expect(hooksThreadLoadsSync('22.24.0')).toBe(false);
     expect(hooksThreadLoadsSync('24.11.1')).toBe(false);
@@ -372,6 +406,40 @@ describe('script hooks', () => {
     expect(runsCommonJsSource('24.18.0')).toBe(true);
     expect(runsCommonJsSource('26.1.0')).toBe(false);
     expect(runsCommonJsSource('26.2.0')).toBe(true);
+  });
+
+  it('asks Node.js for a file that oxc-node found only when another hook can see it', () => {
+    const root = project({ 'package.json': '{ "type": "module" }', 'value.ts': 'export {};\n' });
+    // The temporary directory can be behind a symbolic link.
+    const found = { url: expect.stringMatching(/\/vpx-script-[^/]+\/value\.ts$/) };
+    const context = {
+      conditions: ['node', 'import'],
+      importAttributes: {},
+      parentURL: pathToFileURL(path.join(root, 'main.ts')).href,
+    };
+    for (const [name, calls] of [
+      ['createResolve', 1],
+      ['createLastResolve', 0],
+    ] as const) {
+      const nextResolve = vi.fn<(specifier: string) => { url: string }>((specifier) => ({
+        url: specifier,
+      }));
+      expect(loadOxcNode()[name]('./value', context, nextResolve)).toMatchObject(found);
+      expect(nextResolve).toHaveBeenCalledTimes(calls);
+    }
+  });
+
+  it('finds the file of a `require()` in TypeScript by path', () => {
+    // The temporary directory can be behind a symbolic link, or have a short name on Windows.
+    const root = realpathSync.native(project({ 'package.json': '{}', 'value.ts': 'export {};\n' }));
+    const resolve = (specifier: string) =>
+      loadOxcNode().resolveForRequire(root, path.join(root, 'main.ts'), specifier, [
+        'node',
+        'require',
+      ]);
+    expect(resolve('./value.js')).toBe(path.join(root, 'value.ts'));
+    expect(resolve('./missing')).toBeNull();
+    expect(resolve('node:fs')).toBeNull();
   });
 
   it('maps oxc-node runtime helpers to @oxc-project/runtime', () => {
@@ -388,12 +456,12 @@ describe('script hooks', () => {
     // `detect_runtime_syntax` runs from the binding's `module_exports` hook; without it,
     // `using` would be lowered to a helper on every version.
     const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
-    const { source } = transformer.transform(
+    const { code } = transformer.transformForRequire(
       path.join(tmpdir(), 'using.ts'),
       '{ using x = { [Symbol.dispose]() {} }; }',
     );
     const major = Number(process.versions.node.split('.')[0]);
-    expect(source.includes(`${HELPER_MODULE_NAME}/helpers/usingCtx`)).toBe(major < 24);
+    expect(code.includes(`${HELPER_MODULE_NAME}/helpers/usingCtx`)).toBe(major < 24);
   });
 
   it('resolves helper requires from this package and leaves other requests alone', () => {
@@ -478,10 +546,10 @@ describe('script hooks', () => {
   it('rejects a decorated field whose name the transform loses', () => {
     const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
     const compile = (element: string) =>
-      transformer.transform(
+      transformer.transformForRequire(
         '/project/user.ts',
         `const column: any = () => {}; const key = 'id'; class User { ${element} }`,
-      ).source;
+      ).code;
     const file = 'file:///project/user.ts';
 
     for (const field of ["@column 'first-name' = 1;", '@column "name";', "@column 'null' = 1;"]) {
@@ -632,10 +700,10 @@ const GLOB_PROJECT = {
 };
 function transformServer(dir: string): string {
   const file = path.join(dir, 'src/server.ts');
-  return new oxcNode.OxcTransformer(dir, HELPER_MODULE_NAME).transform(
+  return new oxcNode.OxcTransformer(dir, HELPER_MODULE_NAME).transformForRequire(
     file,
     readFileSync(file, 'utf8'),
-  ).source;
+  ).code;
 }
 
 describe('glob imports', () => {

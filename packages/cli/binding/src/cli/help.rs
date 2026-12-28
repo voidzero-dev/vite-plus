@@ -100,7 +100,8 @@ fn has_flag_before_terminator(args: &[String], flag: &str) -> bool {
     false
 }
 
-pub(super) fn should_suppress_subcommand_stdout(subcommand: &SynthesizableSubcommand) -> bool {
+/// Whether the tool writes a config file that `vp` then merges into the Vite config.
+pub(super) fn initializes_config(subcommand: &SynthesizableSubcommand) -> bool {
     match subcommand {
         SynthesizableSubcommand::Lint { args } => has_flag_before_terminator(args, "--init"),
         SynthesizableSubcommand::Fmt { args } => {
@@ -377,22 +378,22 @@ mod tests {
     }
 
     #[test]
-    fn lint_init_suppresses_stdout() {
+    fn lint_init_initializes_config() {
         let subcommand = SynthesizableSubcommand::Lint { args: vec!["--init".to_string()] };
-        assert!(should_suppress_subcommand_stdout(&subcommand));
+        assert!(initializes_config(&subcommand));
     }
 
     #[test]
-    fn fmt_migrate_suppresses_stdout() {
+    fn fmt_migrate_initializes_config() {
         let subcommand =
             SynthesizableSubcommand::Fmt { args: vec!["--migrate=prettier".to_string()] };
-        assert!(should_suppress_subcommand_stdout(&subcommand));
+        assert!(initializes_config(&subcommand));
     }
 
     #[test]
-    fn normal_lint_does_not_suppress_stdout() {
+    fn normal_lint_does_not_initialize_config() {
         let subcommand = SynthesizableSubcommand::Lint { args: vec!["src/index.ts".to_string()] };
-        assert!(!should_suppress_subcommand_stdout(&subcommand));
+        assert!(!initializes_config(&subcommand));
     }
 
     #[test]

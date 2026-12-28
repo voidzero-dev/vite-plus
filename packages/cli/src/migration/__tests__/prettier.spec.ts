@@ -1325,10 +1325,13 @@ describe('Prettier migration', () => {
       expect(report.warnings).toEqual([stillInstalled]);
     });
 
-    it('keeps Prettier for an ESLint that stays for a lint-staged rule', async () => {
+    it.each([
+      ['*.json', 'eslint --fix', 'does not support *.json files'],
+      ['*.ts', 'npx eslint --fix', 'does not automatically replace eslint in this command'],
+    ])('keeps Prettier for the ESLint of the rule %j: %j', async (pattern, command, reason) => {
       const pkg = {
         devDependencies: { ...prettierPlugin, eslint: '^9.0.0' },
-        'lint-staged': { '*.json': 'eslint --fix' },
+        'lint-staged': { [pattern]: command },
       };
       writeProjectFile('package.json', pkg);
       writeProjectFile('.oxlintrc.json', {
@@ -1345,7 +1348,7 @@ describe('Prettier migration', () => {
       expect(readJsonFile(path.join(projectPath, '.oxlintrc.json'))).toEqual({ rules: {} });
       expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
       expect(report.warnings).toEqual([
-        'Kept eslint and its config for package.json lint-staged "*.json", because vp lint does not support *.json files.',
+        `Kept eslint and its config for package.json lint-staged "${pattern}", because vp lint ${reason}.`,
         expect.stringContaining('Kept prettier and its config because ESLint still uses them'),
       ]);
     });

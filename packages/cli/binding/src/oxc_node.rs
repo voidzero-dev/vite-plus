@@ -6,8 +6,8 @@
 //! `import.meta.glob` calls oxc-node expanded, which `GlobMatcher` tests files against.
 
 use ::oxc_node::{
-    FrozenTsconfig, LoadContext, LoadFnOutput, OxcResolveOptions, ResolveContext, ResolveFnOutput,
-    WatchGlob,
+    FrozenTsconfig, LoadContext, LoadFnOutput, OxcResolveOptions, RequireOutput, ResolveContext,
+    ResolveFnOutput, WatchGlob,
 };
 use napi::{
     Either, Env, Result,
@@ -139,6 +139,44 @@ pub fn create_resolve<'env>(
     ::oxc_node::create_resolve(env, options, specifier, context, next_resolve)
 }
 
+/// `createResolve` for the hook that runs last: a file that oxc-node finds is then the answer,
+/// and Node.js does not resolve it a second time. See `isFirstPreload`.
+#[napi(namespace = "oxcNode")]
+#[allow(clippy::type_complexity)]
+pub fn create_last_resolve<'env>(
+    env: &'env Env,
+    specifier: String,
+    context: ResolveContext,
+    next_resolve: Function<
+        'env,
+        FnArgs<(String, Option<ResolveContext>)>,
+        Either<ResolveFnOutput, PromiseRaw<'env, ResolveFnOutput>>,
+    >,
+) -> Result<Either<ResolveFnOutput, PromiseRaw<'env, ResolveFnOutput>>> {
+    let options = OxcResolveOptions { get_current_directory: None };
+    ::oxc_node::create_last_resolve(env, options, specifier, context, next_resolve)
+}
+
+/// The path of the file that `createResolve` finds, for `require()`.
+#[napi(namespace = "oxcNode")]
+pub fn resolve_for_require(
+    env: Env,
+    cwd: String,
+    parent: String,
+    specifier: String,
+    conditions: Vec<String>,
+) -> Result<Option<String>> {
+    ::oxc_node::resolve_for_require(env, cwd, parent, specifier, conditions)
+}
+
+/// Whether one of `names`, each a way to name a module after `--require` or `--import`, is the
+/// first module that Node.js preloads, so that no other code registered hooks before it. Only
+/// for the main thread.
+#[napi(namespace = "oxcNode")]
+pub fn is_first_preload(env: Env, names: Vec<String>) -> bool {
+    ::oxc_node::is_first_preload(env, names)
+}
+
 #[napi(namespace = "oxcNode")]
 #[allow(clippy::type_complexity)]
 pub fn load<'env>(
@@ -154,14 +192,6 @@ pub fn load<'env>(
     ::oxc_node::load(url, context, next_load, helper_module_name)
 }
 
-/// A file transformed for the CommonJS loader.
-#[napi(object, namespace = "oxcNode")]
-pub struct TransformOutput {
-    pub source: String,
-    /// The source map as a JSON string.
-    pub source_map: Option<String>,
-}
-
 #[napi(namespace = "oxcNode")]
 pub struct OxcTransformer {
     inner: ::oxc_node::OxcTransformer,
@@ -174,13 +204,15 @@ impl OxcTransformer {
         Self { inner: ::oxc_node::OxcTransformer::new(cwd, helper_module_name) }
     }
 
+    /// Compiles a file for the CommonJS loader. The source map leaves out the source where only
+    /// Node.js reads the map.
     #[napi]
-    pub fn transform(
+    pub fn transform_for_require(
         &self,
+        env: Env,
         path: String,
         source: Either<String, &[u8]>,
-    ) -> Result<TransformOutput> {
-        let output = self.inner.transform(path, source)?;
-        Ok(TransformOutput { source: output.source(), source_map: output.source_map() })
+    ) -> Result<RequireOutput> {
+        self.inner.transform_for_require(env, path, source)
     }
 }

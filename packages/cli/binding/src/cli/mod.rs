@@ -37,8 +37,8 @@ use self::{
     execution::{FilterStream, resolve_and_execute, resolve_and_execute_with_filter},
     handler::{VitePlusCommandHandler, VitePlusConfigLoader},
     help::{
-        handle_cli_parse_error, normalize_help_args, print_help, should_print_help,
-        should_suppress_subcommand_stdout,
+        handle_cli_parse_error, initializes_config, normalize_help_args, print_help,
+        should_print_help,
     },
     types::CLIArgs,
 };
@@ -155,7 +155,7 @@ async fn execute_direct_subcommand(
             .map(Outcome::Exit);
         }
         other => {
-            if should_suppress_subcommand_stdout(&other) {
+            if initializes_config(&other) {
                 resolve_and_execute_with_filter(
                     &resolver,
                     other,

@@ -43,3 +43,17 @@ steps = [
   { argv = ["vpt", "write-file", ".node-version", "99.0.0"], snapshot = false },
   { tty = false, argv = ["vp", "outdated", "-g", "--format", "list"], comment = "should work when the project's version does not exist", continue-on-failure = true },
 ]
+
+[[case]]
+name = "command_env_uninstall_used_by_global_packages"
+vp = "global"
+local-registry = true
+# The runtimes of the other cases must not be removed.
+seed-runtime = false
+comment = "Global packages install a removed Node.js version again or are removed with it, so uninstall names them."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "--node", "20.20.2", "testnpm2"], snapshot = false, timeout = 120000 },
+  { argv = ["vpt", "write-file", "library/package.json", '{ "name": "@demo/library", "version": "1.0.0" }'], snapshot = false },
+  { tty = false, argv = ["npm", "install", "-g", "semver@7.7.2", "./library"], envs = [["VP_NODE_VERSION", "20.20.2"], ["NPM_CONFIG_PREFIX", "${VP_HOME}/js_runtime/node/20.20.2"]], snapshot = false },
+  { tty = false, argv = ["vp", "env", "uninstall", "20.20.2"] },
+]

@@ -22,23 +22,22 @@ import type {
   LoaderHelpers,
   LoaderOptions,
 } from '../../../oxc-node/packages/core/loader.mjs';
-// oxc-node's own hooks and registration, bundled from the vendored source, so they match the
-// binding. They take the binding from `loaderOptions()`.
-import { isCompiledToCommonJs } from '../../../oxc-node/packages/core/loader.mjs';
 import type { WatchGlob } from '../../../oxc-node/packages/core/watch-report.mjs';
 import type { FrozenTsconfig, oxcNode } from '../binding/index.js';
 
 // The generated N-API types merge Node's synchronous and asynchronous hooks.
 // The native functions follow nextLoad/nextResolve and preserve their return mode.
-type OxcNodeBinding = Omit<typeof oxcNode, 'load' | 'createResolve'> & {
+type OxcNodeBinding = Omit<typeof oxcNode, 'load' | 'createResolve' | 'createLastResolve'> & {
   load(...args: [...Parameters<LoadHookSync>, string]): LoadFnOutput & { responseURL?: string };
   load(...args: [...Parameters<LoadHook>, string]): ReturnType<LoadHook>;
-  createResolve<Context, Result>(
-    specifier: string,
-    context: Context,
-    nextResolve: (specifier: string, context?: Context) => Result,
-  ): Result;
+  createResolve: CreateResolve;
+  createLastResolve: CreateResolve;
 };
+type CreateResolve = <Context, Result>(
+  specifier: string,
+  context: Context,
+  nextResolve: (specifier: string, context?: Context) => Result,
+) => Result;
 
 /**
  * The oxc-node hooks compiled into the Vite+ binding. Required, not imported: importing
@@ -66,6 +65,11 @@ export function createGlobMatcher(
 }
 
 const SCRIPT_CONFIG = Symbol.for('vite-plus:script-config');
+
+/** Whether a copy of the loader, this one or another, has set up this thread. */
+export function hasThreadScriptConfig(): boolean {
+  return SCRIPT_CONFIG in globalThis;
+}
 
 /**
  * Capture this JavaScript thread's configuration before its first resolve. Worker
@@ -114,40 +118,6 @@ export function unsupportedNodeHint(version: string, execPath: string): string {
   const major = Number(version.split('.')[0]);
   const supported = [22, 24].find((line) => major <= line) ?? 26;
   return `hint: Run \`vp env install ${supported}\` to install a newer release. If that changes nothing, \`vp env current node\` shows where the version is set.\n`;
-}
-
-/**
- * Whether to use the in-thread `module.registerHooks()` instead of the off-thread
- * `module.register()`, which needs a hooks thread (about twice the startup time) and
- * which Node.js deprecates from 25.9 (DEP0205).
- *
- * The in-thread hooks need two fixes: a sync resolve hook had its `conditions`
- * overridden (nodejs/node#59011, in 22.19 and 24.5), and a sync load hook could not
- * return a null source for CommonJS (nodejs/node#59929, in 22.22.3 and 24.11.1). tsx
- * switches at the same releases. Upstream oxc-node waits for a third fix,
- * nodejs/node#62920 (in 24.18.0 and 26.2.0), which only matters when a load hook returns
- * CommonJS source. Without that fix, `runWithCommonJsLoader` covers the files that oxc-node
- * compiled, and `require()` can fail inside a module whose source another hook supplied.
- */
-export function canRegisterSyncHooks(version: string): boolean {
-  const [major = 0, minor = 0, patch = 0] = version.split('.').map(Number);
-  if (major === 22) {
-    return minor > 22 || (minor === 22 && patch >= 3);
-  }
-  if (major === 24) {
-    return minor > 11 || (minor === 11 && patch >= 1);
-  }
-  return major >= 26;
-}
-
-/**
- * Whether the thread of `module.register()` can resolve and load without a promise
- * (nodejs/node#60380, in 24.12). `require()` of an ES module that has imports needs that, and so
- * do in-thread hooks on that thread. Other releases throw `ERR_METHOD_NOT_IMPLEMENTED`.
- */
-export function hooksThreadLoadsSync(version: string): boolean {
-  const [major = 0, minor = 0] = version.split('.').map(Number);
-  return major >= 26 || (major === 24 && minor >= 12);
 }
 
 /**
@@ -276,40 +246,35 @@ const helpers: LoaderHelpers = {
   createRequireResolver: createHelperResolver,
 };
 
+const ignoreOptions =
+  (resolve: CreateResolve) =>
+  <Context, Result>(
+    _options: unknown,
+    specifier: string,
+    context: Context,
+    nextResolve: (specifier: string, context?: Context) => Result,
+  ) =>
+    resolve(specifier, context, nextResolve);
+
 /**
  * What oxc-node's loader needs from Vite+, for each thread and entry. The Vite+ binding has the
- * functions of oxc-node's own one, with three differences: `createResolve()` takes no options,
- * `OxcTransformer` has no `transformForRequire()`, and `import.meta.glob` is always on. The code of
- * both transforms goes through `rejectLostFieldName()`.
+ * functions of oxc-node's own one, with two differences: `createResolve()` and
+ * `createLastResolve()` take no options, and `import.meta.glob` is always on. The code of both
+ * transforms goes through `rejectLostFieldName()`.
  */
 export function loaderOptions(): Omit<LoaderOptions, 'addHook'> {
   const oxcNode = loadOxcNode();
   const binding: LoaderBinding = {
     ...oxcNode,
-    OxcTransformer: class {
-      readonly #transformer: InstanceType<OxcNodeBinding['OxcTransformer']>;
-
-      constructor(cwd: string, helperModuleName: string) {
-        this.#transformer = new oxcNode.OxcTransformer(cwd, helperModuleName);
-      }
-
-      transformForRequire(file: string, code: string) {
-        // The CommonJS loader gives the source of the load hook to `pirates`. To compile it again
-        // would lose the columns of its source map.
-        if (isCompiledToCommonJs(code)) {
-          return { code };
-        }
-        const { source, sourceMap } = this.#transformer.transform(file, code);
-        rejectLostFieldName(file, source);
-        return { code: source, map: sourceMap };
+    OxcTransformer: class extends oxcNode.OxcTransformer {
+      override transformForRequire(file: string, source: string) {
+        const output = super.transformForRequire(file, source);
+        rejectLostFieldName(file, output.code);
+        return output;
       }
     },
-    createResolve: <Context, Result>(
-      _options: unknown,
-      specifier: string,
-      context: Context,
-      nextResolve: (specifier: string, context?: Context) => Result,
-    ) => oxcNode.createResolve(specifier, context, nextResolve),
+    createResolve: ignoreOptions(oxcNode.createResolve),
+    createLastResolve: ignoreOptions(oxcNode.createLastResolve),
     load(
       url,
       context: LoadHookContext,

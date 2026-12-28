@@ -67,6 +67,13 @@ export interface OxcResolveOptions {
   getCurrentDirectory?: () => string;
 }
 
+/** The code `transformForRequire` hands to the `require()` hook. */
+export interface RequireOutput {
+  code: string;
+  /** The source map as a JSON string */
+  map?: string;
+}
+
 export interface ResolveContext {
   /** Export conditions of the relevant `package.json` */
   conditions: Array<string>;
@@ -4318,6 +4325,8 @@ export interface CliOptions {
   vitePlusPackagePath: string;
   /** Read dynamic check settings without running Vite plugin hooks. */
   resolveCheckConfig: (err: Error | null, arg: JsCheckConfigContext) => Promise<string>;
+  /** Evaluate the config that several tool runs of `vp check` read, and share it with them. */
+  shareNearestConfig: (err: Error | null, arg: JsNearestConfigContext) => Promise<undefined>;
   /** Resolve dynamic task settings through Vite. */
   resolveUniversalViteConfig: (err: Error | null, arg: string) => Promise<string>;
 }
@@ -4578,6 +4587,15 @@ export interface JsCommandResolvedResult {
   binPath: string;
   envs: Record<string, string>;
   skipVitestRunPrefix?: boolean;
+}
+
+/** The tool runs of `vp check` that start without `-c` and look up a config from `cwd`. */
+export interface JsNearestConfigContext {
+  cwd: string;
+  /** The config field that each run reads, `fmt` or `lint`, in the order of the runs. */
+  reads: Array<string>;
+  /** The environment that the tools get, without the variables that only one tool gets. */
+  envs: Record<string, string>;
 }
 
 /** Whether a script has a command that `rewrite_prettier` leaves on Prettier. */
@@ -5127,8 +5145,24 @@ export declare namespace oxcNode {
   }
   export class OxcTransformer {
     constructor(cwd?: string | undefined | null, helperModuleName?: string | undefined | null);
-    transform(path: string, source: string | Uint8Array): oxcNode.TransformOutput;
+    /**
+     * Compiles a file for the CommonJS loader. The source map leaves out the source where only
+     * Node.js reads the map.
+     */
+    transformForRequire(path: string, source: string | Uint8Array): RequireOutput;
   }
+  /**
+   * `createResolve` for the hook that runs last: a file that oxc-node finds is then the answer,
+   * and Node.js does not resolve it a second time. See `isFirstPreload`.
+   */
+  export function createLastResolve(
+    specifier: string,
+    context: ResolveContext,
+    nextResolve: (
+      arg0: string,
+      arg1?: ResolveContext | undefined | null,
+    ) => ResolveFnOutput | Promise<ResolveFnOutput>,
+  ): ResolveFnOutput | Promise<ResolveFnOutput>;
   export function createResolve(
     specifier: string,
     context: ResolveContext,
@@ -5146,6 +5180,12 @@ export declare namespace oxcNode {
     path?: string | undefined | null,
     source?: string | undefined | null,
   ): void;
+  /**
+   * Whether one of `names`, each a way to name a module after `--require` or `--import`, is the
+   * first module that Node.js preloads, so that no other code registered hooks before it. Only
+   * for the main thread.
+   */
+  export function isFirstPreload(names: Array<string>): boolean;
   export function load(
     url: string,
     context: LoadContext,
@@ -5155,6 +5195,13 @@ export declare namespace oxcNode {
     ) => LoadFnOutput | Promise<LoadFnOutput>,
     helperModuleName?: string | undefined | null,
   ): LoadFnOutput | Promise<LoadFnOutput>;
+  /** The path of the file that `createResolve` finds, for `require()`. */
+  export function resolveForRequire(
+    cwd: string,
+    parent: string,
+    specifier: string,
+    conditions: Array<string>,
+  ): string | null;
   /**
    * Turn the expansion of `import.meta.glob` on or off for this thread; oxc-node's default
    * is off.
@@ -5165,12 +5212,6 @@ export declare namespace oxcNode {
   export function takeWatchDependencies(): Array<string>;
   /** The `import.meta.glob` calls expanded since the last call, while the report is on. */
   export function takeWatchGlobs(): Array<WatchGlob>;
-  /** A file transformed for the CommonJS loader. */
-  export interface TransformOutput {
-    source: string;
-    /** The source map as a JSON string. */
-    sourceMap?: string;
-  }
   export function transformsDep(path: string): boolean;
   /**
    * The files a bare `specifier` may name through the tsconfig `paths` and `baseUrl` that

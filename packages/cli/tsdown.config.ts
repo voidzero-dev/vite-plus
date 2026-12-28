@@ -85,6 +85,8 @@ export default defineConfig([
       config: './src/load-user-config.ts',
       fmt: './src/fmt.ts',
       lint: './src/lint.ts',
+      // `vp check` starts it as a process of its own.
+      'check-config-worker': './src/check-config-worker.ts',
       'lint-plugins': './src/lint-plugins.ts',
       'lint-plugins-dev': './src/lint-plugins-dev.ts',
       'oxlint-plugin': './src/oxlint-plugin.ts',

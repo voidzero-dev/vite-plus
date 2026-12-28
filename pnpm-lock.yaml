@@ -215,9 +215,6 @@ catalogs:
     '@tsdown/exe':
       specifier: '=0.23.13'
       version: 0.23.13
-    '@types/cross-spawn':
-      specifier: ^6.0.6
-      version: 6.0.6
     '@types/ini':
       specifier: ^4.1.1
       version: 4.1.1
@@ -267,8 +264,8 @@ catalogs:
       specifier: ^2.3.0
       version: 2.3.0
     cross-spawn:
-      specifier: ^7.1.2
-      version: 7.1.2
+      specifier: ^8.0.0
+      version: 8.0.0
     detect-indent:
       specifier: ^8.0.0
       version: 8.0.0
@@ -288,8 +285,8 @@ catalogs:
       specifier: ^14.0.0
       version: 14.0.6
     ini:
-      specifier: ^6.0.0
-      version: 6.0.0
+      specifier: ^7.0.0
+      version: 7.0.0
     jsonc-parser:
       specifier: ^3.3.1
       version: 3.3.1
@@ -601,9 +598,6 @@ importers:
       '@tsdown/exe':
         specifier: 'catalog:'
         version: 0.23.13(tsdown@0.23.13)
-      '@types/cross-spawn':
-        specifier: 'catalog:'
-        version: 6.0.6
       '@types/ini':
         specifier: 'catalog:'
         version: 4.1.1
@@ -633,7 +627,7 @@ importers:
         version: 2.3.0
       cross-spawn:
         specifier: 'catalog:'
-        version: 7.1.2
+        version: 8.0.0
       detect-indent:
         specifier: 'catalog:'
         version: 8.0.0
@@ -645,7 +639,7 @@ importers:
         version: 3.0.6
       ini:
         specifier: 'catalog:'
-        version: 6.0.0
+        version: 7.0.0
       jsonc-parser:
         specifier: 'catalog:'
         version: 3.3.1
@@ -3957,9 +3951,6 @@ packages:
   '@types/convert-source-map@2.0.3':
     resolution: {integrity: sha512-ag0BfJLZf6CQz8VIuRIEYQ5Ggwk/82uvTQf27RcpyDNbY0Vw49LIPqAxk5tqYfrCs9xDaIMvl4aj7ZopnYL8bA==}
 
-  '@types/cross-spawn@6.0.6':
-    resolution: {integrity: sha512-fXRhhUkG4H3TQk5dBhQ7m/JDdSNHKwR2BBia62lhwEIq9xGiQKLxd6LymNhn47SjXhsUEPmxi+PKw2OkW4LLjA==}
-
   '@types/deep-eql@4.0.2':
     resolution: {integrity: sha512-c9h9dVVMigMPc4bwTvC5dxqtqJZwQPePsWjPlpSOnojbor6pGqdk541lfA7AqFQr5pB1BRdq0juY9db81BwyFw==}
 
@@ -4806,6 +4797,10 @@ packages:
     resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
 
+  cross-spawn@8.0.0:
+    resolution: {integrity: sha512-2/KkEzBTPqb9q9+cS43hbAmkAeD9WDSNAwXbwJz4bRbntJnMpFamzCCDfhzgGIp8HnZ8dkSmhPpcHGWTGlqd3g==}
+    engines: {node: '>=22.13.0'}
+
   crossws@0.4.17:
     resolution: {integrity: sha512-YG2kyfafNXKmu7e6k64yrj6whrw7m5sBIsOSXOlJ/72X3TQWRQuw8DhvXFDcBk8HF77PnTSygnm7xpYCTnFpow==}
     peerDependencies:
@@ -5614,9 +5609,9 @@ packages:
   inherits@2.0.4:
     resolution: {integrity: sha512-k/vGaX4/Yla3WzyMCvTQOXYeIHvqOKtnqBduzTHpzpQZzAskKMhZ2K+EnBiSM9zGSoIFeMpXKxa4dYeZIQqewQ==}
 
-  ini@6.0.0:
-    resolution: {integrity: sha512-IBTdIkzZNOpqm7q3dRqJvMaldXjDHWkEDfrwGEQTs5eaQMWV+djAhR+wahyNNMAa+qpbDUhBMVt4ZKNwpPm7xQ==}
-    engines: {node: ^20.17.0 || >=22.9.0}
+  ini@7.0.0:
+    resolution: {integrity: sha512-ifK0CgjALofS5bkrcTy4RaQ9Vx2Knf/eLeIO+NaswQEpH1UblrtTSCIvN71qQDMq0PeQ/SSPojvEJp9vvvfr+w==}
+    engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
   ip-address@10.7.7:
     resolution: {integrity: sha512-He15rAs4jip5AEAz7XM9L+S6Y8LBMIDj6YewbYuJfmDnOCKWb+3TLOGnHFBTAIW7wpm5ohtZ+Xyo5PEaG+O2vQ==}
@@ -9719,10 +9714,6 @@ snapshots:
 
   '@types/convert-source-map@2.0.3': {}
 
-  '@types/cross-spawn@6.0.6':
-    dependencies:
-      '@types/node': 26.6.12
-
   '@types/deep-eql@4.0.2': {}
 
   '@types/escape-html@1.0.4': {}
@@ -10602,6 +10593,11 @@ snapshots:
       shebang-command: 2.0.0
       which: 2.0.2
 
+  cross-spawn@8.0.0:
+    dependencies:
+      path-key: 4.0.0
+      shebang-command: 2.0.0
+
   crossws@0.4.17(srvx@1.0.10):
     optionalDependencies:
       srvx: 1.0.10
@@ -11469,7 +11465,7 @@ snapshots:
 
   inherits@2.0.4: {}
 
-  ini@6.0.0: {}
+  ini@7.0.0: {}
 
   ip-address@10.7.7: {}
 

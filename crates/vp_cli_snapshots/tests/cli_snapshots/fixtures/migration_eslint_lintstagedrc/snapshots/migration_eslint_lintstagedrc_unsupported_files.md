@@ -44,6 +44,7 @@ eslint.config.mjs: file
 ## `vpt print-file vite.config.ts`
 
 ```
+// vp migrate: merged eslint.config.mjs.
 import { defineConfig } from 'vite-plus';
 
 export default defineConfig({

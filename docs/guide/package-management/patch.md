@@ -19,7 +19,7 @@ There are no command-specific options.
 - **npm:** 12 or later: `npm patch add`. Earlier versions warn and skip.
 - **pnpm:** 7.4 or later: `pnpm patch`. Earlier versions warn and skip.
 - **Yarn Classic:** No command. Warns and exits successfully without performing the operation.
-- **Yarn Modern:** `yarn patch`.
+- **Yarn Modern:** `yarn patch`. Pass only the name, or a version with its protocol: `vp pm patch my-dependency@npm:1.0.0`.
 - **Bun:** `bun patch`.
 
 The edit location and patch storage format are native-manager details. Vite+ does not convert patches between managers.

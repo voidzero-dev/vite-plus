@@ -35,12 +35,13 @@ async function start() {
     return process;
   });
   vi.spyOn(console, 'error').mockImplementation((_prefix, message) => notes.push(message));
-  const { initSlowConfigNote, measureConfigLoad, muteSlowConfigNote } =
+  const { initSlowConfigNote, measureConfigLoad, muteSlowConfigNote, recordConfigLoad } =
     await import('../slow-config-note.ts');
   return {
     initSlowConfigNote,
     measureConfigLoad,
     muteSlowConfigNote,
+    recordConfigLoad,
     load: (name: string, durationMs: number) =>
       measureConfigLoad(name, async () => {
         now += durationMs;
@@ -68,6 +69,20 @@ it('names the slowest load once, only above the threshold', async () => {
   expect(slow.exit()).toEqual([
     'Loading `vite.config.ts` took 1.2s. See https://viteplus.dev/guide/troubleshooting#slow-config-loading-caused-by-heavy-plugins',
   ]);
+});
+
+it('includes a load that another process measured', async () => {
+  const other = await start();
+  other.initSlowConfigNote(['build']);
+  other.recordConfigLoad([file], 1000);
+  expect(other.exit()).toEqual([]);
+
+  vi.resetModules();
+  const cli = await start();
+  cli.initSlowConfigNote(['check']);
+  await cli.load(path.resolve('../../vite.config.ts'), 600);
+  cli.recordConfigLoad([file], 1000);
+  expect(cli.exit()).toEqual([expect.stringContaining('Loading `vite.config.ts` took 1.0s.')]);
 });
 
 it('measures overlapping loads together', async () => {

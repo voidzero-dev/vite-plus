@@ -117,6 +117,8 @@ pub struct CliOptions {
     pub vite_plus_package_path: String,
     /// Read dynamic check settings without running Vite plugin hooks.
     pub resolve_check_config: Arc<ThreadsafeFunction<JsCheckConfigContext, Promise<String>>>,
+    /// Evaluate the config that several tool runs of `vp check` read, and share it with them.
+    pub share_nearest_config: Arc<ThreadsafeFunction<JsNearestConfigContext, Promise<()>>>,
     /// Resolve dynamic task settings through Vite.
     pub resolve_universal_vite_config: Arc<ThreadsafeFunction<String, Promise<String>>>,
 }
@@ -181,6 +183,16 @@ pub struct JsCheckConfigContext {
     pub no_fmt: bool,
 }
 
+/// The tool runs of `vp check` that start without `-c` and look up a config from `cwd`.
+#[napi(object, object_from_js = false)]
+pub struct JsNearestConfigContext {
+    pub cwd: String,
+    /// The config field that each run reads, `fmt` or `lint`, in the order of the runs.
+    pub reads: Vec<String>,
+    /// The environment that the tools get, without the variables that only one tool gets.
+    pub envs: HashMap<String, String>,
+}
+
 /// Result returned by JavaScript resolver functions.
 #[napi(object, object_to_js = false)]
 pub struct JsCommandResolvedResult {
@@ -234,18 +246,21 @@ fn create_resolver(
 }
 
 /// Create an Arc-wrapped vite config resolver function from a ThreadsafeFunction
-fn create_vite_config_resolver<T: ToNapiValue + Send + 'static>(
-    tsf: Arc<ThreadsafeFunction<T, Promise<String>>>,
-) -> ViteConfigResolverFn<T> {
+fn create_vite_config_resolver<
+    T: ToNapiValue + Send + 'static,
+    R: FromNapiValue + Send + 'static,
+>(
+    tsf: Arc<ThreadsafeFunction<T, Promise<R>>>,
+) -> ViteConfigResolverFn<T, R> {
     Arc::new(move |context| {
         let tsf = tsf.clone();
         Box::pin(async move {
-            let promise: Promise<String> = tsf
+            let promise: Promise<R> = tsf
                 .call_async(Ok(context))
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to resolve vite config: {}", e))?;
 
-            let resolved: String = promise
+            let resolved: R = promise
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to resolve vite config: {}", e))?;
 
@@ -292,6 +307,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
     let pack_tsf = options.pack;
     let doc_tsf = options.doc;
     let resolve_check_config_tsf = options.resolve_check_config;
+    let share_nearest_config_tsf = options.share_nearest_config;
     let resolve_universal_vite_config_tsf = options.resolve_universal_vite_config;
     let args = options.args;
     let node_version = options.node_version;
@@ -321,6 +337,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
             toolchain_manifest_path,
             vite_plus_package_path,
             resolve_check_config: create_vite_config_resolver(resolve_check_config_tsf),
+            share_nearest_config: create_vite_config_resolver(share_nearest_config_tsf),
             resolve_universal_vite_config: create_vite_config_resolver(
                 resolve_universal_vite_config_tsf,
             ),
