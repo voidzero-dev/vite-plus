@@ -46,10 +46,11 @@ function row(label: string, names: ReadonlyArray<string>): Array<string> {
 /** Print what `init` collected, below the `rows` about the items. */
 export function printReport(report: Report, rows: ReadonlyArray<string> = []): void {
   const changed = row('changed', [...new Set(report.changed)]);
-  for (const line of [...rows, ...changed, ...report.notes]) {
+  for (const line of [...rows, ...changed, ...new Set(report.notes)]) {
     log(line);
   }
-  for (const warning of report.warnings) {
+  // Two tsconfigs can inherit the entry that the user must change.
+  for (const warning of new Set(report.warnings)) {
     warnMsg(warning);
   }
 }

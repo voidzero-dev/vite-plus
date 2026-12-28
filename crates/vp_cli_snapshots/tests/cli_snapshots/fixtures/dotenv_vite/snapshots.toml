@@ -132,6 +132,10 @@ steps = [
   { argv = ["vpt", "write-file", "src/shop.test.ts", "import { build } from 'vite-plus';\nimport { test } from 'vite-plus/test';\n\ntest('builds the shop', async () => {\n  await build({ root: 'shop', logLevel: 'warn' });\n});\n"], snapshot = false },
   { argv = ["vp", "test", "run", "src/shop.test.ts", "--pool", "vmForks"], comment = "a test in this pool builds a CommonJS package with a schema" },
   { argv = ["vpt", "grep-file", "shop/dist/index.html", "<title>https://shop.example.com</title>"] },
+  { argv = ["vpt", "write-file", "setup.ts", "export default () => {\n  console.log('the setup of the root config has an env:', '__VARLOCK_ENV' in process.env);\n};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({ test: { globalSetup: './setup.ts', projects: ['docs'] } });\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "docs/env.test.ts", "import { expect, test } from 'vite-plus/test';\n\ntest('has the env file of the docs', () => {\n  expect(import.meta.env.VITE_API_URL).toBe('https://docs.example.com');\n});\n"], snapshot = false },
+  { argv = ["vp", "test", "run"], comment = "a global setup of the root config, when no project uses the schema" },
 ]
 
 [[case]]

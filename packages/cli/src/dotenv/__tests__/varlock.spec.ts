@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { envFileDirectories } from '../process-schema.ts';
+import { envFileDirectories, schemaFiles } from '../process-schema.ts';
 import type { AddWorkspace, VarlockCommandArgs } from '../varlock.ts';
 import {
   addVarlockArgs,
@@ -26,6 +26,7 @@ import {
   varlockVersionWarning,
   withVarlockDefaults,
 } from '../varlock.ts';
+import { readViteEnvFiles } from '../vite-env-files.ts';
 
 function dotenvArgs(
   overrides: Partial<VarlockCommandArgs> & Pick<VarlockCommandArgs, 'command'>,
@@ -258,6 +259,28 @@ describe('filesForEnvironment', () => {
     write('.env.schema');
     expect(filesOf('test')).toEqual(['.env.test', '.env.local', '.env', '.env.schema']);
   });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'finds nothing in a directory that this user cannot enter, as varlock',
+    () => {
+      write('.env.schema', '# @import(./shared/)\n# ---\n');
+      write('shared/.env.schema', '# @import(../more/)\n# ---\n');
+      write('more/.env.schema');
+      const shared = path.join(dir, 'shared');
+      fs.chmodSync(shared, 0o000);
+      try {
+        expect(filesOf('test')).toEqual(['.env.schema']);
+        expect(schemaFiles(dir)).toEqual([path.join(dir, '.env.schema')]);
+        expect(envFileDirectories(dir)).toEqual([dir, shared]);
+        expect(readViteEnvFiles(shared, 'test')).toEqual([]);
+      } finally {
+        fs.chmodSync(shared, 0o755);
+      }
+      fs.chmodSync(path.join(shared, '.env.schema'), 0o000);
+      // Without its imports, another schema of a test run could take its place.
+      expect(() => filesOf('test')).toThrow('EACCES');
+    },
+  );
 
   it('follows each import, a later one before an earlier one', () => {
     vi.spyOn(os, 'homedir').mockReturnValue(path.join(dir, 'home'));

@@ -93,6 +93,25 @@ describe('the env of a worker of `vmThreads` or `vmForks`', () => {
     expect(seen.at(-1)).toEqual([graph, clean, clean]);
   });
 
+  it('is not set up when no test of the run uses the schema of the root config', () => {
+    vi.stubEnv('__VARLOCK_ENV', undefined);
+    const initVarlockRuntime = vi.fn<() => void>();
+    const init = (isVitest: boolean, worker?: object) => {
+      vm.runInNewContext(serverInitCode(isVitest), { process, initVarlockRuntime, ...worker });
+    };
+    // A global setup of the root config, whose server has the schema.
+    init(true);
+    expect(initVarlockRuntime).not.toHaveBeenCalled();
+    // A built server without its env gets the error of varlock, and so does a worker.
+    init(false);
+    init(true, { __vitest_worker__: {} });
+    expect(initVarlockRuntime).toHaveBeenCalledTimes(2);
+    resetProcessState();
+    apply({ config: { TITLE: { value: 'test' } } });
+    init(true);
+    expect(initVarlockRuntime).toHaveBeenCalledTimes(3);
+  });
+
   it('stays while a test file runs', () => {
     startFile();
     failBuild();

@@ -152,6 +152,10 @@ export function firstEnvironment(): NodeJS.ProcessEnv | undefined {
  * setup or the test set. The other processes do not have the env of the tests
  * here. `isVitest` is `true` for the module that Vitest loads, and `false` for the one
  * of a built server, which a test can import later.
+ *
+ * Vitest transforms a global setup of the root config with the hooks of that config, also in
+ * a run whose projects all have `schema: false`. Such a run has no env. In a worker, an env
+ * that is not there is an error, which varlock reports.
  */
 export const serverInitCode = (
   isVitest: boolean,
@@ -160,7 +164,9 @@ if (testEnv) {
   testEnv.ensure();
 } else {
   (${startTestFile.toString()})(${isVitest});
-  initVarlockRuntime();
+  if (${!isVitest} || '__vitest_worker__' in globalThis || process.env.__VARLOCK_ENV) {
+    initVarlockRuntime();
+  }
 }`;
 
 /** The global setup. */

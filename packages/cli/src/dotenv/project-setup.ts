@@ -20,7 +20,11 @@ import { isObjectValue } from '../utils/json-value.ts';
 import { appendMissingJsoncArrayItems, detectFormattingOptions } from '../utils/json.ts';
 import { displayRelative, getParentDirectories, isInside } from '../utils/path.ts';
 import type { OptionSource } from '../utils/tsconfig.ts';
-import { findTsconfigSetting, includePatternCoversDotFiles } from '../utils/tsconfig.ts';
+import {
+  extendedConfigs,
+  findTsconfigSetting,
+  includePatternCoversDotFiles,
+} from '../utils/tsconfig.ts';
 import { findViteConfig } from '../utils/vite-config-lookup.ts';
 import type { ConfigSource } from './config-edit.ts';
 import {
@@ -221,7 +225,13 @@ function readTsconfigFiles(tsconfig: string, typesPath: string): TsconfigFiles |
       : setting.value
           .values()
           .filter((entry) => typeof entry === 'string')
-          .find((entry) => covers(entry, entryFor(setting.file, typesPath)));
+          .find((entry) => {
+            // A base uses it for the directory of the tsconfig that extends the base.
+            const inProject = /^\$\{configDir\}(?:\/|$)/.exec(entry)?.[0];
+            return inProject === undefined
+              ? covers(entry, entryFor(setting.file, typesPath))
+              : covers(entry.slice(inProject.length), entryFor(tsconfig, typesPath));
+          });
   const setting = findTsconfigSetting(tsconfig, 'exclude');
   const exclude = setting === 'unreadable' ? undefined : setting;
   const entry = findEntry(exclude, excludeCovers);
@@ -284,27 +294,63 @@ export function includeInTsconfig(
   if (own.length === 0 && tsconfigs.length > 1) {
     return { status: 'other-packages' };
   }
-  const nameOf = (config: string) => displayRelative(config, cwd);
-  const defaultList = (config: string) => ({
-    tsconfig: nameOf(config),
-    include: [DEFAULT_INCLUDE, entryFor(config, typesPath)],
-  });
-  if (tsconfigs.length > 1) {
-    const entries = tsconfigs.flatMap((config): Array<TsconfigEntry> => {
-      const settings = readTsconfigFiles(config, typesPath);
-      // In a tsconfig without a list, an entry alone would take the place of all its files.
-      if (settings !== undefined && (settings.include ?? settings.files) === undefined) {
-        return [];
-      }
-      const inherits = settings?.include !== undefined && settings.include.file !== config;
-      const key = inherits ? 'files' : 'include';
-      return [{ tsconfig: nameOf(config), key, file: entryFor(config, typesPath) }];
-    });
-    return entries.length === 0
-      ? { status: 'no-include', entries: tsconfigs.map(defaultList) }
-      : { status: 'manual', entries };
+  if (tsconfigs.length === 1) {
+    return includeInOne(cwd, typesPath, tsconfigs[0]);
   }
-  const [tsconfig] = tsconfigs;
+  const entries = tsconfigs.flatMap((config): Array<TsconfigEntry> => {
+    const settings = readTsconfigFiles(config, typesPath);
+    // In a tsconfig without a list, an entry alone would take the place of all its files.
+    if (settings !== undefined && (settings.include ?? settings.files) === undefined) {
+      return [];
+    }
+    const inherits = settings?.include !== undefined && settings.include.file !== config;
+    const key = inherits ? 'files' : 'include';
+    return [{ tsconfig: displayRelative(config, cwd), key, file: entryFor(config, typesPath) }];
+  });
+  return entries.length === 0
+    ? {
+        status: 'no-include',
+        entries: tsconfigs.map((config) => defaultList(cwd, typesPath, config)),
+      }
+    : { status: 'manual', entries };
+}
+
+/**
+ * Add `typesFile` to the tsconfigs that extend `tsconfig.app.json` in `projectDir` with a list
+ * of their own, such as the `tsconfig.vitest.json` of create-vue. Tests import code of the app.
+ */
+export function includeInTestTsconfigs(
+  cwd: string,
+  typesFile: string,
+  projectDir: string = cwd,
+): Array<TsconfigIncludeResult> {
+  const typesPath = path.resolve(cwd, typesFile);
+  const app = path.resolve(projectDir, 'tsconfig.app.json');
+  const tsconfigs = referencedTsconfigs(path.resolve(projectDir, 'tsconfig.json')) ?? [];
+  return tsconfigs
+    .filter(
+      (file) =>
+        // This one has the config files of the tools.
+        path.basename(file) !== 'tsconfig.node.json' &&
+        fs.existsSync(file) &&
+        extendedConfigs(file).includes(app) &&
+        (ownList(file, 'include') ?? ownList(file, 'files')) !== undefined &&
+        readTsconfigFiles(file, typesPath)?.hasTypes !== true,
+    )
+    .map((file) => includeInOne(cwd, typesPath, file));
+}
+
+/** The default `include` of `tsconfig`, with the file at `typesPath`. */
+function defaultList(cwd: string, typesPath: string, tsconfig: string) {
+  return {
+    tsconfig: displayRelative(tsconfig, cwd),
+    include: [DEFAULT_INCLUDE, entryFor(tsconfig, typesPath)],
+  };
+}
+
+/** Add the file at `typesPath` to `tsconfig`, which does not have it yet. */
+function includeInOne(cwd: string, typesPath: string, tsconfig: string): TsconfigIncludeResult {
+  const nameOf = (config: string) => displayRelative(config, cwd);
   const file = entryFor(tsconfig, typesPath);
   const name = nameOf(tsconfig);
   const settings = readTsconfigFiles(tsconfig, typesPath);
@@ -321,7 +367,7 @@ export function includeInTsconfig(
   }
   if (include === undefined) {
     if (files === undefined) {
-      return { status: 'no-include', entries: [defaultList(tsconfig)] };
+      return { status: 'no-include', entries: [defaultList(cwd, typesPath, tsconfig)] };
     }
     const entry = entryFor(files.file, typesPath);
     return {

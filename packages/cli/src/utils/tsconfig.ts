@@ -242,7 +242,8 @@ export function withReferencedConfigs(tsconfigPaths: Iterable<string>): Set<stri
   return configs;
 }
 
-function extendedConfigs(tsconfigPath: string): Array<string> {
+/** The configs that a tsconfig names in `extends`. */
+export function extendedConfigs(tsconfigPath: string): Array<string> {
   return [readTsconfig(tsconfigPath)?.extends].flat().flatMap((specifier) => {
     const base =
       typeof specifier === 'string' ? resolveExtends(specifier, tsconfigPath) : undefined;

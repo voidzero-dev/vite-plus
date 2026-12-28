@@ -6,14 +6,19 @@ import path from 'node:path';
 import type { JsonObject } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { displayRelative, isInside, isSamePath } from '../utils/path.ts';
+import { findViteConfig } from '../utils/vite-config-lookup.ts';
 import type { EnvFiles } from './env-files.ts';
+import { findEnvFiles } from './env-files.ts';
 import { hasDraft } from './varlock-draft.ts';
 import { DOTENV_SCHEMA_FILE, hasDotenvSchema, packageDirectory, varlockRoot } from './varlock.ts';
 import type { ProjectConfig, SchemaLookup } from './vite-config.ts';
 import { readProjectConfig } from './vite-config.ts';
 
 export interface Project {
-  /** The nearest directory with a `package.json`, which has the Vite config. */
+  /**
+   * The directory of the app, with its Vite config: the nearest one with a `package.json`, or
+   * one below it that has a config of its own, such as `client` next to `server`.
+   */
   directory: string;
   packageJson: JsonObject;
   config: ProjectConfig | undefined;
@@ -70,7 +75,45 @@ function projectIn(directory: string, hasSchema?: SchemaLookup): Project {
 
 /** The project of the working directory `cwd`. */
 export function readProject(cwd: string, hasSchema?: SchemaLookup): Project {
-  return projectIn(packageDirectory(cwd), hasSchema);
+  const project = projectIn(packageDirectory(cwd), hasSchema);
+  if (isSamePath(project.directory, cwd) || findViteConfig(cwd) === undefined) {
+    return project;
+  }
+  // `vp dev --config client/vite.config.ts` finds a relative `root` from the package.
+  const [app, appFromPackage] = [cwd, project.directory].map((workingDirectory) => ({
+    directory: cwd,
+    packageJson: project.packageJson,
+    config: readProjectConfig(cwd, hasSchema, workingDirectory),
+  }));
+  const hasRoot = fs.existsSync(schemaLocation(app)?.root ?? cwd);
+  const own = hasRoot ? app : appFromPackage;
+  return isApp(own, project) ? own : project;
+}
+
+/** Whether `directory` is an app itself, and not only the directory with the env files of one. */
+export function hasPage(directory: string): boolean {
+  return fs.existsSync(path.join(directory, 'index.html'));
+}
+
+/** Whether the project is an app with a page, which can be in its Vite root. */
+export function isPageApp(project: Project): boolean {
+  return hasPage(project.directory) || hasPage(schemaLocation(project)?.root ?? project.directory);
+}
+
+/**
+ * Whether the Vite config in the directory of `app`, below the package `owner`, is one for an
+ * app there. It can also be one more config of the package, as in `config/vite.config.ts`.
+ */
+function isApp(app: Project, owner: Project): boolean {
+  const { directory } = app;
+  const { root, source } = schemaLocation(app) ?? { root: directory, source: directory };
+  if (isInside(directory, root) && isPageApp(app)) {
+    return true;
+  }
+  const { loaded, examples } = findEnvFiles(directory);
+  const hasFiles = loaded.length > 0 || examples.length > 0 || hasDotenvSchema(directory);
+  const isOfOwner = isPageApp(owner) || hasEnvDirectory(owner, directory);
+  return hasFiles && isSamePath(source, directory) && !isOfOwner;
 }
 
 /** Whether the Vite commands of `project` look for a schema in `directory`, and not in its Vite root. */
@@ -100,7 +143,7 @@ export function readOtherProjects(
   directories: ReadonlyArray<string>,
   hasSchema?: SchemaLookup,
 ): OtherProjects {
-  const own = packageDirectory(cwd);
+  const own = readProject(cwd, hasSchema).directory;
   const result: OtherProjects = { apps: [], unknown: [] };
   for (const directory of directories) {
     const app = isSamePath(directory, own) ? undefined : projectIn(directory, hasSchema);
@@ -210,7 +253,7 @@ export function appDirectory(cwd: string, project: Project): string {
 function hasClientApp(project: Project, variables: ReadonlyArray<string>): boolean {
   const { scripts } = project.packageJson;
   return (
-    fs.existsSync(path.join(project.directory, 'index.html')) ||
+    isPageApp(project) ||
     variables.some((name) => CLIENT_VARIABLE.test(name)) ||
     (isObjectValue(scripts) &&
       Object.values(scripts).some(

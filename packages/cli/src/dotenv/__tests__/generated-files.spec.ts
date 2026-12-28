@@ -8,6 +8,7 @@ import { possibleFiles } from '../env-files.ts';
 import {
   availableTypesFile,
   isUserFile,
+  moduleHiddenBy,
   replacementWarnings,
   sourceOfTypesFile,
   typesFileState,
@@ -50,6 +51,17 @@ describe('types file name', () => {
     expect(availableTypesFile(dir, 'env.py')).toBe('env.varlock.py');
     // A name that another decorator writes is not free.
     expect(availableTypesFile(dir, 'env.d.ts', ['env.varlock2.d.ts'])).toBe('env.varlock3.d.ts');
+  });
+
+  it('finds the module in a directory that the types would hide from TypeScript', () => {
+    write('env/server.ts', '');
+    expect(moduleHiddenBy(dir, 'env.d.ts')).toBeUndefined();
+    write('env/index.ts', '');
+    expect(moduleHiddenBy(dir, 'env.d.ts')).toBe('env/index.ts');
+    expect(moduleHiddenBy(dir, 'env.varlock.d.ts')).toBeUndefined();
+    expect(moduleHiddenBy(dir, 'env.py')).toBeUndefined();
+    write('src/env/package.json', '{}');
+    expect(moduleHiddenBy(dir, 'src/env.d.ts')).toBe('src/env/package.json');
   });
 
   it('finds a source file that hides the types from TypeScript', () => {

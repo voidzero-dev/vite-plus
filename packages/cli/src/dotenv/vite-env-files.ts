@@ -9,7 +9,7 @@ import type { UserConfig } from 'vite';
 import { displayRelative, realPath } from '../utils/path.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { knownPaths, loadedPaths } from './integration.ts';
-import { DOTENV_SCHEMA_FILE } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE, statIfExists } from './varlock.ts';
 
 /** The options that select the env files. A resolved config has them too. */
 export interface EnvFileOptions {
@@ -45,7 +45,7 @@ export function readViteEnvFiles(
 ): Array<{ file: string; variables: NodeJS.Dict<string> }> {
   return ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`].flatMap((name) => {
     const file = path.join(directory, name);
-    return fs.statSync(file, { throwIfNoEntry: false })?.isFile() === true
+    return statIfExists(file)?.isFile() === true
       ? [{ file, variables: parseEnv(fs.readFileSync(file, 'utf8')) }]
       : [];
   });

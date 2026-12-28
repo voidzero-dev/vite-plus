@@ -203,3 +203,41 @@ a test in this pool builds a CommonJS package with a schema
 ```
 shop/dist/index.html: found "<title>https://shop.example.com</title>"
 ```
+
+## `vpt write-file setup.ts 'export default () => {
+  console.log('\''the setup of the root config has an env:'\'', '\''__VARLOCK_ENV'\'' in process.env);
+};
+'`
+
+
+## `vpt write-file vite.config.ts 'import { defineConfig } from '\''vite-plus'\'';
+
+export default defineConfig({ test: { globalSetup: '\''./setup.ts'\'', projects: ['\''docs'\''] } });
+'`
+
+
+## `vpt write-file docs/env.test.ts 'import { expect, test } from '\''vite-plus/test'\'';
+
+test('\''has the env file of the docs'\'', () => {
+  expect(import.meta.env.VITE_API_URL).toBe('\''https://docs.example.com'\'');
+});
+'`
+
+
+## `vp test run`
+
+a global setup of the root config, when no project uses the schema
+
+```
+
+ RUN  <version> <workspace>
+
+the setup of the root config has an env: false
+ ✓  docs  env.test.ts (1 test) <duration>
+   ✓ has the env file of the docs <duration>
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  <time>
+   Duration  <duration> (<timing>)
+```

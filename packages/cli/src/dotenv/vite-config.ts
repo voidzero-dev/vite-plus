@@ -312,10 +312,14 @@ export interface ProjectConfig {
   envPrefixes: ReadonlyArray<string>;
 }
 
-/** The Vite config in `directory`. A config that does not parse has an `unknown` state. */
+/**
+ * The Vite config in `directory`, for a command that starts in `workingDirectory`. A config
+ * that does not parse has an `unknown` state.
+ */
 export function readProjectConfig(
   directory: string,
   hasSchema?: SchemaLookup,
+  workingDirectory: string = directory,
 ): ProjectConfig | undefined {
   const file = findViteConfig(directory);
   if (file === undefined) {
@@ -326,7 +330,7 @@ export function readProjectConfig(
     return {
       file,
       exported: configExport(file, source),
-      integration: vitePlusIntegration(file, source, directory, hasSchema),
+      integration: vitePlusIntegration(file, source, workingDirectory, hasSchema),
       setsEnvDir: mentionsEnvDir(file, source),
       envPrefixes: configuredPrefixes(file, source),
     };

@@ -49,6 +49,14 @@ describe('itemNames', () => {
     expect(itemNames('A=text(open\nB=1\n')).toEqual(['A', 'B']);
   });
 
+  it('reads an open bracket and an open quote before many escapes', () => {
+    // A longer text takes as long as the universe exists when the parser tries each split.
+    const key = String.raw`\n`.repeat(2000);
+    expect(itemNames(`A=text(open "\nTLS_KEY=${key}\nB=1\n`)).toEqual(['A', 'TLS_KEY', 'B']);
+    // The last quote closes a text also behind a backslash, as in a path of Windows.
+    expect(itemNames('A=join("C:\\", x)\nB=1\n')).toEqual(['A', 'B']);
+  });
+
   it('reads a schema with CRLF line endings', () => {
     expect(itemNames('# @public\r\nA=1\r\nB=\r\n')).toEqual(['A', 'B']);
   });

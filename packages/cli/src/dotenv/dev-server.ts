@@ -1,19 +1,17 @@
 // What `vp dev` adds to the varlock integration.
 
-import fs from 'node:fs';
-
 import type { HtmlTagDescriptor, Logger, ResolvedConfig, ViteDevServer } from 'vite';
 import { normalizePath } from 'vite';
 
 import type { LoadedEnvGraph } from './integration.ts';
 import { knownPaths } from './integration.ts';
-import { DOTENV_SCHEMA_FILE } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE, statIfExists } from './varlock.ts';
 
 /** The env files of `graph` that a dev server watches, also those that varlock did not load. */
 function watchedEnvFiles(graph: LoadedEnvGraph): Array<string> {
   return knownPaths(graph).flatMap((file) => {
     // A named pipe, such as an environment of 1Password, has no content to watch.
-    const isPipe = fs.statSync(file, { throwIfNoEntry: false })?.isFile() === false;
+    const isPipe = statIfExists(file)?.isFile() === false;
     return isPipe ? [] : [normalizePath(file)];
   });
 }

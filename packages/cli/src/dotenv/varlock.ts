@@ -78,6 +78,18 @@ export function schemaEntry(target: string, isDirectory: boolean): SchemaEntry {
 }
 
 /**
+ * What is at `file`, or `undefined` for nothing. As in varlock, that includes a file in a
+ * directory that this user cannot enter.
+ */
+export function statIfExists(file: string): fs.Stats | undefined {
+  try {
+    return fs.statSync(file);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * What varlock loads in `root`: each directory and file in `varlock.loadPath`,
  * or `root` without a `loadPath`.
  */
@@ -87,7 +99,7 @@ export function schemaEntries(root: string): Array<SchemaEntry> {
     return [schemaEntry(root, true)];
   }
   return loadPaths.map((target) =>
-    schemaEntry(target, fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() === true),
+    schemaEntry(target, statIfExists(target)?.isDirectory() === true),
   );
 }
 
@@ -115,7 +127,7 @@ export function includedSchemas(root: string): Array<SchemaEntry> {
     const file = realPath(entry.file);
     const directory = entry.directory === undefined ? undefined : realPath(entry.directory);
     const known = included.filter((other) => other.file === file);
-    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    const stat = statIfExists(file);
     // varlock reports the path of a directory without a `/` at its end.
     if (stat?.isDirectory() || known.some((other) => other.directory === directory)) {
       return;
@@ -146,7 +158,7 @@ export function filesForEnvironment(root: string, env: string): Array<string> | 
     const envFiles = directory === undefined ? [] : names.map((name) => path.join(directory, name));
     for (const candidate of [...envFiles, file]) {
       // 1Password makes a pipe for `.env`, and Python can make a directory.
-      if (fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory() !== false) {
+      if (statIfExists(candidate)?.isDirectory() !== false) {
         continue;
       }
       const schema = fs.readFileSync(candidate, 'utf8');

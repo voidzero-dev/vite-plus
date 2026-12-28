@@ -17,6 +17,7 @@ import {
   typesFilesFor,
 } from '../project.ts';
 import { EXAMPLE_ITEM } from '../varlock-draft.ts';
+import { unloadedSchema } from '../vite-config.ts';
 
 let dir: string;
 
@@ -32,6 +33,17 @@ function writePackageJson(packageJson: object) {
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(packageJson));
 }
 
+/** Write the Vite config of the directory `name`. */
+function writeConfig(name: string, config: string): string {
+  const directory = path.join(dir, name);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(
+    path.join(directory, 'vite.config.ts'),
+    `import { defineConfig } from 'vite-plus';\nexport default defineConfig(${config});\n`,
+  );
+  return directory;
+}
+
 describe('readProject', () => {
   it('finds the package and the Vite config above the working directory', () => {
     writePackageJson({ name: 'app' });
@@ -41,6 +53,62 @@ describe('readProject', () => {
     expect(project.directory).toBe(dir);
     expect(project.packageJson).toEqual({ name: 'app' });
     expect(project.config?.file).toBe(path.join(dir, 'vite.config.ts'));
+  });
+
+  it('takes a directory with an app of its own for the project, next to others in a package', () => {
+    writePackageJson({ name: 'shop' });
+    const client = writeConfig('client', "{ envPrefix: 'APP_' }");
+    expect(readProject(client).directory).toBe(dir);
+    fs.writeFileSync(path.join(client, '.env'), 'APP_TITLE=Shop\n');
+    expect(readProject(client)).toMatchObject({
+      directory: client,
+      packageJson: { name: 'shop' },
+      config: { envPrefixes: ['APP_'] },
+    });
+    // The Vite commands look in another directory, which `init` names.
+    fs.writeFileSync(path.join(client, 'index.html'), '');
+    writeConfig('client', "{ envDir: '..' }");
+    expect(layoutProblem(client, readProject(client), findEnvFiles(client))).toMatch(
+      /^vite\.config\.ts reads its env files from \.\., so .* Run `vp dotenv init` in that directory\.$/,
+    );
+  });
+
+  it('takes a directory with one more config of a package for a part of that', () => {
+    writePackageJson({ name: 'shop' });
+    const client = writeConfig('client', "{ envPrefix: 'APP_' }");
+    fs.writeFileSync(path.join(client, '.env'), 'APP_TITLE=Shop\n');
+    writeConfig('.', "{ envDir: 'client' }");
+    expect(readProject(client).directory).toBe(dir);
+    writeConfig('.', '{}');
+    // `vp dev --config client/vite.config.ts` has its root here.
+    fs.writeFileSync(path.join(dir, 'index.html'), '');
+    expect(readProject(client).directory).toBe(dir);
+    fs.writeFileSync(path.join(client, 'index.html'), '');
+    writeConfig('.', "{ envDir: 'client' }");
+    expect(readProject(client).directory).toBe(client);
+    expect(readOtherProjects(client, [dir, client]).apps).toMatchObject([{ directory: dir }]);
+  });
+
+  it('finds a relative `root` from the package, for a command that starts there', () => {
+    writePackageJson({ name: 'shop' });
+    const client = writeConfig('client', "{ root: 'client', envPrefix: 'APP_' }");
+    fs.writeFileSync(path.join(client, 'index.html'), '');
+    fs.writeFileSync(path.join(client, '.env'), 'APP_TITLE=Shop\n');
+    const project = readProject(client);
+    expect(project).toMatchObject({ directory: client, config: { envPrefixes: ['APP_'] } });
+    expect(layoutProblem(client, project, findEnvFiles(client))).toBeUndefined();
+    expect(unloadedSchema(client, project.config)).toBeUndefined();
+  });
+
+  it('finds the page of an app in its Vite root', () => {
+    writePackageJson({ name: 'shop' });
+    const client = writeConfig('client', "{ root: 'src', envDir: '..', envPrefix: 'APP_' }");
+    fs.mkdirSync(path.join(client, 'src'));
+    fs.writeFileSync(path.join(client, 'src/index.html'), '');
+    fs.writeFileSync(path.join(dir, 'index.html'), '');
+    const project = readProject(client);
+    expect(project.directory).toBe(client);
+    expect(clientPrefixes(project, ['APP_TITLE'])).toEqual(['APP_']);
   });
 
   it('reads a package.json with errors as an empty one', () => {
@@ -227,13 +295,8 @@ describe('layoutProblem', () => {
 
 /** Write an app in `name`, a directory of the workspace. */
 function writeApp(name: string, config: string): string {
-  const directory = path.join(dir, name);
-  fs.mkdirSync(directory, { recursive: true });
+  const directory = writeConfig(name, config);
   fs.writeFileSync(path.join(directory, 'package.json'), '{}');
-  fs.writeFileSync(
-    path.join(directory, 'vite.config.ts'),
-    `import { defineConfig } from 'vite-plus';\nexport default defineConfig(${config});\n`,
-  );
   return directory;
 }
 

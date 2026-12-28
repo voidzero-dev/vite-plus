@@ -37,6 +37,20 @@ export function sourceOfTypesFile(cwd: string, typesFile: string): string | unde
 }
 
 /**
+ * The module in a directory that the types in `typesFile` would hide: for `./env`,
+ * TypeScript takes `env.d.ts` before `env/index.ts`.
+ */
+export function moduleHiddenBy(cwd: string, typesFile: string): string | undefined {
+  if (!typesFile.endsWith('.d.ts')) {
+    return undefined;
+  }
+  const stem = typesFile.slice(0, -'.d.ts'.length);
+  return ['index.ts', 'index.tsx', 'index.d.ts', 'index.js', 'index.jsx', 'package.json']
+    .map((file) => `${stem}/${file}`)
+    .find((file) => fs.existsSync(path.resolve(cwd, file)));
+}
+
+/**
  * A file name next to the generated `file`, such as `env.varlock.d.ts` for
  * `env.d.ts`, that no file of the user occupies and that is not in `taken`,
  * the paths that other decorators write.

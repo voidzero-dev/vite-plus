@@ -10,7 +10,7 @@ import { getVpCommand, runCommand, runCommandSilently } from '../utils/command.t
 import { errorCode, errorMessage } from '../utils/error.ts';
 import type { JsonObject } from '../utils/json-value.ts';
 import { editJsonFile } from '../utils/json.ts';
-import { displayRelative, isSamePath } from '../utils/path.ts';
+import { displayRelative, isInside, isSamePath } from '../utils/path.ts';
 import { errorMsg, log, passMsg } from '../utils/terminal.ts';
 import { changedItems } from './changed-values.ts';
 import { reportLoad, withSummary } from './check.ts';
@@ -27,6 +27,7 @@ import { parseEnvGraph } from './env-graph.ts';
 import {
   availableTypesFile,
   isUserFile,
+  moduleHiddenBy,
   replacedFiles,
   replacementWarnings,
   sourceOfTypesFile,
@@ -52,12 +53,20 @@ import {
 } from './init-report.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { hasOwnValue, newSchema } from './new-schema.ts';
-import { ignoreInFormatter, includeInTsconfig, missingOxfmtIgnore } from './project-setup.ts';
+import type { TsconfigIncludeResult } from './project-setup.ts';
+import {
+  ignoreInFormatter,
+  includeInTestTsconfigs,
+  includeInTsconfig,
+  missingOxfmtIgnore,
+} from './project-setup.ts';
 import type { Project } from './project.ts';
 import {
   appDirectory,
   clientPrefixes,
   hasAdaptedSchema,
+  hasPage,
+  isPageApp,
   layoutProblem,
   otherFramework,
   ownerOf,
@@ -127,8 +136,8 @@ const ADD_ITEMS =
   'Add your variables to it, then run `vp dotenv init` again, which writes their types.';
 
 /**
- * Make `package.json` in `directory` list varlock in `dependencies`, and install
- * it. Built server code imports varlock at run time. `app` names the directory of
+ * Make the `package.json` of the project list varlock in `dependencies`, and install
+ * it. Built server code imports varlock at run time. `app` names the package of
  * another project than the one of the working directory.
  *
  * - Not listed (also when only a workspace root has it): `vp add` at the
@@ -137,9 +146,10 @@ const ADD_ITEMS =
  *   range, because `vp add` keeps it there with bun and Yarn.
  */
 async function ensureVarlockDependency(
-  { directory, packageJson }: Project,
+  { directory: appDir, packageJson }: Project,
   app?: string,
 ): Promise<VarlockPackage | undefined> {
+  const directory = packageDirectory(appDir);
   const packageJsonPath = path.join(directory, 'package.json');
   const field = varlockDependencyField(packageJson);
   const installed = findVarlockPackage(directory);
@@ -202,7 +212,8 @@ async function installVarlock({
     }
     // The config of an app can be in a directory below its `package.json`.
     const owner = readProject(app.directory);
-    const installed = await ensureVarlockDependency(owner, displayRelative(owner.directory, cwd));
+    const name = displayRelative(packageDirectory(owner.directory), cwd);
+    const installed = await ensureVarlockDependency(owner, name);
     if (installed === undefined) {
       return undefined;
     }
@@ -275,15 +286,21 @@ function defaultTypesFiles(
   return directories.map((directory) => {
     const name = (file: string) => displayRelative(path.join(directory, file), cwd);
     const source = sourceOfTypesFile(directory, TYPES_FILE);
-    if (!isUserFile(path.join(directory, TYPES_FILE)) && source === undefined) {
+    const hidden = moduleHiddenBy(directory, TYPES_FILE);
+    const isOfUser = isUserFile(path.join(directory, TYPES_FILE));
+    if (!isOfUser && source === undefined && hidden === undefined) {
       return { file: name(TYPES_FILE), note: undefined };
     }
     const file = name(availableTypesFile(directory, TYPES_FILE));
+    const reason =
+      source === undefined
+        ? `an import of ./env finds an ${TYPES_FILE} before ${hidden}`
+        : `TypeScript skips an ${TYPES_FILE} next to ${source}`;
     return {
       file,
-      note: isUserFile(path.join(directory, TYPES_FILE))
+      note: isOfUser
         ? `Kept your ${name(TYPES_FILE)}: varlock writes the types to ${file}.`
-        : `varlock writes the types to ${file}, because TypeScript skips an ${TYPES_FILE} next to ${source}.`,
+        : `varlock writes the types to ${file}, because ${reason}.`,
     };
   });
 }
@@ -296,7 +313,7 @@ async function setUpBun({ cwd, project, report }: InitContext): Promise<void> {
   if (!(await usesBun(project.directory))) {
     return;
   }
-  const file = path.join(project.directory, 'bunfig.toml');
+  const file = path.join(packageDirectory(project.directory), 'bunfig.toml');
   const text = readTextIfExists(file) ?? '';
   const [settings] = text.split(/^\[/m, 1);
   if (!/^[ \t]*env[ \t]*=/m.test(settings)) {
@@ -373,7 +390,7 @@ function setUpFormatter(
 
 /** Add `file`, which has the types of `ENV`, to the type check of the app in `directory`. */
 function setUpTypeCheck(context: InitContext, file: string, directory: string): void {
-  const { cwd, project, apps, report } = context;
+  const { cwd, project, apps } = context;
   const others = directory === project.directory ? apps.map((app) => app.directory) : [];
   const tsconfig = includeInTsconfig(cwd, file, directory, others);
   if (tsconfig.status === 'none') {
@@ -382,7 +399,21 @@ function setUpTypeCheck(context: InitContext, file: string, directory: string): 
     if (!isSamePath(owner, directory) && !isSamePath(owner, project.directory)) {
       setUpTypeCheck(context, file, owner);
     }
-  } else if (tsconfig.status === 'added') {
+    return;
+  }
+  reportTsconfig(context, file, tsconfig);
+  for (const result of includeInTestTsconfigs(cwd, file, directory)) {
+    reportTsconfig(context, file, result);
+  }
+}
+
+/** Say what happened to a tsconfig that must include `file`, or what the user does with it. */
+function reportTsconfig(
+  { report }: InitContext,
+  file: string,
+  tsconfig: TsconfigIncludeResult,
+): void {
+  if (tsconfig.status === 'added') {
     report.changed.push(tsconfig.tsconfig);
   } else if (tsconfig.status === 'other-packages') {
     report.notes.push(
@@ -431,8 +462,12 @@ function setUpTypes(
     }
     return isWritten;
   });
-  // The tsconfig of an app can extend the one of the project, which gets the entry first.
-  for (const { directory } of [project, ...apps]) {
+  // The tsconfig of an app can extend the one of the project, which gets the entry first. A
+  // project below its package can also extend the one of an app there.
+  const isAbove = (app: Project) => isInside(app.directory, project.directory);
+  const above = apps.filter(isAbove);
+  const others = apps.filter((app) => !isAbove(app));
+  for (const { directory } of [...above, project, ...others]) {
     for (const file of typesFilesFor(context, typesFiles, directory)) {
       if (written.includes(file)) {
         setUpTypeCheck(context, file, directory);
@@ -442,7 +477,10 @@ function setUpTypes(
   for (const file of written) {
     const owner = ownerOf(context, file);
     const app = apps.find(({ directory }) => directory === owner) ?? project;
-    setUpFormatter(context, file, app.directory, unloaded.get(app));
+    // `vp fmt` in the package of the project does not read the config of an app below it.
+    const directory = app === project ? packageDirectory(app.directory) : app.directory;
+    const other = [project, ...apps].find((one) => isSamePath(one.directory, directory));
+    setUpFormatter(context, file, directory, other && unloaded.get(other));
   }
 }
 
@@ -454,11 +492,6 @@ function visibleFiles(cwd: string, names: ReadonlyArray<string>): Array<string> 
 
 /** Why the Vite commands do not load the schema, for each project where they do not. */
 type UnloadedProjects = ReadonlyMap<Project, UnloadedSchema>;
-
-/** Whether `directory` is an app itself, and not only the directory with the env files of one. */
-function hasPage(directory: string): boolean {
-  return fs.existsSync(path.join(directory, 'index.html'));
-}
 
 /**
  * Whether the schema in `cwd` can be for the Vite commands of the project itself. In another
@@ -505,7 +538,7 @@ function allClientPrefixes(
   // one, also when it lists the packages of the apps or has scripts that start them.
   // Another framework does not read the `envDir`.
   const isApp =
-    hasPage(project.directory) ||
+    isPageApp(project) ||
     otherFramework(project) !== undefined ||
     (project.config?.envPrefixes.length ?? 0) > 0;
   const viteApps = apps.filter((app) => otherFramework(app) === undefined);
@@ -927,6 +960,12 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
           `TypeScript skips ${file}, because it is next to ${source}. Change the \`path\` of the types in ${DOTENV_SCHEMA_FILE} to ${availableTypesFile(cwd, file)}.`,
         );
       }
+      const hidden = source === undefined ? moduleHiddenBy(cwd, file) : undefined;
+      if (hidden !== undefined) {
+        report.warnings.push(
+          `TypeScript finds ${file} before ${hidden} for the same import. Change the \`path\` of the types in ${DOTENV_SCHEMA_FILE} to ${availableTypesFile(cwd, file)}, and delete ${file}.`,
+        );
+      }
     }
   }
   if (clientApp && isPublicByDefault(schema)) {
@@ -997,7 +1036,8 @@ export async function runInit(cwd: string): Promise<number> {
   }
 
   const onlyAppsHaveVarlock =
-    apps.length > 0 && !fs.existsSync(path.join(project.directory, 'package.json'));
+    apps.length > 0 &&
+    !fs.existsSync(path.join(packageDirectory(project.directory), 'package.json'));
   const varlock = await installVarlock({ cwd, project, apps, onlyAppsHaveVarlock });
   if (varlock === undefined) {
     return 1;

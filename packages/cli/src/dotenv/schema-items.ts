@@ -31,8 +31,12 @@ const OPEN_BRACKET = /^[ \t]*(?:[A-Za-z_]\w*\(|[[{])/;
 /** A line without the comment at its end. As in varlock, each `#` starts one. */
 const PLAIN = /^[^#\r\n]*?(?=[ \t]*(?:#|$))/m;
 const ONLY_COMMENT = /^[ \t]*(?:#.*)?(?:\r?\n|$)/;
-/** A bracket, or a text in which brackets do not count: a quoted value or a comment. */
-const BRACKETS = /[()[\]{}]|(["'`])(?:\\[\s\S]|(?!\1)[\s\S])*\1|(?<=\s)#.*/g;
+/**
+ * A bracket, or a text in which brackets do not count: a quoted value or a comment. Only one
+ * part of the expression takes a `\`. With two, an open quote before many of them takes
+ * exponential time.
+ */
+const BRACKETS = /[()[\]{}]|(["'`])(?:\\[\s\S]|(?!\1)[^\\])*\1|(?<=\s)#.*/g;
 
 /** The offset of the bracket that closes the one at `open`, or `undefined` without one. */
 export function closingBracket(text: string, open: number): number | undefined {

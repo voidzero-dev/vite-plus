@@ -9,6 +9,7 @@ import {
   ignoreInFormatter,
   ignoresFile,
   includeCovers,
+  includeInTestTsconfigs,
   includeInTsconfig,
   missingOxfmtIgnore,
   needsVitePlusTypes,
@@ -60,6 +61,40 @@ describe('includeCovers', () => {
 function solution(...paths: Array<string>): string {
   return JSON.stringify({ files: [], references: paths.map((target) => ({ path: target })) });
 }
+
+describe('includeInTestTsconfigs', () => {
+  it('adds the file to the tsconfigs of tests that extend the one of the app', () => {
+    const names = ['./tsconfig.app.json', './tsconfig.vitest.json', './tsconfig.node.json'];
+    write('tsconfig.json', solution(...names, './worker'));
+    write('tsconfig.app.json', '{ "include": ["src"], "exclude": ["src/**/__tests__/*"] }\n');
+    const tests = (lists: string) =>
+      write('tsconfig.vitest.json', `{ "extends": "./tsconfig.app.json", ${lists} }\n`);
+    tests('"include": ["src/**/__tests__/*", "env.d.ts"], "exclude": []');
+    // This one has the config files of the tools.
+    write('tsconfig.node.json', '{ "extends": "./tsconfig.app.json", "include": ["*.ts"] }\n');
+    // This one has other global types.
+    write('worker/tsconfig.json', '{ "include": ["src"] }\n');
+    const added = [{ status: 'added', tsconfig: 'tsconfig.vitest.json' }];
+    expect(includeInTestTsconfigs(dir, 'env.varlock.d.ts')).toEqual(added);
+    expect(read('tsconfig.vitest.json')).toContain(
+      '"include": ["src/**/__tests__/*", "env.d.ts", "env.varlock.d.ts"]',
+    );
+    expect(includeInTestTsconfigs(dir, 'env.varlock.d.ts')).toEqual([]);
+    // It has the files of the app, and the user hears about those from the check of the app.
+    tests('"compilerOptions": {}');
+    expect(includeInTestTsconfigs(dir, 'env.varlock.d.ts')).toEqual([]);
+    write('tsconfig.app.json', '{ "extends": "missing", "include": ["src"] }\n');
+    expect(includeInTestTsconfigs(dir, 'env.varlock.d.ts')).toEqual([]);
+  });
+
+  it('does nothing without a tsconfig that references the one of the app', () => {
+    write('tsconfig.json', '{ "include": ["src"] }\n');
+    expect(includeInTestTsconfigs(dir, 'env.d.ts')).toEqual([]);
+    write('tsconfig.app.json', '{ "include": ["src"] }\n');
+    write('tsconfig.vitest.json', '{ "extends": "./tsconfig.app.json", "include": ["test"] }\n');
+    expect(includeInTestTsconfigs(dir, 'env.d.ts')).toEqual([]);
+  });
+});
 
 describe('includeInTsconfig', () => {
   it('adds the file to the include of tsconfig.app.json, on one line, and keeps comments', () => {
@@ -275,6 +310,28 @@ describe('includeInTsconfig', () => {
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
       status: 'added',
       tsconfig: 'server/tsconfig.json',
+    });
+  });
+
+  it('reads `${configDir}` as the directory of the tsconfig, also in one that it extends', () => {
+    write('tsconfig.json', '{ "include": ["${configDir}/src", "${configDir}/*.d.ts"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
+    write('tsconfig.json', '{ "extends": "./config/base.json" }\n');
+    for (const list of [
+      '"include": ["${configDir}/**/*"]',
+      '"include": ["${configDir}"]',
+      '"files": ["${configDir}/env.d.ts"]',
+    ]) {
+      write('config/base.json', `{ ${list} }\n`);
+      expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
+    }
+    write('config/base.json', '{ "include": ["${configDir}/src"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toMatchObject({ status: 'manual' });
+    write('config/base.json', '{ "exclude": ["${configDir}/*.d.ts"], "include": ["../src"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
+      status: 'excluded',
+      tsconfig: 'config/base.json',
+      entry: '${configDir}/*.d.ts',
     });
   });
 

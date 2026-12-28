@@ -59,6 +59,30 @@ steps = [
 ]
 
 [[case]]
+name = "dotenv_init_app_below_package"
+vp = "local"
+cwd = "server"
+comment = "vp dotenv init in an app next to a server, with one package.json above both: the Vite config and the tsconfigs of the app decide, and the types hide no module of it."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "write-file", "client/index.html", "<script type=\"module\" src=\"/src/main.ts\"></script>\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/.env", "APP_TITLE=Shop\nAPI_TOKEN=sk_test_1234567890abcdef\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({ envPrefix: 'APP_' });\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/env/index.ts", "export const title: string = import.meta.env.APP_TITLE;\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/src/main.ts", "import { title } from '../env';\n\ndocument.title = title;\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/tsconfig.json", "{ \"files\": [], \"references\": [{ \"path\": \"./tsconfig.app.json\" }, { \"path\": \"./tsconfig.vitest.json\" }] }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/tsconfig.app.json", "{ \"include\": [\"src\", \"env\"], \"exclude\": [\"src/**/__tests__/*\"] }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/tsconfig.vitest.json", "{ \"extends\": \"./tsconfig.app.json\", \"include\": [\"src/**/__tests__/*\"], \"exclude\": [] }\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], cwd = "server/client" },
+  { argv = ["vpt", "print-file", "client/.env.schema"], comment = "APP_ is the prefix of the app" },
+  { argv = ["vpt", "print-file", "client/tsconfig.app.json"] },
+  { argv = ["vpt", "print-file", "client/tsconfig.vitest.json"] },
+  { argv = ["vp", "build", "client", "--logLevel", "warn"], comment = "the value of APP_TITLE is public, so the build goes on" },
+  { argv = ["vpt", "write-file", "client/.env.schema", "# @defaultSensitive=inferFromPrefix('APP_')\n# @generateTsTypes(path=env.d.ts, importMetaEnv=none)\n# ---\n\nAPP_TITLE=\n\nAPI_TOKEN=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], cwd = "server/client", comment = "a schema whose types hide the module" },
+]
+
+[[case]]
 name = "dotenv_init_env_dir"
 vp = "local"
 cwd = "shop"

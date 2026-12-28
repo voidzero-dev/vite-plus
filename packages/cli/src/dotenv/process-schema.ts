@@ -4,7 +4,6 @@
 // runtime env lives in `process.env` and on `globalThis`, so one process can
 // hold one schema.
 
-import fs from 'node:fs';
 import path from 'node:path';
 
 import type { ConfigEnv, ConfigPluginContext, Plugin, ResolvedConfig, UserConfig } from 'vite';
@@ -16,7 +15,13 @@ import { TEST_ENV_MARK } from './integration.ts';
 import type { ProcessSchema, RootConfig } from './process-state.ts';
 import { processState } from './process-state.ts';
 import type { VarlockModules } from './varlock-modules.ts';
-import { DOTENV_SCHEMA_FILE, hasDotenvSchema, includedSchemas, schemaEntries } from './varlock.ts';
+import {
+  DOTENV_SCHEMA_FILE,
+  hasDotenvSchema,
+  includedSchemas,
+  schemaEntries,
+  statIfExists,
+} from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
 
 /**
@@ -101,9 +106,7 @@ function includedPaths(root: string): ReadonlySet<string> {
 
 /** The schema files of `root`, without those of a partial import. */
 export function schemaFiles(root: string): Array<string> {
-  return [...includedPaths(root)].filter(
-    (target) => fs.statSync(target, { throwIfNoEntry: false })?.isFile() === true,
-  );
+  return [...includedPaths(root)].filter((target) => statIfExists(target)?.isFile() === true);
 }
 
 /**
@@ -111,9 +114,7 @@ export function schemaFiles(root: string): Array<string> {
  * import. The first one with a value for an item decides.
  */
 export function envFileDirectories(root: string): Array<string> {
-  return [...includedPaths(root)].filter(
-    (target) => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() === true,
-  );
+  return [...includedPaths(root)].filter((target) => statIfExists(target)?.isDirectory() === true);
 }
 
 /**
