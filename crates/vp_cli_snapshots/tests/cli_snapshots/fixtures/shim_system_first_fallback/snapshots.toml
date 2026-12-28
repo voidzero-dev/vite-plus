@@ -224,17 +224,23 @@ steps = [
 name = "env_forbidden_rejects_managed_commands"
 env = { VP_PM_REGISTRY = "http://127.0.0.1:1" }
 vp = "global"
-# No step may use a managed tool, so the case starts without one.
+# The case runs `uninstall` and `clean`. The seeded js_runtime links a shared directory,
+# by default the developer's own, so fake installs in the case's home replace it.
 seed-runtime = false
 prewarm-package-managers = false
-comment = "VP_ENV_FORBIDDEN=1 rejects the `vp env` commands that only apply to managed Node.js or package managers, before they change a setting. The forms that display or clear a setting still run."
+comment = "VP_ENV_FORBIDDEN=1 rejects the `vp env` commands that only apply to managed Node.js or package managers, before they change a setting or an install. The forms that display or clear a setting still run."
 steps = [
   { argv = ["vpt", "write-file", "$VP_HOME/config.json", '{"nodeShimMode":"system_first"}'], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/js_runtime/node/22.0.0/bin/node", "fake"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/10.0.0/pnpm/bin/pnpm.cjs", "fake"], snapshot = false },
 
   # The unreachable mirror and registry fail any request.
   { argv = ["vp", "env", "use", "22.0.0"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "A session override would select a managed Node.js.", continue-on-failure = true },
   { argv = ["vp", "env", "use"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "So would the project version.", continue-on-failure = true },
   { argv = ["vp", "env", "install", "22.0.0"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], continue-on-failure = true },
+  { argv = ["vp", "env", "uninstall", "22.0.0"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], continue-on-failure = true },
+  { argv = ["vp", "env", "uninstall", "pnpm@10.0.0"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], continue-on-failure = true },
+  { argv = ["vp", "env", "clean"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], continue-on-failure = true },
   { argv = ["vp", "env", "list-remote"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], continue-on-failure = true },
   { argv = ["vp", "env", "on"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "Managed mode would put the shims first, where VP_ENV_FORBIDDEN=1 makes them fail.", continue-on-failure = true },
   { argv = ["vp", "env", "default", "22.0.0"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], continue-on-failure = true },
@@ -247,6 +253,7 @@ steps = [
 
   # The rejected commands changed nothing.
   { argv = ["vpt", "print-file", "$VP_HOME/config.json"], comment = "`on` and `default` did not write config.json." },
+  { argv = ["vpt", "stat-file", "$VP_HOME/js_runtime/node/22.0.0/bin/node", "$VP_HOME/package_manager/pnpm/10.0.0/pnpm/bin/pnpm.cjs", "--assert", "file"], comment = "`uninstall` and `clean` kept the managed installs." },
   { argv = ["vpt", "stat-file", "$VP_HOME/.session-node-version", "--assert", "missing"], comment = "`use` wrote no session override." },
   { argv = ["vpt", "print-file", ".node-version"], comment = "`pin` kept the project version." },
 

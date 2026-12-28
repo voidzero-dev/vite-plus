@@ -1,8 +1,14 @@
 # env_forbidden_rejects_managed_commands
 
-VP_ENV_FORBIDDEN=1 rejects the `vp env` commands that only apply to managed Node.js or package managers, before they change a setting. The forms that display or clear a setting still run.
+VP_ENV_FORBIDDEN=1 rejects the `vp env` commands that only apply to managed Node.js or package managers, before they change a setting or an install. The forms that display or clear a setting still run.
 
 ## `vpt write-file $VP_HOME/config.json '{"nodeShimMode":"system_first"}'`
+
+
+## `vpt write-file $VP_HOME/js_runtime/node/22.0.0/bin/node fake`
+
+
+## `vpt write-file $VP_HOME/package_manager/pnpm/10.0.0/pnpm/bin/pnpm.cjs fake`
 
 
 ## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env use 22.0.0`
@@ -33,6 +39,36 @@ error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so
 VITE+ - The Unified Toolchain for the Web
 
 error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env install` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env uninstall 22.0.0`
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env uninstall` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env uninstall pnpm@10.0.0`
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env uninstall` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env clean`
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env clean` is not available
 ```
 
 ## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env list-remote`
@@ -129,6 +165,15 @@ error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so
 
 ```
 {"nodeShimMode":"system_first"}
+```
+
+## `vpt stat-file $VP_HOME/js_runtime/node/22.0.0/bin/node $VP_HOME/package_manager/pnpm/10.0.0/pnpm/bin/pnpm.cjs --assert file`
+
+`uninstall` and `clean` kept the managed installs.
+
+```
+<home>/.vite-plus/js_runtime/node/<version>/bin/node: file
+<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm.cjs: file
 ```
 
 ## `vpt stat-file $VP_HOME/.session-node-version --assert missing`

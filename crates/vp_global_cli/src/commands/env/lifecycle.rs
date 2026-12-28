@@ -97,6 +97,7 @@ pub(crate) async fn install(
 }
 
 pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
+    ensure_managed_command_allowed("vp env uninstall")?;
     let specs = EnvSpecs::parse(&specs)?;
     let package_manager = specs
         .package_manager
