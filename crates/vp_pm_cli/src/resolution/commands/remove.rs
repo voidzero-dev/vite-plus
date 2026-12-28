@@ -81,6 +81,11 @@ impl Npm {
 
         cmd.arg("uninstall").repeated("--workspace", args.filter.iter());
         if args.workspace_root || args.recursive {
+            // npm implicitly selects the current member even with --workspaces.
+            // An explicit --workspace already overrides that selection.
+            if args.filter.is_empty() {
+                cmd.set_npm_workspace_prefix();
+            }
             cmd.arg("--include-workspace-root");
         }
         cmd.arg_if("--workspaces", args.recursive)
@@ -148,6 +153,7 @@ impl Resolve<RemoveArgs> for Bun {
 mod tests {
     use super::*;
     use crate::resolution::{
+        command::PreRunAction,
         resolve,
         test_utils::{bun, expect_run, expect_unsupported, npm, parse_args, pnpm, yarn},
     };
@@ -368,6 +374,7 @@ mod tests {
 
         assert_eq!(command.program, "npm");
         assert_eq!(command.args, vec!["uninstall", "lodash"]);
+        assert!(command.pre_run.is_empty());
     }
 
     #[test]
@@ -390,6 +397,7 @@ mod tests {
 
         assert_eq!(command.program, "npm");
         assert_eq!(command.args, vec!["uninstall", "--include-workspace-root", "typescript"]);
+        assert_eq!(command.pre_run, vec![PreRunAction::SetNpmWorkspacePrefix]);
     }
 
     #[test]
@@ -404,6 +412,14 @@ mod tests {
             command.args,
             vec!["uninstall", "--include-workspace-root", "--workspaces", "lodash"]
         );
+        assert_eq!(command.pre_run, vec![PreRunAction::SetNpmWorkspacePrefix]);
+    }
+
+    #[test]
+    fn npm_remove_with_explicit_filter_skips_workspace_prefix() {
+        let args = parse_args::<RemoveArgs>(["-w", "--filter=../app", "lodash"]).unwrap();
+        let command = expect_run(resolve(&npm("10.9.4"), args).outcome);
+        assert!(command.pre_run.is_empty());
     }
 
     #[test]

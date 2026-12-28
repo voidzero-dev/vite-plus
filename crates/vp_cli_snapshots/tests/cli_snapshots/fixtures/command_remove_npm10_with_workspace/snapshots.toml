@@ -16,3 +16,13 @@ steps = [
   { argv = ["vp", "remove", "test-vite-plus-install", "--filter=*", "--", "--no-audit"], comment = "should remove package by filter=*" },
   { argv = ["vpt", "print-file", "package.json", "packages/app/package.json", "packages/utils/package.json"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "npm_remove_from_workspace_member"
+vp = "global"
+steps = [
+  ["vp", "add", "testnpm2", "test-vite-plus-install", "-w", "--filter=*", "--", "--no-audit"],
+  { argv = ["vp", "remove", "-w", "testnpm2", "--", "--no-audit"], cwd = "packages/app", comment = "Remove testnpm2 only from the root." },
+  { argv = ["vp", "remove", "-r", "test-vite-plus-install", "--", "--no-audit"], cwd = "packages/app", comment = "Remove test-vite-plus-install from the root and both workspaces." },
+  ["vpt", "print-file", "package.json", "packages/app/package.json", "packages/utils/package.json"],
+]

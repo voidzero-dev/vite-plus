@@ -39,6 +39,7 @@ impl From<CommandBuilder> for CommandResolution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PreRunAction {
     CreateDir { path: String },
+    SetNpmWorkspacePrefix,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +100,11 @@ impl CommandBuilder {
 
     pub(crate) fn create_dir(&mut self, path: impl ToString) -> &mut Self {
         self.command.pre_run.push(PreRunAction::CreateDir { path: path.to_string() });
+        self
+    }
+
+    pub(crate) fn set_npm_workspace_prefix(&mut self) -> &mut Self {
+        self.command.pre_run.push(PreRunAction::SetNpmWorkspacePrefix);
         self
     }
 

@@ -1,6 +1,7 @@
 use std::{collections::HashMap, process::ExitStatus};
 
 use vt_path::AbsolutePath;
+use vt_workspace::{WorkspaceFile, find_workspace_root};
 
 use crate::{
     Error,
@@ -27,14 +28,18 @@ pub(crate) async fn run_resolution(
 }
 
 async fn run_command(cwd: &AbsolutePath, command: ResolvedCommand) -> Result<ExitStatus, Error> {
-    let ResolvedCommand { program, args, env, pre_run } = command;
-    run_pre_run_actions(cwd, pre_run).await?;
+    let ResolvedCommand { program, mut args, env, pre_run } = command;
+    run_pre_run_actions(cwd, pre_run, &mut args).await?;
 
     let env = env.into_iter().collect::<HashMap<_, _>>();
     Ok(vp_command::run_command(&program, args, &env, cwd).await?)
 }
 
-async fn run_pre_run_actions(cwd: &AbsolutePath, actions: Vec<PreRunAction>) -> Result<(), Error> {
+async fn run_pre_run_actions(
+    cwd: &AbsolutePath,
+    actions: Vec<PreRunAction>,
+    args: &mut Vec<String>,
+) -> Result<(), Error> {
     for action in actions {
         match action {
             PreRunAction::CreateDir { path } => {
@@ -42,6 +47,19 @@ async fn run_pre_run_actions(cwd: &AbsolutePath, actions: Vec<PreRunAction>) -> 
                 tokio::fs::create_dir_all(&path).await.map_err(|err| {
                     Error::Install(vp_error::Error::IoWithPath { path: path.into(), err })
                 })?;
+            }
+            PreRunAction::SetNpmWorkspacePrefix => {
+                let (root, _) = match find_workspace_root(cwd) {
+                    Ok(result) => result,
+                    Err(vt_workspace::Error::PackageJsonNotFound(_)) => continue,
+                    Err(err) => return Err(err.into()),
+                };
+                if matches!(root.workspace_file, WorkspaceFile::NpmWorkspaceJson(_))
+                    && root.path.as_ref() != cwd
+                {
+                    // Keep relative native options anchored to the caller's directory.
+                    args.insert(0, vt_str::format!("--prefix={}", root.path).to_string());
+                }
             }
         }
     }
@@ -114,7 +132,7 @@ mod tests {
         let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
         let action = PreRunAction::CreateDir { path: "output/nested".to_string() };
 
-        run_pre_run_actions(&cwd, vec![action]).await.unwrap();
+        run_pre_run_actions(&cwd, vec![action], &mut Vec::new()).await.unwrap();
 
         assert!(cwd.join("output/nested").as_path().is_dir());
     }
