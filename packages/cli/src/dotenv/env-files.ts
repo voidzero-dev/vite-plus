@@ -22,7 +22,7 @@ import type { SchemaEntry, SchemaText } from './varlock.ts';
 import { DOTENV_SCHEMA_FILE, importedEntry, loadGraphArgs } from './varlock.ts';
 
 export const ENV_FILE = /^\.env(?:\.|$)/;
-/** varlock takes these for notes and types, and not for env files. */
+/** Notes and types, which are no env files. varlock loads such a file only for an environment `md`. */
 const OTHER_FILE = /\.(?:md|d\.ts)$/;
 /** The parts of a name that say that a file is an example, in the order of preference. */
 const EXAMPLE_WORDS = [
@@ -36,8 +36,10 @@ const EXAMPLE_WORDS = [
   'default',
   'defaults',
 ];
-/** varlock loads no file whose name has more parts, such as `.env.example.docker`. */
+/** varlock rejects most names with more parts, such as `.env.example.docker`. */
 const LOADABLE = /^\.env(?:\.[^.]+(?:\.local)?)?$/;
+/** The names that varlock takes for the file of an environment. The last part can be a kind of file. */
+const SELECTABLE = /^\.env\.[^.]+(?:\.(?:schema|sample|example|defaults?|local|override))?$/;
 
 // The last part of an env file name that names no environment: the files of
 // varlock and other tools, encrypted copies, backups, and other formats.
@@ -151,42 +153,68 @@ function schemaText(file: string): string | undefined {
 }
 
 /**
- * The names of the files for the environment that `@currentEnv` selects now, among those in
- * `directory` that `environmentOf` takes for examples or backups, such as `.env.default`.
- * `loaded` are the other ones that can have the variable.
+ * The environments that a `@currentEnv` in one of `files`, those that varlock can load,
+ * selects now. `undefined` when only varlock can tell, as for `APP_ENV=$DEPLOY_ENV`.
  */
-function selectedNames(directory: string, loaded: ReadonlyArray<string>): Array<string> {
-  const textOf = (name: string) => schemaText(path.join(directory, name));
-  const schema = textOf(DOTENV_SCHEMA_FILE) ?? '';
-  const variable = currentEnvVariable(schema);
-  if (variable === undefined) {
-    return [];
+function selectedEnvironments(files: ReadonlyArray<SchemaText>): ReadonlyArray<string> | undefined {
+  const selectors = files.filter(({ schema }) => setsCurrentEnv(schema));
+  const items = selectors.length === 0 ? [] : files.map(({ schema }) => itemValues(schema));
+  const environments = new Set<string>();
+  for (const { schema } of selectors) {
+    const variable = currentEnvVariable(schema);
+    const values = items.map((texts) => readValue(texts.get(variable ?? '') ?? ''));
+    if (variable === undefined || values.some(({ isComputed }) => isComputed)) {
+      return undefined;
+    }
+    for (const value of [process.env[variable], ...values.map(({ text }) => text)]) {
+      if (value) {
+        environments.add(value);
+      }
+    }
   }
-  const texts = [schema, ...loaded.map((name) => textOf(name) ?? '')];
-  const values = texts.map((text) => readValue(itemValues(text).get(variable) ?? '').text);
-  const names = [process.env[variable], ...values].flatMap((value) =>
-    value ? [`.env.${value}`, `.env.${value}.local`] : [],
-  );
-  return names.filter((name) => LOADABLE.test(name) && textOf(name) !== undefined);
+  return [...environments];
 }
 
-/** The names of the env files that varlock can load in `directory`, none when this user cannot read it. */
-function loadedNames(directory: string): ReadonlyArray<string> {
+/** A file that varlock can load for an entry. */
+interface LoadableFile extends SchemaText {
+  /** Whether only varlock can tell if the environment is the one of this file. */
+  isUncertain: boolean;
+}
+
+/**
+ * The env files that varlock can load in `directory`, none when this user cannot read it.
+ * `selected` has the result of `selectedEnvironments`: the files of these environments can have
+ * a name that `environmentOf` takes for an example or a backup, such as `.env.default`.
+ */
+function loadableNames(
+  directory: string,
+  selected: ReadonlyArray<string> | undefined,
+): Array<{ name: string; isUncertain: boolean }> {
+  // The type of the variable can change the case of its value.
+  const selectedNames = new Set(
+    selected?.flatMap((environment) => {
+      const name = `.env.${environment.toLowerCase()}`;
+      return [name, `${name}.local`];
+    }),
+  );
   try {
     const { loaded } = findEnvFiles(directory);
-    return [...new Set([...loaded, ...selectedNames(directory, loaded)])];
+    const others = fs
+      .readdirSync(directory)
+      .filter(
+        (name) =>
+          SELECTABLE.test(name) &&
+          name !== DOTENV_SCHEMA_FILE &&
+          !loaded.includes(name) &&
+          (selected === undefined || selectedNames.has(name.toLowerCase())),
+      );
+    return [
+      ...loaded.map((name) => ({ name, isUncertain: false })),
+      ...others.map((name) => ({ name, isUncertain: selected === undefined })),
+    ];
   } catch {
     return [];
   }
-}
-
-/** The files that varlock can load for `entry`, those of every environment included. */
-function filesOfEntry({ file, directory }: SchemaEntry): Array<SchemaText> {
-  const names = directory === undefined ? [] : loadedNames(directory);
-  return [file, ...names.map((name) => path.join(directory ?? '', name))].flatMap((target) => {
-    const schema = schemaText(target);
-    return schema === undefined || isDisabled(schema) ? [] : [{ file: target, schema }];
-  });
 }
 
 /** An entry that varlock can load, for some environment or some values. */
@@ -203,15 +231,24 @@ function entryKey({ file, directory }: SchemaEntry): string {
   return `${path.resolve(file)}\0${directory === undefined ? '' : path.resolve(directory)}`;
 }
 
+/** An entry with the files that varlock can load for it, those of every environment included. */
+interface LoadableEntry {
+  entry: PossibleEntry;
+  files: ReadonlyArray<LoadableFile>;
+}
+
 /**
  * `entries` and all that they can import: also some of the items, with a condition, or
  * from an env file. `includedSchemas` has only what each load has as a whole.
  */
-function withPossibleImports(entries: ReadonlyArray<PossibleEntry>): Array<PossibleEntry> {
-  const result = [...entries];
+function withPossibleImports(
+  entries: ReadonlyArray<PossibleEntry>,
+  load: (entry: SchemaEntry) => ReadonlyArray<LoadableFile>,
+): Array<LoadableEntry> {
+  const result = entries.map((entry): LoadableEntry => ({ entry, files: load(entry) }));
   const keys = new Set(entries.map(entryKey));
-  const addImports = (entry: PossibleEntry, importedBy: ReadonlyArray<string>) => {
-    for (const { file, schema } of filesOfEntry(entry)) {
+  const addImports = (files: ReadonlyArray<SchemaText>, importedBy: ReadonlyArray<string>) => {
+    for (const { file, schema } of files) {
       const source = realPath(file);
       // Through a link to a directory above, the same imports have other paths each time.
       if (importedBy.includes(source)) {
@@ -221,34 +258,80 @@ function withPossibleImports(entries: ReadonlyArray<PossibleEntry>): Array<Possi
         const imported = { ...importedEntry(file, target), isImport: true };
         if (!keys.has(entryKey(imported))) {
           keys.add(entryKey(imported));
-          result.push(imported);
-          addImports(imported, [...importedBy, source]);
+          const importedFiles = load(imported);
+          result.push({ entry: imported, files: importedFiles });
+          addImports(importedFiles, [...importedBy, source]);
         }
       }
     }
   };
-  for (const entry of entries) {
-    addImports(entry, []);
+  for (const { files } of result.slice()) {
+    addImports(files, []);
   }
   return result;
 }
 
+/** `entries` and their imports with the files of each. `newSchema` takes the place of the file there. */
+function loadableEntries(
+  entries: ReadonlyArray<PossibleEntry>,
+  newSchema?: SchemaText,
+): Array<LoadableEntry> {
+  const load = (
+    { file, directory }: SchemaEntry,
+    selected: ReadonlyArray<string> | undefined,
+  ): Array<LoadableFile> => {
+    const envFiles =
+      directory === undefined
+        ? []
+        : loadableNames(directory, selected).map(({ name, isUncertain }) => ({
+            target: path.join(directory, name),
+            isUncertain,
+          }));
+    return [{ target: file, isUncertain: false }, ...envFiles].flatMap(
+      ({ target, isUncertain }) => {
+        const schema = target === newSchema?.file ? newSchema.schema : schemaText(target);
+        return schema === undefined || isDisabled(schema)
+          ? []
+          : [{ file: target, schema, isUncertain }];
+      },
+    );
+  };
+  // One `@currentEnv` counts for all files, also from an import. The files that it selects can
+  // have more imports and more values, so the next round has at least as many environments.
+  let selected: ReadonlyArray<string> | undefined = [];
+  for (;;) {
+    const known: ReadonlyArray<string> | undefined = selected;
+    const result = withPossibleImports(entries, (entry) => load(entry, known));
+    selected = selectedEnvironments(result.flatMap(({ files }) => files));
+    if (known === undefined || selected?.length === known.length) {
+      return result;
+    }
+  }
+}
+
 /** A file that varlock can load. */
-export interface PossibleFile extends SchemaText {
+export interface PossibleFile extends LoadableFile {
   /** Whether only an `@import` brings it. */
   isImport: boolean;
 }
 
-/** The files that varlock can load for `entries`, also with their imports. */
-export function possibleFiles(entries: ReadonlyArray<PossibleEntry>): Array<PossibleFile> {
-  const files = new Map<string, PossibleFile>();
+/**
+ * The files that varlock can load for `entries`, also with their imports. `newSchema` is a
+ * schema that is not written yet.
+ */
+export function possibleFiles(
+  entries: ReadonlyArray<PossibleEntry>,
+  newSchema?: SchemaText,
+): Array<PossibleFile> {
+  const possible = new Map<string, PossibleFile>();
   // `entries` are first in the result. For a file that varlock also imports, those count.
-  for (const { isImport = false, ...entry } of withPossibleImports(entries)) {
-    for (const { file, schema } of filesOfEntry(entry)) {
-      files.set(file, files.get(file) ?? { file, schema, isImport });
+  for (const { entry, files } of loadableEntries(entries, newSchema)) {
+    for (const file of files) {
+      const known = possible.get(file.file);
+      possible.set(file.file, known ?? { ...file, isImport: entry.isImport ?? false });
     }
   }
-  return [...files.values()];
+  return [...possible.values()];
 }
 
 /**
@@ -256,8 +339,8 @@ export function possibleFiles(entries: ReadonlyArray<PossibleEntry>): Array<Poss
  * varlock loads only for one environment, such as `.env.production`.
  */
 export function possibleEnvironmentFiles(entries: ReadonlyArray<PossibleEntry>): Array<string> {
-  const files = withPossibleImports(entries).flatMap((entry) =>
-    entry.directory === undefined ? [] : filesOfEntry(entry),
+  const files = loadableEntries(entries).flatMap((loadable) =>
+    loadable.entry.directory === undefined ? [] : loadable.files,
   );
   return files.flatMap(({ file }) => {
     const environment = environmentOf(path.basename(file));
@@ -482,8 +565,8 @@ export async function readEnvFiles(
     file: path.join(cwd, name),
     isImport: isExample,
   }));
-  const replaced = possibleFiles(entries).flatMap(({ file, schema, isImport }) =>
-    replacedFiles(cwd, displayRelative(file, cwd), schema, isImport ? 'import' : 'load'),
+  const replaced = possibleFiles(entries).flatMap((file) =>
+    replacedFiles(cwd, displayRelative(file.file, cwd), file),
   );
   const read = await withTemporaryDirectory(async (directory) =>
     replaced.length > 0

@@ -512,12 +512,14 @@ export function varlockRangeWarning(
 /**
  * A warning when the installed varlock is outside the range that Vite+
  * supports. `addCommand` gives the exact command that adds varlock, and runs
- * only for a warning. Without it, the warning has `addVarlockHint()`.
+ * only for a warning. Without it, the warning has `addVarlockHint()`. `app` is the
+ * directory of the package, when the user is in another one.
  */
 export async function varlockVersionWarning(
   installed: string,
   addCommand?: () => Promise<string>,
   range: string = supportedVarlockRange(),
+  app?: string,
 ): Promise<string | undefined> {
   try {
     if (range === '*' || installed === 'unknown' || satisfies(installed, range)) {
@@ -528,7 +530,8 @@ export async function varlockVersionWarning(
     return undefined;
   }
   const add = addCommand === undefined ? addVarlockHint() : `\`${await addCommand()}\``;
-  return `varlock ${installed} is installed, but this version of Vite+ supports varlock ${range}. Run ${add}.`;
+  const [place, there] = app === undefined ? ['', ''] : [`In ${app}, `, ' there'];
+  return `${place}varlock ${installed} is installed, but this version of Vite+ supports varlock ${range}. Run ${add}${there}.`;
 }
 
 /** varlock telemetry is opt-out. Vite+ turns it off unless the user set the variable. */

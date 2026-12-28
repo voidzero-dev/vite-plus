@@ -139,18 +139,16 @@ export function typesFileState(
 }
 
 /**
- * Why varlock must not load the env file `name` with `text`, a path from `cwd`, where
- * no schema is yet: a decorator in its header would replace a file of the user in this
- * `run`.
+ * Why varlock must not load the env file `name`, a path from `cwd`, where no schema is yet:
+ * a decorator in its header would replace a file of the user.
  */
 export function replacedFiles(
   cwd: string,
   name: string,
-  text: string,
-  run: 'load' | 'import',
+  { schema, isImport, isUncertain }: Omit<PossibleFile, 'file'>,
 ): Array<string> {
   const directory = path.dirname(path.join(cwd, name));
-  const state = typesFileState(directory, text, run);
+  const state = typesFileState(directory, schema, isImport ? 'import' : 'load');
   if (state.status === 'unreadable-path') {
     return [
       `${name}: \`${state.decorator}(...)\` can replace one of your files, because Vite+ cannot read its \`path\`. Use a plain \`path\`.`,
@@ -163,7 +161,10 @@ export function replacedFiles(
       ? `Remove it: ${DOTENV_SCHEMA_FILE} writes the types.`
       : `Change its \`path\`, for example to ${ownFile}.`;
     const target = displayRelative(path.resolve(directory, file), cwd);
-    return `${name}: \`${decorator}(...)\` would replace your ${target}. ${fix}`;
+    const effect = isUncertain
+      ? `can replace your ${target}, because Vite+ cannot tell which environment \`@currentEnv\` selects`
+      : `would replace your ${target}`;
+    return `${name}: \`${decorator}(...)\` ${effect}. ${fix}`;
   });
 }
 
@@ -175,10 +176,11 @@ export function replacementWarnings(
   cwd: string,
   files: ReadonlyArray<PossibleFile>,
 ): Array<string> {
-  const outputs = files.map(({ file, schema, isImport }) => {
+  const outputs = files.map(({ file, schema, isImport, isUncertain }) => {
     const run: GeneratorRun = isImport ? 'codegen-import' : 'codegen';
     const directory = path.dirname(file);
-    return { directory, name: displayRelative(file, cwd), run, schema, source: realPath(file) };
+    const name = displayRelative(file, cwd);
+    return { directory, name, run, schema, source: realPath(file), isUncertain };
   });
   const taken = outputs.flatMap(({ directory, run, schema }) =>
     outputPaths(directory, generatedOutputs(schema, run)),
@@ -189,7 +191,7 @@ export function replacementWarnings(
     const key = `${source}\0${target}`;
     return !known.has(key) && known.add(key).has(key);
   };
-  return outputs.flatMap(({ directory, name, run, schema, source }) => {
+  return outputs.flatMap(({ directory, name, run, schema, source, isUncertain }) => {
     const state = typesFileState(directory, schema, run, taken);
     if (state.status === 'unreadable-path') {
       if (!isNew(source, '')) {
@@ -206,9 +208,12 @@ export function replacementWarnings(
           )
         : [];
     const isSchema = name === DOTENV_SCHEMA_FILE;
-    return conflicts.map(
-      ({ decorator, file, ownFile, types }) =>
-        `${displayRelative(path.resolve(directory, file), cwd)} is your own file, but ${name} writes ${types ? 'the types' : 'code'} to it, so varlock replaces it each time it generates ${types ? 'them' : 'the code'}. Change the \`path\` of \`${decorator}(...)\` ${isSchema ? '' : 'there '}to ${ownFile}, then run \`vp dotenv init\` again.`,
-    );
+    return conflicts.map(({ decorator, file, ownFile, types }) => {
+      const target = displayRelative(path.resolve(directory, file), cwd);
+      const effect = isUncertain
+        ? 'when `@currentEnv` selects that environment, which Vite+ cannot tell'
+        : `so varlock replaces it each time it generates ${types ? 'them' : 'the code'}`;
+      return `${target} is your own file, but ${name} writes ${types ? 'the types' : 'code'} to it${isUncertain ? '' : ','} ${effect}. Change the \`path\` of \`${decorator}(...)\` ${isSchema ? '' : 'there '}to ${ownFile}, then run \`vp dotenv init\` again.`;
+    });
   });
 }

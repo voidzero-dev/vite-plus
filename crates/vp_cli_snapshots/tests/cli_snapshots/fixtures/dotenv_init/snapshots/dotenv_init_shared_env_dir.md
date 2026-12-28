@@ -61,15 +61,41 @@ export default defineConfig({ envDir: '\''../../env'\'' });
 '`
 
 
+## `vpt replace-file-content apps/web/package.json dependencies devDependencies`
+
+
 ## `cd workspace/env && vp dotenv init`
 
+the root has varlock now, but a production installation of the app alone would not have it
+
 ```
+Moved varlock from `devDependencies` to `dependencies` in ../apps/web/package.json, because built server code imports it at run time.
+Scope: all 2 workspace projects
+✓ Lockfile passes supply-chain policies (5 entries in <duration>)
+
+Done in <duration> using pnpm <version>
 pass: Created .env.schema with 2 items from .env and the source code
   public           VITE_API_URL, VITE_CODE_ONLY
   changed          env.d.ts, ../apps/web/tsconfig.json
 The `envDir` of ../apps/web/vite.config.ts is this directory, so the Vite commands there load this schema.
 pass: Found no errors in 2 config items (1 has a value), loaded from .env.schema, .env
 Review .env.schema. Items without a value there are optional. Mark those that the app needs `@required`, so that `vp dotenv check` finds a missing value.
+```
+
+## `vpt print-file apps/web/package.json`
+
+```
+{
+  "name": "web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vp build"
+  },
+  "dependencies": {
+    "varlock": "1.26.0"
+  }
+}
 ```
 
 ## `vpt print-file env/.env.schema`

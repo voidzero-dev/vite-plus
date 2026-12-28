@@ -113,9 +113,17 @@ export async function possibleApps(cwd: string): Promise<Array<string>> {
   return [...new Set([...above, ...searched.flatMap(directoriesWithConfig)])].toSorted();
 }
 
-/** Warn when the version of `varlock` is not one that Vite+ supports. */
-export async function warnForVersion({ version }: VarlockPackage, cwd: string): Promise<void> {
-  const warning = await varlockVersionWarning(version, async () => await installCommand(cwd));
+/**
+ * Warn when the version of `varlock` is not one that Vite+ supports. `app` names the package of
+ * `cwd` when it is another one than that of the working directory.
+ */
+export async function warnForVersion(
+  { version }: VarlockPackage,
+  cwd: string,
+  app?: string,
+): Promise<void> {
+  const addCommand = async () => await installCommand(cwd);
+  const warning = await varlockVersionWarning(version, addCommand, undefined, app);
   if (warning !== undefined) {
     warnMsg(warning);
   }

@@ -87,6 +87,32 @@ error: varlock would replace your files, so Vite+ created no schema:
   shared/.env.schema: `@generateTsTypes(...)` would replace your env.d.ts. Change its `path`, for example to ../env.varlock.d.ts.
 ```
 
+## `vpt rm .env.example`
+
+
+## `vpt write-file .env.default '# @currentEnv=$APP_ENV
+# @generateTsTypes(path=env.d.ts)
+# ---
+
+APP_ENV=default
+PORT=3000
+'`
+
+
+## `vp dotenv init`
+
+the schema would load .env.default as the env file of the environment
+
+**Exit code:** 1
+
+```
+error: varlock would replace your files, so Vite+ created no schema:
+  .env.default: `@generateTsTypes(...)` would replace your env.d.ts. Remove it: .env.schema writes the types.
+```
+
+## `vpt rm .env.default`
+
+
 ## `vpt stat-file .env.schema`
 
 no schema

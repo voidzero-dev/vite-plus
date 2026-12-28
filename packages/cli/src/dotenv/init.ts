@@ -186,8 +186,9 @@ async function ensureVarlockDependency(
 }
 
 /**
- * Install varlock for the project, and for those of `apps` that do not find it: their
- * code imports it too. The varlock that runs the commands, or `undefined` after an error.
+ * Install varlock for the project, and for those of `apps` that do not find it or that list
+ * it outside `dependencies`: their code imports it too. The varlock that runs the commands,
+ * or `undefined` after an error.
  */
 async function installVarlock({
   cwd,
@@ -206,18 +207,22 @@ async function installVarlock({
     await warnForVersion(varlock, project.directory);
   }
   for (const app of apps) {
-    // With pnpm, the varlock that this vite-plus finds is not one for the code of the app.
-    if (!onlyAppsHaveVarlock && reachesVarlock(app.directory)) {
-      continue;
-    }
     // The config of an app can be in a directory below its `package.json`.
     const owner = readProject(app.directory);
+    // A production installation of the app alone leaves out its `devDependencies`, also when the
+    // workspace root has varlock in its `dependencies`.
+    const field = varlockDependencyField(owner.packageJson);
+    const mustMove = field !== undefined && field !== 'dependencies';
+    // With pnpm, the varlock that this vite-plus finds is not one for the code of the app.
+    if (!onlyAppsHaveVarlock && !mustMove && reachesVarlock(app.directory)) {
+      continue;
+    }
     const name = displayRelative(packageDirectory(owner.directory), cwd);
     const installed = await ensureVarlockDependency(owner, name);
     if (installed === undefined) {
       return undefined;
     }
-    await warnForVersion(installed, owner.directory);
+    await warnForVersion(installed, owner.directory, name);
     varlock ??= installed;
   }
   return varlock;
@@ -735,19 +740,21 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
   const exampleFile = isAdapted ? undefined : chooseExampleFile(context, files);
   const example =
     exampleFile === undefined ? textInDraft : fs.readFileSync(path.join(cwd, exampleFile), 'utf8');
-  // The new schema keeps the other generators of its text, such as `@generatePythonEnv`.
-  const source = exampleFile ?? DOTENV_SCHEMA_FILE;
-  const imports = possibleFiles([{ file: path.join(cwd, source) }]).filter(
-    ({ isImport }) => isImport,
-  );
-  const replacedBySchema = [
-    ...replacedFiles(cwd, source, withoutViteDecorators(example), 'load'),
-    ...imports.flatMap(({ file, schema }) =>
-      replacedFiles(cwd, displayRelative(file, cwd), schema, 'import'),
-    ),
-  ];
+  // The new schema keeps the other generators of its text, such as `@generatePythonEnv`. Its
+  // `@currentEnv` can select any env file here, also the example file itself.
+  const schemaFile = path.join(cwd, DOTENV_SCHEMA_FILE);
+  const newFiles = possibleFiles(schemaEntries(cwd), {
+    file: schemaFile,
+    schema: withoutViteDecorators(example),
+  });
+  const replacedBySchema = newFiles.flatMap((newFile) => {
+    const { file } = newFile;
+    const name =
+      file === schemaFile ? (exampleFile ?? DOTENV_SCHEMA_FILE) : displayRelative(file, cwd);
+    return replacedFiles(cwd, name, newFile);
+  });
   if (replacedBySchema.length > 0) {
-    return reportNoSchema(REPLACES_FILES, replacedBySchema);
+    return reportNoSchema(REPLACES_FILES, [...new Set(replacedBySchema)]);
   }
   checkGit(context, files);
   const keys = itemNames(example);

@@ -193,6 +193,11 @@ function warningFor(file: string, change = '../env.varlock.d.ts'): string {
   return `env.d.ts is your own file, but ${file} writes the types to it, so varlock replaces it each time it generates them. Change the \`path\` of \`@generateTsTypes(...)\` there to ${change}, then run \`vp dotenv init\` again.`;
 }
 
+/** The warning about `env.d.ts` for `file`, when only varlock can tell whether it loads that one. */
+function uncertainWarningFor(file: string): string {
+  return `env.d.ts is your own file, but ${file} writes the types to it when \`@currentEnv\` selects that environment, which Vite+ cannot tell. Change the \`path\` of \`@generateTsTypes(...)\` there to env.varlock.d.ts, then run \`vp dotenv init\` again.`;
+}
+
 describe('the files that a load of the schema can replace', () => {
   beforeEach(() => {
     write('env.d.ts', '/// <reference types="vite/client" />\n');
@@ -245,6 +250,81 @@ describe('the files that a load of the schema can replace', () => {
     vi.stubEnv('APP_ENV', undefined);
     write('.env.local', 'APP_ENV="default"\n');
     expect(warnings()).toEqual([warningFor('.env.default', 'env.varlock.d.ts')]);
+  });
+
+  it.each([
+    ['a value that varlock computes', 'APP_ENV=$DEPLOY_ENV', '@currentEnv=$APP_ENV'],
+    ['a call in an env file', 'APP_ENV=', '@currentEnv=$APP_ENV', "APP_ENV=if(yes, 'default')\n"],
+    ['another form of the decorator', 'APP_ENV=dev', '@currentEnv=ref(APP_ENV)'],
+  ])('names each env file for %s', (_name, item, decorator, local = '') => {
+    write('.env.schema', `# ${decorator}\n# ---\nDEPLOY_ENV=\n${item}\n`);
+    write('.env.local', local);
+    write('.env.default', generator('path=env.d.ts'));
+    write('.env.old.local', generator('path=env.d.ts'));
+    write('.env.md', generator('path=env.d.ts'));
+    write('.env.staging', generator('path=env.d.ts'));
+    // varlock loads no file with such a name.
+    write('.env.example.docker', generator('path=env.d.ts'));
+    expect(warnings().toSorted()).toEqual([
+      uncertainWarningFor('.env.default'),
+      uncertainWarningFor('.env.md'),
+      uncertainWarningFor('.env.old.local'),
+      warningFor('.env.staging', 'env.varlock.d.ts'),
+    ]);
+  });
+
+  it.each([
+    ['md', '.env.md'],
+    // varlock takes the last part for a kind of file.
+    ['eu.default', '.env.eu.default'],
+    // `@type=string(toLowerCase=true)` can change the value.
+    ['Default', '.env.default'],
+  ])('names the env file that the environment %s selects: %s', (environment, file) => {
+    vi.stubEnv('APP_ENV', undefined);
+    write('.env.schema', `# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=${environment}\n`);
+    write(file, generator('path=env.d.ts'));
+    expect(warnings()).toEqual([warningFor(file, 'env.varlock.d.ts')]);
+    // The selected file can make the environment unknown.
+    write(file, `${generator('path=env.d.ts')}APP_ENV=$STAGE\n`);
+    expect(warnings()).toEqual([uncertainWarningFor(file)]);
+  });
+
+  it.each([
+    ['the schema of an import', './shared/', 'shared/.env.schema', '# @currentEnv=$APP_ENV\n'],
+    ['the value in an import', './shared/.env.base', 'shared/.env.base', ''],
+  ])('names the env file that %s selects', (_name, target, file, header) => {
+    const own = header === '' ? '@currentEnv=$APP_ENV ' : '';
+    vi.stubEnv('APP_ENV', undefined);
+    write('.env.schema', `# ${own}@import(${target})\n# ---\nPORT=\n`);
+    write(file, `${header}# @defaultRequired=false\n# ---\nAPP_ENV=default\n`);
+    write('.env.default', generator('path=env.d.ts'));
+    write('.env.example', generator('path=env.d.ts'));
+    expect(warnings()).toEqual([warningFor('.env.default', 'env.varlock.d.ts')]);
+  });
+
+  it('names a file that the selected env file imports', () => {
+    vi.stubEnv('APP_ENV', undefined);
+    write('.env.schema', '# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=default\n');
+    write('.env.default', '# @import(./shared/)\n# ---\nPORT=\n');
+    write('shared/.env.default', generator('path=../env.d.ts', 'executeWhenImported=true'));
+    expect(warnings()).toEqual([warningFor('shared/.env.default')]);
+  });
+
+  it('reads a schema that is not written yet', () => {
+    vi.stubEnv('APP_ENV', undefined);
+    const file = path.join(dir, '.env.schema');
+    const schema = '# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=default\n';
+    write('.env.default', generator('path=env.d.ts'));
+    for (const isDraft of [true, false]) {
+      expect(warnings()).toEqual([]);
+      expect(possibleFiles([{ file, directory: dir }], { file, schema })).toEqual([
+        expect.objectContaining({ file, schema }),
+        expect.objectContaining({ file: path.join(dir, '.env.default'), isImport: false }),
+      ]);
+      if (isDraft) {
+        fs.unlinkSync(file);
+      }
+    }
   });
 
   it('names a file that an env file of an import imports', () => {

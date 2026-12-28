@@ -460,6 +460,14 @@ describe('varlockVersionWarning', () => {
     );
     expect(await varlockVersionWarning('2.0.0', undefined, '^1.25.0')).toContain('varlock 2.0.0');
   });
+
+  it('names the app of a workspace', async () => {
+    expect(
+      await varlockVersionWarning('1.24.0', async () => 'vp add varlock', '^1.25.0', 'apps/web'),
+    ).toBe(
+      'In apps/web, varlock 1.24.0 is installed, but this version of Vite+ supports varlock ^1.25.0. Run `vp add varlock` there.',
+    );
+  });
 });
 
 describe('varlock dependency field', () => {
