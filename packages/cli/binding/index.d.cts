@@ -4781,11 +4781,14 @@ export declare function resolveNpmAuthorization(cwd: string, url: string): strin
 /** Resolve the npm registry for packages in `scope` (without `@`) from the npm config at `cwd`. */
 export declare function resolveNpmRegistry(cwd: string, scope?: string | undefined | null): string;
 
-/** Give the terminal the title back that it had before [`run`] changed it. */
+/** Give the terminal the title back that it had before `setTerminalTitle` changed it. */
 export declare function restoreTerminalTitle(): void;
 
-/** Restore the terminal title on Ctrl+C too. Node.js undoes this when JavaScript listens for SIGINT. */
-export declare function restoreTerminalTitleOnInterrupt(): void;
+/**
+ * Restore the terminal title when `signal` ("SIGINT" or "SIGTERM") ends the process, too. Call
+ * this only while nothing listens for the signal, because this replaces the handler of Node.js.
+ */
+export declare function restoreTerminalTitleOnSignal(signal: string): void;
 
 export interface RetainedImportPackage {
   packageDir: string;
@@ -4994,6 +4997,12 @@ export interface RunResult {
   /** The command for the launcher to run in its own process. */
   inProcessCommand?: InProcessCommand;
 }
+
+/**
+ * Show the project of `directory` and `vp <args>` in the terminal title. Returns whether the
+ * title changed.
+ */
+export declare function setTerminalTitle(directory: string, args: Array<string>): boolean;
 
 /**
  * Whether a tip after `vp <command> <args>` can print. The rules for all optional

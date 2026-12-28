@@ -9,7 +9,6 @@ mod handler;
 mod help;
 mod lifecycle_env;
 mod resolver;
-mod title;
 mod types;
 
 use std::{borrow::Cow, env, ffi::OsStr, sync::Arc};
@@ -84,9 +83,6 @@ async fn execute_direct_subcommand(
         AppTarget::CurrentDir(workspace_root) => (cwd, workspace_root, false),
     };
     let cwd = &cwd;
-    if subcommand.runs_in_launcher() {
-        title::set(cwd, raw_args);
-    }
     // Older global CLIs pass an empty spelling after handling the note.
     let note = if bare_dev && raw_subcommand == Some("dev") {
         let invocation_dir = options.as_ref().and_then(|opts| opts.invocation_dir.as_deref());
@@ -542,9 +538,6 @@ pub async fn main(
             .await
         }
         CLIArgs::ViteTask(command) => {
-            if matches!(command, vt::Command::Run(_)) {
-                title::set(&cwd, &args_vec);
-            }
             execute_vite_task_command(command, cwd, options).await.map(Outcome::Exit)
         }
         CLIArgs::PackageManager(pm) => {

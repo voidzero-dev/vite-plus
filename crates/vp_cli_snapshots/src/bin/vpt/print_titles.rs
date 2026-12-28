@@ -1,11 +1,12 @@
 use std::{
     fs::File,
-    io::Read,
-    os::unix::process::ExitStatusExt,
+    io::{self, Read},
+    os::unix::process::{CommandExt, ExitStatusExt},
     process::{Command, Stdio},
 };
 
 use nix::{
+    libc,
     pty::openpty,
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -14,30 +15,44 @@ use nix::{
 const SEQUENCES: [(&str, &str); 3] =
     [("\x1b[22;0t", "save"), ("\x1b[23;0t", "restore"), ("\x1b]0;", "set")];
 
-/// print-titles [--interrupt-after <text>] -- <command> [args...]
+/// print-titles [--signal-after <signal> <text>] -- <command> [args...]
 ///
 /// Run a command in its own terminal and print how it changes the title, because a
-/// snapshot shows only the screen. `--interrupt-after` sends SIGINT to the command
-/// once it prints the text.
+/// snapshot shows only the screen. `--signal-after` sends the signal to the command once
+/// it prints the text.
 pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut interrupt_after, command) = match args {
+    let (mut signal_after, command) = match args {
         [separator, command @ ..] if separator == "--" => (None, command),
-        [option, text, separator, command @ ..]
-            if option == "--interrupt-after" && separator == "--" =>
+        [option, signal, text, separator, command @ ..]
+            if option == "--signal-after" && separator == "--" =>
         {
-            (Some(text), command)
+            (Some((signal.parse::<Signal>()?, text)), command)
         }
-        _ => return Err("Usage: vpt print-titles [--interrupt-after <text>] -- <command>".into()),
+        _ => {
+            return Err(
+                "Usage: vpt print-titles [--signal-after <signal> <text>] -- <command>".into()
+            );
+        }
     };
     let [program, args @ ..] = command else { return Err("missing command".into()) };
 
     let pty = openpty(None, None)?;
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .stdin(Stdio::from(pty.slave.try_clone()?))
         .stdout(Stdio::from(pty.slave.try_clone()?))
-        .stderr(Stdio::from(pty.slave))
-        .spawn()?;
+        .stderr(Stdio::from(pty.slave));
+    // A shell needs a controlling terminal to run background jobs.
+    // SAFETY: `login_tty` only makes system calls, on a file descriptor that is open.
+    unsafe {
+        command.pre_exec(|| match libc::login_tty(libc::STDIN_FILENO) {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        });
+    }
+    let mut child = command.spawn()?;
+    drop(command);
 
     let mut terminal = File::from(pty.master);
     let mut output = Vec::new();
@@ -45,9 +60,11 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     // Linux reports an error and not the end of the file when the command is gone.
     while let Ok(length @ 1..) = terminal.read(&mut chunk) {
         output.extend_from_slice(&chunk[..length]);
-        if interrupt_after.is_some_and(|text| String::from_utf8_lossy(&output).contains(text)) {
-            interrupt_after = None;
-            kill(Pid::from_raw(child.id().try_into()?), Signal::SIGINT)?;
+        if let Some((signal, text)) = signal_after
+            && String::from_utf8_lossy(&output).contains(text)
+        {
+            signal_after = None;
+            kill(Pid::from_raw(child.id().try_into()?), signal)?;
         }
     }
 

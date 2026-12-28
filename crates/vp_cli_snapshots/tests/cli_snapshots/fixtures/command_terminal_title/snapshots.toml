@@ -6,8 +6,31 @@ skip-platforms = ["windows"]
 comment = "The terminal title shows the package and the command, and the previous title comes back at the end."
 steps = [
   { argv = ["vpt", "print-titles", "--", "vp", "build"], cwd = "apps/web" },
-  { argv = ["vpt", "print-titles", "--", "vp", "build", "apps/web"], comment = "The root for Vite selects the package." },
-  { argv = ["vpt", "print-titles", "--interrupt-after", "Local", "--", "vp", "dev"], cwd = "apps/web", timeout = 25000, comment = "Vite handles Ctrl+C and then sends itself the signal again." },
+  { argv = ["vpt", "print-titles", "--", "vp", "build", "--mode", "staging", "apps/web"], comment = "The root for Vite selects the package." },
   { argv = ["vpt", "print-titles", "--", "vp", "run", "build:web"], comment = "The command in the task does not change the title." },
+  { argv = ["vpt", "print-titles", "--", "vp", "run", "--dry-run", "--json", "build:web"], comment = "A title would break the JSON." },
   { argv = ["vpt", "print-titles", "--", "vp", "build", "apps/web"], envs = [["CI", "1"]], comment = "CI has no title to change." },
 ]
+
+[[case]]
+name = "command_terminal_title_signals"
+vp = ["local", "global"]
+requires-js-build = true
+skip-platforms = ["windows"]
+comment = "The previous title comes back when a signal ends the command."
+steps = [
+  { argv = ["vpt", "print-titles", "--signal-after", "SIGINT", "Local", "--", "vp", "dev"], cwd = "apps/web", timeout = 25000, comment = "Vite handles Ctrl+C and then sends itself the signal again." },
+  { argv = ["vpt", "print-titles", "--signal-after", "SIGTERM", "built in", "--", "vp", "build", "--watch"], cwd = "apps/web", timeout = 25000 },
+  { argv = ["vpt", "print-titles", "--signal-after", "SIGTERM", "Rebuilt in", "--", "vp", "pack", "src/index.js", "--watch"], cwd = "apps/web", timeout = 25000 },
+  { argv = ["vpt", "print-titles", "--signal-after", "SIGINT", "Local", "--", "vp", "dev", "apps/web"], envs = [["NODE_OPTIONS", "--import=./report-signal.mjs"]], timeout = 25000, comment = "A preload that listens for the signal still runs once." },
+  ["vpt", "print-file", "signals.log"],
+]
+
+[[case]]
+name = "command_terminal_title_background"
+vp = ["local", "global"]
+requires-js-build = true
+requires = ["bash"]
+skip-platforms = ["windows"]
+comment = "A background job leaves the title to the command in the foreground."
+steps = [["vpt", "print-titles", "--", "bash", "-c", "set -m; vp build apps/web & wait"]]

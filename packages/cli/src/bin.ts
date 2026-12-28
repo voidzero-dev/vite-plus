@@ -19,8 +19,9 @@ import type { InProcessCommand, JsNearestConfigContext } from '../binding/index.
 import {
   ensureBlockingStdio,
   restoreTerminalTitle,
-  restoreTerminalTitleOnInterrupt,
+  restoreTerminalTitleOnSignal,
   run,
+  setTerminalTitle,
 } from '../binding/index.js';
 import { maybePrintCommandHelp } from './help.ts';
 import { applyToolInitConfigToViteConfig, inspectInitCommand } from './init-config.ts';
@@ -30,7 +31,7 @@ import { fmt } from './resolve-fmt.ts';
 import { lint } from './resolve-lint.ts';
 import { pack } from './resolve-pack.ts';
 import { test } from './resolve-test.ts';
-import { vite } from './resolve-vite.ts';
+import { resolveViteRoot, vite } from './resolve-vite.ts';
 import { initSlowConfigNote } from './slow-config-note.ts';
 import { errorMessage } from './utils/error.ts';
 import { globalCliFixedDir, invocationDir } from './utils/invocation-dir.ts';
@@ -105,6 +106,25 @@ async function shareNearestConfig(
   return undefined;
 }
 
+function restoreTitleOnSignal(event: string | symbol): void {
+  if ((event === 'SIGINT' || event === 'SIGTERM') && process.listenerCount(event) === 0) {
+    restoreTerminalTitleOnSignal(event);
+  }
+}
+
+/** Show the package around `directory` and the command in the terminal title until the end. */
+function showTerminalTitle(directory: string): void {
+  if (!isMainThread || !setTerminalTitle(directory, args)) {
+    return;
+  }
+  process.on('exit', restoreTerminalTitle);
+  // These signals can end Node.js without an `exit` event. That includes a signal that Vite or
+  // a preload sends again after its cleanup, so wait until no JavaScript listens for it.
+  restoreTitleOnSignal('SIGINT');
+  restoreTitleOnSignal('SIGTERM');
+  process.on('removeListener', restoreTitleOnSignal);
+}
+
 /**
  * Run Vite, Vitest, or the pack entry in this process, as its own command
  * would run. The launcher's process ID is then the tool's, so a signal to it
@@ -132,6 +152,10 @@ async function runInProcess(command: InProcessCommand): Promise<void> {
   if (command.note) {
     noteMsg(command.note);
   }
+  const isVite = ['build', 'dev', 'preview'].includes(args[0]);
+  showTerminalTitle(
+    isVite ? resolveViteRoot({ cwd: command.cwd, args: command.args.slice(1) }) : command.cwd,
+  );
   await import(pathToFileURL(command.entry).href);
 }
 
@@ -240,14 +264,6 @@ if (maybePrintCommandHelp(args)) {
   await import('./staged/bin.js');
 } else {
   // All other commands — delegate to Rust core via NAPI binding
-  process.on('exit', restoreTerminalTitle);
-  // On Ctrl+C, Vite stops listening, cleans up, and sends itself the signal again.
-  // That ends Node.js without an `exit` event.
-  process.on('removeListener', (event) => {
-    if (event === 'SIGINT' && process.listenerCount('SIGINT') === 0) {
-      restoreTerminalTitleOnInterrupt();
-    }
-  });
   let inProcessCommand: InProcessCommand | undefined;
   try {
     const initInspection = inspectInitCommand(command, args.slice(1));
@@ -258,6 +274,9 @@ if (maybePrintCommandHelp(args)) {
       process.exit(0);
     }
 
+    if (command === 'run') {
+      showTerminalTitle(process.cwd());
+    }
     const result = await run({
       nodeExecPath: process.execPath,
       lint: checkTool(lint),
