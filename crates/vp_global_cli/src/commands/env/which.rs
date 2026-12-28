@@ -138,17 +138,8 @@ async fn locate_npm_link_binary(tool: &str) -> Result<AbsolutePathBuf, Error> {
 async fn locate_npm_link_binary(tool: &str) -> Result<AbsolutePathBuf, Error> {
     let cmd_path = get_bin_dir()?.join(format!("{tool}.cmd"));
     let content = tokio::fs::read_to_string(&cmd_path).await?;
-    let mut lines = content.lines();
-    let source = match (lines.next(), lines.next(), lines.next(), lines.next()) {
-        (Some("@echo off"), Some(line), Some("exit /b %ERRORLEVEL%"), None)
-            if line.starts_with('"') && line.ends_with("\" %*") =>
-        {
-            &line[1..line.len() - "\" %*".len()]
-        }
-        _ => {
-            return Err(Error::Other(format!("Invalid npm link wrapper for {tool}").into()));
-        }
-    };
+    let source = shim::dispatch::npm_wrapper_source(&content)
+        .ok_or_else(|| Error::Other(format!("Invalid npm link wrapper for {tool}").into()))?;
 
     AbsolutePathBuf::new(std::path::PathBuf::from(source))
         .ok_or_else(|| Error::Other(format!("Invalid npm link target for {tool}").into()))

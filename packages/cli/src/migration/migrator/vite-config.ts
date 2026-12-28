@@ -116,6 +116,15 @@ import {
   LINT_STAGED_OTHER_CONFIG_FILES,
   infoMigration,
   warnMigration,
+  safeRealpath,
+  isExistingDirectory,
+  isDynamicShellPath,
+  isAsciiLetter,
+  isAllAsciiDigits,
+  isEnvAssignment,
+  isShellCommandFlag,
+  commandBaseName,
+  matchesCommandName,
 } from './shared.ts';
 
 const SVELTE_RUNE_GLOBALS = {
@@ -322,14 +331,6 @@ export function tryConfigImports(
   } catch {
     // CommonJS allows a top-level return that the import scan rejects.
     return [];
-  }
-}
-
-function safeRealpath(targetPath: string): string {
-  try {
-    return fs.realpathSync.native(targetPath);
-  } catch {
-    return path.resolve(targetPath);
   }
 }
 
@@ -1547,14 +1548,6 @@ function isExistingFile(filePath: string): boolean {
   }
 }
 
-function isExistingDirectory(dirPath: string): boolean {
-  try {
-    return fs.statSync(dirPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 function getPackageJsonForDir(
   dir: string,
   scriptContext?: WorkspaceScriptContext,
@@ -2228,60 +2221,6 @@ function viteConfigReferencesJsonFile(
     visited,
     0,
   );
-}
-
-function isAsciiLetter(code: number): boolean {
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
-function isAsciiDigit(code: number): boolean {
-  return code >= 48 && code <= 57;
-}
-
-function isEnvAssignment(token: string): boolean {
-  const eqIndex = token.indexOf('=');
-  if (eqIndex <= 0) {
-    return false;
-  }
-  const first = token.charCodeAt(0);
-  if (!isAsciiLetter(first) && first !== 95) {
-    return false;
-  }
-  for (let i = 1; i < eqIndex; i++) {
-    const code = token.charCodeAt(i);
-    if (!isAsciiLetter(code) && !isAsciiDigit(code) && code !== 95) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function isShellCommandFlag(arg: string): boolean {
-  if (arg.length < 2 || arg[0] !== '-' || !arg.endsWith('c')) {
-    return false;
-  }
-  for (let i = 1; i < arg.length; i++) {
-    const code = arg.charCodeAt(i);
-    if (code < 97 || code > 122) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function commandBaseName(command: string): string {
-  const normalized = command.replaceAll('\\', '/');
-  const slashIndex = normalized.lastIndexOf('/');
-  return slashIndex === -1 ? normalized : normalized.slice(slashIndex + 1);
-}
-
-function matchesCommandName(token: string, name: string): boolean {
-  const base = commandBaseName(token);
-  return base === name || base === `${name}.cmd` || base === `${name}.exe`;
-}
-
-function isDynamicShellPath(value: string): boolean {
-  return value.includes('$') || value.includes('%') || value.includes('`');
 }
 
 function configArgMatchesTarget(
@@ -3166,18 +3105,6 @@ function evaluateVpRunInvocation(
     }
   }
   return false;
-}
-
-function isAllAsciiDigits(value: string): boolean {
-  if (value.length === 0) {
-    return false;
-  }
-  for (let i = 0; i < value.length; i++) {
-    if (!isAsciiDigit(value.charCodeAt(i))) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function scanFallbackShellSegments(script: string): Array<Array<string>> {
