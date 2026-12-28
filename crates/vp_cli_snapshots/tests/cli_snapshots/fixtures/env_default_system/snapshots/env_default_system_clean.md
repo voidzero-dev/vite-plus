@@ -21,7 +21,7 @@ Without a release index, the global CLI runs on the highest version.
 ## `vpt write-file $VP_HOME/js_runtime/node/24.24.0/node.exe `
 
 
-## `vpt write-file $VP_HOME/bins/tool.json '{ "name": "tool", "package": "tool", "version": "1.0.0", "nodeVersion": "18.20.8" }'`
+## `vpt write-file $VP_HOME/packages/tool.json '{ "name": "tool", "version": "1.0.0", "platform": { "node": "18.20.8" }, "bins": ["tool"], "manager": "npm", "installedAt": "2026-01-01T00:00:00Z" }'`
 
 A global package runs on the Node.js version of its installation.
 
