@@ -10,18 +10,25 @@ import { getVpCommand, runCommand, runCommandSilently } from '../utils/command.t
 import { errorCode, errorMessage } from '../utils/error.ts';
 import type { JsonObject } from '../utils/json-value.ts';
 import { editJsonFile } from '../utils/json.ts';
-import { displayRelative } from '../utils/path.ts';
+import { displayRelative, isSamePath } from '../utils/path.ts';
 import { errorMsg, log, passMsg } from '../utils/terminal.ts';
 import { changedItems } from './changed-values.ts';
 import { reportLoad, withSummary } from './check.ts';
 import { namesInCode } from './code-names.ts';
 import type { EnvFiles, EnvFileValues, RunVarlock } from './env-files.ts';
-import { environmentsOf, findEnvFiles, readEnvFiles, withoutSourceLines } from './env-files.ts';
+import {
+  environmentsOf,
+  findEnvFiles,
+  possibleFiles,
+  readEnvFiles,
+  withoutSourceLines,
+} from './env-files.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import {
   availableTypesFile,
   isUserFile,
   replacedFiles,
+  replacementWarnings,
   sourceOfTypesFile,
   typesFileState,
 } from './generated-files.ts';
@@ -50,14 +57,21 @@ import type { Project } from './project.ts';
 import {
   appDirectory,
   clientPrefixes,
+  hasAdaptedSchema,
   layoutProblem,
   otherFramework,
+  ownerOf,
+  readOtherProjects,
   readProject,
+  typesFilesFor,
+  unreadableDirectory,
 } from './project.ts';
 import {
+  importDecorator,
   importsSchema,
   isPublicByDefault,
   setsCurrentEnv,
+  typesDecorator,
   withoutViteDecorators,
 } from './schema-header.ts';
 import { itemNames } from './schema-items.ts';
@@ -65,6 +79,7 @@ import {
   installArgs,
   installCommand,
   isWorkspaceRoot,
+  possibleApps,
   usesBun,
   varlockCommand,
   warnForVersion,
@@ -74,10 +89,15 @@ import type { VarlockPackage } from './varlock.ts';
 import {
   DOTENV_SCHEMA_FILE,
   findVarlockPackage,
+  hasDotenvSchema,
   loadGraphArgs,
   moveVarlockToDependencies,
   otherLoadPaths,
+  packageDirectory,
+  reachesVarlock,
+  schemaEntries,
   varlockDependencyField,
+  varlockRoot,
   vpCommandLine,
   withVarlockDefaults,
 } from './varlock.ts';
@@ -87,6 +107,15 @@ import { unloadedSchema } from './vite-config.ts';
 interface InitContext {
   cwd: string;
   project: Project;
+  /** The other projects whose `envDir` is `cwd`. */
+  apps: ReadonlyArray<Project>;
+  /**
+   * Whether only `apps` have varlock, because neither `cwd` nor a directory above it has
+   * a `package.json`, as with one `.env` above `frontend` and `backend`.
+   */
+  onlyAppsHaveVarlock: boolean;
+  /** The Vite configs of those whose `envDir` Vite+ cannot read. */
+  unknownApps: ReadonlyArray<string>;
   /** Whether the project is the root of a workspace, whose packages have their own schemas. */
   isWorkspaceRoot: boolean;
   /** Run the varlock of the project and keep its output. */
@@ -99,17 +128,18 @@ const ADD_ITEMS =
 
 /**
  * Make `package.json` in `directory` list varlock in `dependencies`, and install
- * it. Built server code imports varlock at run time.
+ * it. Built server code imports varlock at run time. `app` names the directory of
+ * another project than the one of the working directory.
  *
  * - Not listed (also when only a workspace root has it): `vp add` at the
  *   range that this vite-plus supports.
  * - Listed in `devDependencies` or `optionalDependencies`: moved, with its
  *   range, because `vp add` keeps it there with bun and Yarn.
  */
-async function ensureVarlockDependency({
-  directory,
-  packageJson,
-}: Project): Promise<VarlockPackage | undefined> {
+async function ensureVarlockDependency(
+  { directory, packageJson }: Project,
+  app?: string,
+): Promise<VarlockPackage | undefined> {
   const packageJsonPath = path.join(directory, 'package.json');
   const field = varlockDependencyField(packageJson);
   const installed = findVarlockPackage(directory);
@@ -119,11 +149,12 @@ async function ensureVarlockDependency({
   let vpArgs = ['install'];
   if (field === undefined) {
     vpArgs = await installArgs(directory);
-    log(`Adding varlock to the project dependencies (\`${vpCommandLine(vpArgs)}\`).`);
+    const target = app === undefined ? 'project dependencies' : `dependencies of ${app}`;
+    log(`Adding varlock to the ${target} (\`${vpCommandLine(vpArgs)}\`).`);
   } else if (field !== 'dependencies') {
     editJsonFile<JsonObject>(packageJsonPath, (json) => moveVarlockToDependencies(json, field));
     log(
-      `Moved varlock from \`${field}\` to \`dependencies\` in package.json, because built server code imports it at run time.`,
+      `Moved varlock from \`${field}\` to \`dependencies\` in ${path.posix.join(app ?? '', 'package.json')}, because built server code imports it at run time.`,
     );
   }
   const { exitCode } = await runCommand({
@@ -133,13 +164,50 @@ async function ensureVarlockDependency({
   });
   if (exitCode !== 0) {
     errorMsg(
-      `Could not install varlock. Run \`${vpCommandLine(vpArgs)}\`, then \`vp dotenv init\` again.`,
+      `Could not install varlock. Run \`${vpCommandLine(vpArgs)}\`${app === undefined ? '' : ` in ${app}`}, then \`vp dotenv init\` again.`,
     );
     return undefined;
   }
   const varlock = findVarlockPackage(directory);
   if (varlock === undefined) {
     errorMsg(`varlock is not installed in ${directory} after \`${vpCommandLine(vpArgs)}\`.`);
+  }
+  return varlock;
+}
+
+/**
+ * Install varlock for the project, and for those of `apps` that do not find it: their
+ * code imports it too. The varlock that runs the commands, or `undefined` after an error.
+ */
+async function installVarlock({
+  cwd,
+  project,
+  apps,
+  onlyAppsHaveVarlock,
+}: Pick<InitContext, 'cwd' | 'project' | 'apps' | 'onlyAppsHaveVarlock'>): Promise<
+  VarlockPackage | undefined
+> {
+  let varlock: VarlockPackage | undefined;
+  if (!onlyAppsHaveVarlock) {
+    varlock = await ensureVarlockDependency(project);
+    if (varlock === undefined) {
+      return undefined;
+    }
+    await warnForVersion(varlock, project.directory);
+  }
+  for (const app of apps) {
+    // With pnpm, the varlock that this vite-plus finds is not one for the code of the app.
+    if (!onlyAppsHaveVarlock && reachesVarlock(app.directory)) {
+      continue;
+    }
+    // The config of an app can be in a directory below its `package.json`.
+    const owner = readProject(app.directory);
+    const installed = await ensureVarlockDependency(owner, displayRelative(owner.directory, cwd));
+    if (installed === undefined) {
+      return undefined;
+    }
+    await warnForVersion(installed, owner.directory);
+    varlock ??= installed;
   }
   return varlock;
 }
@@ -178,25 +246,46 @@ function printOutput({ stdout, stderr }: RunCommandResult): void {
 
 const TYPES_FILE = 'env.d.ts';
 
-/** The file for the types of `ENV` in the app at `cwd`: `env.d.ts`, unless the app has a use for it. */
-function availableDefaultTypesFile(cwd: string): string {
-  const isTaken =
-    isUserFile(path.join(cwd, TYPES_FILE)) || sourceOfTypesFile(cwd, TYPES_FILE) !== undefined;
-  return isTaken ? availableTypesFile(cwd, TYPES_FILE) : TYPES_FILE;
+/** A file for the types of `ENV`, as a path from `cwd`. */
+interface DefaultTypesFile {
+  file: string;
+  /** Why it is not an `env.d.ts`, when the app has a use for that one. */
+  note: string | undefined;
 }
 
-/** The file for the types in a new schema. The report says why it has another name. */
-function chooseTypesFile({ cwd, report }: InitContext): string {
-  const file = availableDefaultTypesFile(cwd);
-  const source = sourceOfTypesFile(cwd, TYPES_FILE);
-  if (isUserFile(path.join(cwd, TYPES_FILE))) {
-    report.notes.push(`Kept your ${TYPES_FILE}: varlock writes the types to ${file}.`);
-  } else if (source !== undefined) {
-    report.notes.push(
-      `varlock writes the types to ${file}, because TypeScript skips an ${TYPES_FILE} next to ${source}.`,
-    );
+/**
+ * The directories for the types of `ENV`: `cwd`, and each app that does not find the same
+ * varlock as `cwd`. The types extend those of varlock, so TypeScript must find the one that
+ * the code imports from the directory of the file.
+ */
+function typesDirectories({ cwd, apps, onlyAppsHaveVarlock }: InitContext): Array<string> {
+  const directories = apps.map(({ directory }) => directory);
+  if (onlyAppsHaveVarlock) {
+    return directories;
   }
-  return file;
+  const varlock = varlockRoot(cwd);
+  return [cwd, ...directories.filter((directory) => varlockRoot(directory) !== varlock)];
+}
+
+/** The file for the types of `ENV` in each of `directories`. */
+function defaultTypesFiles(
+  cwd: string,
+  directories: ReadonlyArray<string>,
+): Array<DefaultTypesFile> {
+  return directories.map((directory) => {
+    const name = (file: string) => displayRelative(path.join(directory, file), cwd);
+    const source = sourceOfTypesFile(directory, TYPES_FILE);
+    if (!isUserFile(path.join(directory, TYPES_FILE)) && source === undefined) {
+      return { file: name(TYPES_FILE), note: undefined };
+    }
+    const file = name(availableTypesFile(directory, TYPES_FILE));
+    return {
+      file,
+      note: isUserFile(path.join(directory, TYPES_FILE))
+        ? `Kept your ${name(TYPES_FILE)}: varlock writes the types to ${file}.`
+        : `varlock writes the types to ${file}, because TypeScript skips an ${TYPES_FILE} next to ${source}.`,
+    };
+  });
 }
 
 /**
@@ -228,14 +317,18 @@ function workspaceRoot(directory: string): string | null {
   }
 }
 
-/** Keep the formatter away from `typesFile`, because varlock writes it again on every load. */
+/**
+ * Keep the formatter away from `typesFile`, a file of the project in `directory`, because
+ * varlock writes it again on every load.
+ */
 function setUpFormatter(
-  { cwd, project, report }: InitContext,
+  { cwd, report }: InitContext,
   typesFile: string,
+  directory: string,
   unloaded: UnloadedSchema | undefined,
 ): void {
-  const root = workspaceRoot(project.directory);
-  const result = ignoreInFormatter(cwd, typesFile, project.directory, root);
+  const root = workspaceRoot(directory);
+  const result = ignoreInFormatter(cwd, typesFile, directory, root);
   const oxfmt = missingOxfmtIgnore(cwd, typesFile);
   // The warning below already names this entry when the Vite config imports the config of `oxfmt`.
   const isNamed =
@@ -253,7 +346,7 @@ function setUpFormatter(
     return;
   }
   // The next `init` adds the pattern to the config that the user then has.
-  if (unloaded?.needsVitePlusConfig === true && root === project.directory) {
+  if (unloaded?.needsVitePlusConfig === true && root === directory) {
     return;
   }
   if (result.status === 'no-config') {
@@ -278,36 +371,78 @@ function setUpFormatter(
   }
 }
 
+/** Add `file`, which has the types of `ENV`, to the type check of the app in `directory`. */
+function setUpTypeCheck(context: InitContext, file: string, directory: string): void {
+  const { cwd, project, apps, report } = context;
+  const others = directory === project.directory ? apps.map((app) => app.directory) : [];
+  const tsconfig = includeInTsconfig(cwd, file, directory, others);
+  if (tsconfig.status === 'none') {
+    // The Vite config of an app can be in a directory below its `package.json`.
+    const owner = packageDirectory(directory);
+    if (!isSamePath(owner, directory) && !isSamePath(owner, project.directory)) {
+      setUpTypeCheck(context, file, owner);
+    }
+  } else if (tsconfig.status === 'added') {
+    report.changed.push(tsconfig.tsconfig);
+  } else if (tsconfig.status === 'other-packages') {
+    report.notes.push(
+      `The code of another package gets the types of \`ENV\` when its tsconfig includes ${file}.`,
+    );
+  } else if (tsconfig.status === 'manual') {
+    const entries = tsconfig.entries.map(
+      (entry) => `"${entry.file}" to \`${entry.key}\` in ${entry.tsconfig}`,
+    );
+    report.warnings.push(
+      `Add ${entries.join(', or ')}, so that TypeScript has the types of \`ENV\`.`,
+    );
+  } else if (tsconfig.status === 'unreadable') {
+    report.warnings.push(
+      `Make sure that ${tsconfig.tsconfig} includes ${tsconfig.file}, so that TypeScript has the types of \`ENV\`. Vite+ cannot read all files in its \`extends\`.`,
+    );
+  } else if (tsconfig.status === 'no-include') {
+    const entries = tsconfig.entries.map(
+      ({ include, tsconfig: name }) =>
+        `to [${include.map((entry) => JSON.stringify(entry)).join(', ')}] in ${name}`,
+    );
+    report.warnings.push(
+      `Set \`include\` ${entries.join(', or ')}, so that TypeScript has the types of \`ENV\`. Without an \`include\`, it does not look at that file.`,
+    );
+  } else if (tsconfig.status === 'excluded') {
+    report.warnings.push(
+      `The entry "${tsconfig.entry}" of \`exclude\` in ${tsconfig.tsconfig} covers ${file}. Change it, so that TypeScript has the types of \`ENV\`.`,
+    );
+  }
+}
+
 /** Set up `typesFiles`, which varlock wrote: in the type check, not in the formatter. */
 function setUpTypes(
   context: InitContext,
   typesFiles: ReadonlyArray<string>,
-  unloaded: UnloadedSchema | undefined,
+  unloaded: UnloadedProjects,
 ): void {
-  const { cwd, project, report } = context;
-  for (const file of typesFiles) {
+  const { cwd, project, apps, report } = context;
+  const written = typesFiles.filter((file) => {
     const typesFile = path.resolve(cwd, file);
-    if (!fs.existsSync(typesFile) || isUserFile(typesFile)) {
+    const isWritten = fs.existsSync(typesFile) && !isUserFile(typesFile);
+    if (!isWritten) {
       report.warnings.push(
         `varlock did not write ${file}. Run \`vp exec varlock codegen\` to see why, then run \`vp dotenv init\` again.`,
       );
-      continue;
     }
-    const tsconfig = includeInTsconfig(cwd, file, project.directory);
-    if (tsconfig.status === 'added') {
-      report.changed.push(tsconfig.tsconfig);
-    } else if (tsconfig.status === 'manual') {
-      report.warnings.push(
-        tsconfig.key === undefined
-          ? `Make sure that ${tsconfig.tsconfig} includes ${tsconfig.file}, so that TypeScript has the types of \`ENV\`. Vite+ cannot read all files in its \`extends\`.`
-          : `Add "${tsconfig.file}" to \`${tsconfig.key}\` in ${tsconfig.tsconfig}, so that TypeScript has the types of \`ENV\`.`,
-      );
-    } else if (tsconfig.status === 'excluded') {
-      report.warnings.push(
-        `The entry "${tsconfig.entry}" of \`exclude\` in ${tsconfig.tsconfig} covers ${file}. Change it, so that TypeScript has the types of \`ENV\`.`,
-      );
+    return isWritten;
+  });
+  // The tsconfig of an app can extend the one of the project, which gets the entry first.
+  for (const { directory } of [project, ...apps]) {
+    for (const file of typesFilesFor(context, typesFiles, directory)) {
+      if (written.includes(file)) {
+        setUpTypeCheck(context, file, directory);
+      }
     }
-    setUpFormatter(context, file, unloaded);
+  }
+  for (const file of written) {
+    const owner = ownerOf(context, file);
+    const app = apps.find(({ directory }) => directory === owner) ?? project;
+    setUpFormatter(context, file, app.directory, unloaded.get(app));
   }
 }
 
@@ -317,14 +452,65 @@ function visibleFiles(cwd: string, names: ReadonlyArray<string>): Array<string> 
   return ignored === undefined ? [] : names.filter((name) => !ignored.has(name));
 }
 
-/** Why the Vite commands do not load the schema, in a project that has a use for them. */
-function unloadedByVite(context: InitContext): UnloadedSchema | undefined {
-  const { cwd, project } = context;
-  // Another framework, or the packages of a workspace, have a use for it
-  // without a Vite config. A root that is an app itself needs the config.
-  const isForPackages = context.isWorkspaceRoot && !fs.existsSync(path.join(cwd, 'index.html'));
-  const isUsed = isForPackages || otherFramework(project) !== undefined;
-  return project.config === undefined && isUsed ? undefined : unloadedSchema(cwd, project.config);
+/** Why the Vite commands do not load the schema, for each project where they do not. */
+type UnloadedProjects = ReadonlyMap<Project, UnloadedSchema>;
+
+/** Whether `directory` is an app itself, and not only the directory with the env files of one. */
+function hasPage(directory: string): boolean {
+  return fs.existsSync(path.join(directory, 'index.html'));
+}
+
+/**
+ * Whether the schema in `cwd` can be for the Vite commands of the project itself. In another
+ * directory of it, the schema can be only for the other projects whose `envDir` is `cwd`.
+ */
+function isForProject(context: InitContext): boolean {
+  const { cwd, project, apps, unknownApps } = context;
+  const isForOthers = apps.length > 0 || (context.isWorkspaceRoot && unknownApps.length > 0);
+  return !isForOthers || hasPage(cwd) || isSamePath(appDirectory(cwd, project), project.directory);
+}
+
+/** Whether the project has a use for a schema that its Vite commands load. */
+function usesVite(context: InitContext): boolean {
+  const { cwd, project, apps } = context;
+  if (project.config !== undefined) {
+    return isForProject(context);
+  }
+  // Another framework, or the other packages, have a use for the schema without a
+  // Vite config. A directory that is an app itself needs the config.
+  const isForPackages = (context.isWorkspaceRoot || apps.length > 0) && !hasPage(cwd);
+  return !isForPackages && otherFramework(project) === undefined;
+}
+
+/** The projects that have a use for the schema, but whose Vite commands do not load it. */
+function unloadedByVite(context: InitContext): UnloadedProjects {
+  const { cwd, project, apps } = context;
+  const projects = usesVite(context) ? [project, ...apps] : apps;
+  const unloaded = new Map<Project, UnloadedSchema>();
+  for (const app of projects) {
+    const reason = unloadedSchema(cwd, app.config);
+    if (reason !== undefined) {
+      unloaded.set(app, reason);
+    }
+  }
+  return unloaded;
+}
+
+/** `clientPrefixes` for the project and the apps that read the env files here. */
+function allClientPrefixes(
+  { project, apps }: InitContext,
+  variables: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  // The header has only the first prefix. A project that is no app itself has the default
+  // one, also when it lists the packages of the apps or has scripts that start them.
+  // Another framework does not read the `envDir`.
+  const isApp =
+    hasPage(project.directory) ||
+    otherFramework(project) !== undefined ||
+    (project.config?.envPrefixes.length ?? 0) > 0;
+  const viteApps = apps.filter((app) => otherFramework(app) === undefined);
+  const projects = isApp ? [project, ...viteApps, ...apps] : [...viteApps, ...apps, project];
+  return [...new Set(projects.flatMap((app) => clientPrefixes(app, variables)))];
 }
 
 /** Say when Git ignores the schema, or has the files with local values. */
@@ -363,22 +549,31 @@ function reportTrackedSecrets(
   report.warnings.push(...trackedSecretsWarning(files, keys));
 }
 
-/** Say when the Vite commands or the framework do not load the schema, which then checks nothing there. */
+/** Say when the Vite commands or a framework do not load the schema, which then checks nothing there. */
 function reportUnloaded(
-  { project, report }: InitContext,
-  unloaded: UnloadedSchema | undefined,
+  { cwd, project, apps, report }: InitContext,
+  unloaded: UnloadedProjects,
 ): void {
-  const framework = otherFramework(project);
-  if (framework !== undefined) {
+  for (const app of [project, ...apps]) {
+    const framework = otherFramework(app);
+    if (framework === undefined) {
+      continue;
+    }
     const { name, command, integration } = framework;
+    const isProject = app === project;
+    const place = isProject ? '' : ` in ${displayRelative(app.directory, cwd)}`;
+    // Only the Vite commands find a schema through the `envDir`.
+    const start = isProject
+      ? 'Start'
+      : `Add a ${DOTENV_SCHEMA_FILE} there with \`# ${importDecorator(displayRelative(cwd, app.directory))}\`, then start`;
     report.warnings.push(
-      `${name} does not read the Vite config, so it does not load this schema. Start it with \`vp dotenv exec -- ${command}\`, or add ${integration}.`,
+      `${name}${place} does not read the Vite config, so it does not load this schema. ${start} it with \`vp dotenv exec -- ${command}\`, or add ${integration}.`,
     );
   }
-  if (unloaded !== undefined) {
-    const next = unloaded.needsVitePlusConfig ? ' Then run `vp dotenv init` again.' : '';
+  for (const { reason, fix, needsVitePlusConfig } of unloaded.values()) {
+    const next = needsVitePlusConfig ? ' Then run `vp dotenv init` again.' : '';
     report.warnings.push(
-      `\`vp dev\`, \`vp build\`, \`vp preview\`, and \`vp test\` do not load this schema, because ${unloaded.reason}. ${unloaded.fix}${next}`,
+      `\`vp dev\`, \`vp build\`, \`vp preview\`, and \`vp test\` do not load this schema, because ${reason}. ${fix}${next}`,
     );
   }
 }
@@ -452,15 +647,24 @@ function chooseExampleFile(
 }
 
 /** Say when the Vite config can have another directory for the schema. `layoutProblem` knows a clear one. */
-function reportUnknownDirectory({ cwd, project, report }: InitContext): void {
-  const { file, integration } = project.config ?? {};
-  if (
-    file !== undefined &&
-    integration?.state === 'unknown' &&
-    (integration.option === 'envDir' || integration.option === 'root')
-  ) {
+function reportUnknownDirectory(context: InitContext): void {
+  const { cwd, project, report } = context;
+  const option = unreadableDirectory(project);
+  if (project.config !== undefined && option !== undefined && isForProject(context)) {
     report.warnings.push(
-      `\`vp dotenv init\` cannot read \`${integration.option}\` in ${displayRelative(file, cwd)}. If it is another directory, delete ${DOTENV_SCHEMA_FILE} here, and run \`vp dotenv init\` there.`,
+      `\`vp dotenv init\` cannot read \`${option}\` in ${displayRelative(project.config.file, cwd)}. If it is another directory, delete ${DOTENV_SCHEMA_FILE} here, and run \`vp dotenv init\` there.`,
+    );
+  }
+}
+
+/** Say when the new schema can miss the variables of an app whose `envDir` Vite+ cannot read. */
+function reportUnknownApps(context: InitContext): void {
+  const { cwd, project, unknownApps, isWorkspaceRoot: isRoot, report } = context;
+  // The directory of an app with its own config is not the `envDir` of another one.
+  if (unknownApps.length > 0 && (isRoot || project.config === undefined)) {
+    const configs = unknownApps.map((file) => displayRelative(file, cwd));
+    report.notes.push(
+      `\`vp dotenv init\` cannot read the \`envDir\` of ${listed(configs)}. If it is this directory, add the variables that only the code there reads to ${DOTENV_SCHEMA_FILE}.`,
     );
   }
 }
@@ -483,7 +687,7 @@ function reportNoSchema(reason: string, details: ReadonlyArray<string>): number 
 
 /** Create the schema. `draft` is the one that a `varlock init` of the user left, if any. */
 async function createSchema(context: InitContext, draft: string | undefined): Promise<number> {
-  const { cwd, project, report, varlock } = context;
+  const { cwd, project, apps, report, varlock } = context;
   const files = findEnvFiles(cwd);
   const env = await readEnvFiles(cwd, files, varlock);
   if (env.replaced.length > 0) {
@@ -500,27 +704,44 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
     exampleFile === undefined ? textInDraft : fs.readFileSync(path.join(cwd, exampleFile), 'utf8');
   // The new schema keeps the other generators of its text, such as `@generatePythonEnv`.
   const source = exampleFile ?? DOTENV_SCHEMA_FILE;
-  const replacedBySchema = replacedFiles(cwd, source, withoutViteDecorators(example), 'load');
+  const imports = possibleFiles([{ file: path.join(cwd, source) }]).filter(
+    ({ isImport }) => isImport,
+  );
+  const replacedBySchema = [
+    ...replacedFiles(cwd, source, withoutViteDecorators(example), 'load'),
+    ...imports.flatMap(({ file, schema }) =>
+      replacedFiles(cwd, displayRelative(file, cwd), schema, 'import'),
+    ),
+  ];
   if (replacedBySchema.length > 0) {
     return reportNoSchema(REPLACES_FILES, replacedBySchema);
   }
   checkGit(context, files);
   const keys = itemNames(example);
   // An example file has each variable of the project.
-  const inCode = keys.length > 0 ? [] : await namesInCode(cwd, appDirectory(cwd, project), varlock);
+  const directories = [appDirectory(cwd, project), ...apps.map(({ directory }) => directory)];
+  const inCode =
+    keys.length > 0 ? { names: [], skipped: [] } : await namesInCode(cwd, directories, varlock);
   if (inCode === undefined) {
     report.warnings.push(
       'varlock cannot look for variables in the code, so the schema has only those of the env files.',
     );
+  } else if (inCode.skipped.length > 0) {
+    const skipped = inCode.skipped.map((directory) => displayRelative(directory, cwd));
+    report.notes.push(
+      `varlock does not look for variables in ${listed(skipped)}. Add those that only the code there reads to ${DOTENV_SCHEMA_FILE}.`,
+    );
   }
   const inFiles = [...env.values.keys(), ...env.examples.keys()];
-  const names = [...new Set([...inFiles, ...(inCode ?? [])])];
-  const publicPrefixes = clientPrefixes(project, [...keys, ...names]);
+  const names = [...new Set([...inFiles, ...(inCode?.names ?? [])])];
+  const publicPrefixes = allClientPrefixes(context, [...keys, ...names]);
   const [publicPrefix] = publicPrefixes;
   const clientApp = publicPrefix !== undefined;
-  const typesFile = chooseTypesFile(context);
+  const newTypesFiles = defaultTypesFiles(cwd, typesDirectories(context));
+  const typesFiles = newTypesFiles.map(({ file }) => file);
+  report.notes.push(...newTypesFiles.flatMap(({ note }) => note ?? []));
   const { schema, ...created } = newSchema({
-    typesFile,
+    typesFiles,
     publicPrefixes,
     example,
     names,
@@ -540,7 +761,7 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
 
   const load = await trackChanges(
     context,
-    [typesFile],
+    typesFiles,
     async () => await loadNewSchema(context, environmentsOf(files)),
   );
   const { result, summary, graph, ofEnvironments } = load;
@@ -560,8 +781,8 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
   if (clientApp) {
     await reportChangedValues(context, load, env);
   }
-  const unloaded = clientApp ? unloadedByVite(context) : undefined;
-  setUpTypes(context, [typesFile], unloaded);
+  const unloaded: UnloadedProjects = clientApp ? unloadedByVite(context) : new Map();
+  setUpTypes(context, typesFiles, unloaded);
   reportUnloaded(context, unloaded);
   if (clientApp) {
     reportUnknownDirectory(context);
@@ -589,13 +810,37 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
     );
   }
   report.notes.push(...selectionNote(files, schema, clientApp));
-  if (context.isWorkspaceRoot) {
+  if (inCode !== undefined && keys.length === 0) {
+    reportUnknownApps(context);
+  }
+  const configs = apps.flatMap(({ config }) =>
+    config !== undefined && unloadedSchema(cwd, config) === undefined ? [config] : [],
+  );
+  // Vite+ cannot tell where a config such as `mergeConfig(...)` comes from.
+  const [loading, unclear] = [true, false].map((isKnown) =>
+    configs.flatMap(({ file, exported }) =>
+      (exported.kind === 'define-config' && exported.module === 'vite-plus') === isKnown
+        ? [displayRelative(file, cwd)]
+        : [],
+    ),
+  );
+  if (loading.length > 0) {
+    report.notes.push(
+      `The \`envDir\` of ${listed(loading)} is this directory, so the Vite commands there load this schema.`,
+    );
+  }
+  if (unclear.length > 0) {
+    report.notes.push(
+      `The \`envDir\` of ${listed(unclear)} is this directory. The Vite commands there load this schema if the config comes from \`defineConfig\` of \`vite-plus\`.`,
+    );
+  }
+  if (context.isWorkspaceRoot && apps.length === 0) {
     report.notes.push(
       `A package of this workspace loads this schema when its own ${DOTENV_SCHEMA_FILE} imports it with \`@import\`, or when the \`envDir\` of its Vite config is this directory.`,
     );
   }
 
-  const isFromCode = inCode?.some((name) => !inFiles.includes(name)) ?? false;
+  const isFromCode = inCode?.names.some((name) => !inFiles.includes(name)) ?? false;
   passMsg(createdMessage(exposures.length, files, isFromCode));
   const { rows, notes } = describeExposures(exposures, publicPrefix);
   printReport({ ...report, notes: [...notes, ...report.notes] }, rows);
@@ -611,30 +856,35 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
   return 0;
 }
 
-/** Say why Vite+ does not write the types of an existing `schema`. */
-function reportMissingTypes({ cwd, report }: InitContext, schema: string): void {
-  const types = typesFileState(cwd, schema);
-  if (types.status === 'user-file') {
-    // `varlock codegen` would replace the file.
-    for (const { decorator, file, ownFile, types: isTypes } of types.conflicts) {
-      report.warnings.push(
-        `${file} is your own file, but ${DOTENV_SCHEMA_FILE} writes ${isTypes ? 'the types' : 'code'} to it, so each command that loads the schema replaces it. Change the \`path\` of \`${decorator}(...)\` to ${ownFile}, then run \`vp dotenv init\` again.`,
-      );
-    }
-  } else if (types.status === 'unreadable-path') {
-    report.warnings.push(
-      `\`vp dotenv init\` cannot read the \`path\` of \`${types.decorator}(...)\` in ${DOTENV_SCHEMA_FILE}, so it did not write that file, which can be one of yours. Use a plain \`path\`, then run \`vp dotenv init\` again.`,
-    );
-  } else if (types.status !== 'generated') {
-    report.notes.push(
-      `${DOTENV_SCHEMA_FILE} writes no types for \`ENV\`. To get them, add \`# @generateTsTypes(path=${availableDefaultTypesFile(cwd)}, importMetaEnv=none)\` to its header, then run \`vp dotenv init\` again.`,
-    );
+/**
+ * Say when the schema writes no types, or none for the project or an app that needs its own,
+ * such as a new one.
+ */
+function reportNoTypes(context: InitContext, typesFiles: ReadonlyArray<string>): void {
+  const { cwd, apps, onlyAppsHaveVarlock, report } = context;
+  const hasTypes = typesFiles.length > 0;
+  const own = !onlyAppsHaveVarlock && isForProject(context) ? [cwd] : [];
+  const others = [...own, ...apps.map(({ directory }) => directory)].filter(
+    (directory) => typesFilesFor(context, typesFiles, directory).length === 0,
+  );
+  if (hasTypes && others.length === 0) {
+    return;
   }
+  const directories = hasTypes ? others : typesDirectories(context);
+  const lines = defaultTypesFiles(cwd, directories).map(
+    ({ file }) => `\`# ${typesDecorator(file)}\``,
+  );
+  const place = hasTypes
+    ? ` in ${listed(others.map((directory) => displayRelative(directory, cwd) || 'this directory'))}`
+    : '';
+  report.notes.push(
+    `${DOTENV_SCHEMA_FILE} writes no types for \`ENV\`${place}. To get them, add ${listed(lines)} to its header, then run \`vp dotenv init\` again.`,
+  );
 }
 
 /** Set up the project for the existing `schema`, and point out what Vite+ would set differently. */
 async function setUpSchema(context: InitContext, schema: string): Promise<number> {
-  const { cwd, project, report } = context;
+  const { cwd, report } = context;
   const files = findEnvFiles(cwd);
   const keys = itemNames(schema);
   await setUpBun(context);
@@ -645,15 +895,23 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
     log(ADD_ITEMS);
     return 0;
   }
-  const [publicPrefix] = clientPrefixes(project, keys);
+  const [publicPrefix] = allClientPrefixes(context, keys);
   const clientApp = publicPrefix !== undefined;
-  const unloaded = clientApp ? unloadedByVite(context) : undefined;
+  const unloaded: UnloadedProjects = clientApp ? unloadedByVite(context) : new Map();
   const types = typesFileState(cwd, schema);
-  if (types.status === 'generated') {
+  // `varlock codegen` and each load also write the files of the env files and the imports.
+  const replacements = replacementWarnings(cwd, possibleFiles(schemaEntries(cwd)));
+  const typesFiles =
+    types.status === 'generated' && replacements.length === 0 ? types.typesFiles : [];
+  report.warnings.push(...replacements);
+  if (replacements.length === 0) {
+    reportNoTypes(context, typesFiles);
+  }
+  if (typesFiles.length > 0) {
     // `codegen` reads the schema without values, which this machine may not have.
     const result = await trackChanges(
       context,
-      types.typesFiles,
+      typesFiles,
       async () => await context.varlock(['codegen']),
     );
     if (result.exitCode !== 0) {
@@ -661,8 +919,8 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
       errorMsg(`varlock cannot write the types of ${DOTENV_SCHEMA_FILE}.`);
       return 1;
     }
-    setUpTypes(context, types.typesFiles, unloaded);
-    for (const file of types.typesFiles) {
+    setUpTypes(context, typesFiles, unloaded);
+    for (const file of typesFiles) {
       const source = sourceOfTypesFile(cwd, file);
       if (source !== undefined) {
         report.warnings.push(
@@ -670,8 +928,6 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
         );
       }
     }
-  } else {
-    reportMissingTypes(context, schema);
   }
   if (clientApp && isPublicByDefault(schema)) {
     report.warnings.push(
@@ -681,14 +937,17 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
   checkGit(context, files);
   reportUnloaded(context, unloaded);
   report.notes.push(...selectionNote(files, schema, clientApp));
+  const hasSetUp = [context.project, ...context.apps].some(
+    ({ directory }) => typesFilesFor(context, typesFiles, directory).length > 0,
+  );
   passMsg(
-    types.status === 'generated'
+    hasSetUp
       ? `Kept ${DOTENV_SCHEMA_FILE}, and set up the project for its types`
       : `Kept ${DOTENV_SCHEMA_FILE}`,
   );
   printReport(report);
   // The check would replace the file of the user that a warning names.
-  if (types.status !== 'user-file' && types.status !== 'unreadable-path') {
+  if (replacements.length === 0) {
     log('Run `vp dotenv check` to validate the values.');
   }
   return 0;
@@ -726,24 +985,30 @@ export async function runInit(cwd: string): Promise<number> {
     );
     return 1;
   }
-  const project = readProject(cwd);
   // A draft of `varlock init`, or the file of an earlier run that did not end.
   const isNew = original === undefined || isVarlockDraft(original);
-  const problem = isNew ? layoutProblem(cwd, project, findEnvFiles(cwd)) : undefined;
+  const hasSchema = isNew ? hasAdaptedSchema : hasDotenvSchema;
+  const project = readProject(cwd, hasSchema);
+  const { apps, unknown } = readOtherProjects(cwd, await possibleApps(cwd), hasSchema);
+  const problem = isNew ? layoutProblem(cwd, project, findEnvFiles(cwd), apps) : undefined;
   if (problem !== undefined) {
     errorMsg(problem);
     return 1;
   }
 
-  const varlock = await ensureVarlockDependency(project);
+  const onlyAppsHaveVarlock =
+    apps.length > 0 && !fs.existsSync(path.join(project.directory, 'package.json'));
+  const varlock = await installVarlock({ cwd, project, apps, onlyAppsHaveVarlock });
   if (varlock === undefined) {
     return 1;
   }
-  await warnForVersion(varlock, project.directory);
   const envs = withVarlockDefaults(process.env);
   const context: InitContext = {
     cwd,
     project,
+    apps,
+    onlyAppsHaveVarlock,
+    unknownApps: unknown,
     isWorkspaceRoot: await isWorkspaceRoot(project.directory),
     varlock: async (argv, without = []) =>
       await runCommandSilently(varlockCommand(varlock, argv, cwd, withoutVariables(envs, without))),

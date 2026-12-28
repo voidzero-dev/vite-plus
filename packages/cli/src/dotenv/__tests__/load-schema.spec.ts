@@ -3,12 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { loadEnv } from 'vite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { removeCopiedVariables } from '../copied-env.ts';
 import type { LoadedEnvGraph, LoadedEnvItem } from '../integration.ts';
 import { TEST_ENV_MARK } from '../integration.ts';
-import { requestLoad } from '../load-request.ts';
+import { currentLoadRequest, isResolvedText, requestLoad } from '../load-request.ts';
 import type { KeptEnv, LoadOptions } from '../load-schema.ts';
 import {
   keepInheritedEnv,
@@ -90,6 +90,9 @@ function titleGraph(value: LoadedEnvItem['value'], overrideKeys: Array<string> =
 /** The variable `TITLE` in the request of each load. */
 const textsInLoads = () => varlock.loads.map(({ variables: { TITLE } = {} }) => TITLE);
 
+/** The variables that the last load took for those of the user. */
+const variablesOfUser = () => currentLoadRequest()?.variables;
+
 describe('loadSchema', () => {
   it('loads again only for another mode or another schema', () => {
     load('production');
@@ -111,6 +114,90 @@ describe('loadSchema', () => {
     expect(varlock.loads).toHaveLength(1);
     load('staging');
     expect(varlock.loads.at(-1)).toEqual({ root, environment: 'staging' });
+  });
+
+  it('hides the `test.env` of a test project from the other ones, until the final load', () => {
+    vi.stubEnv('TITLE', 'of the shell');
+    userEnv = { ...process.env };
+    varlock.injectsEnv = true;
+    varlock.graph = {
+      config: { TITLE: { value: 'mock' }, ADDED: { value: 'mock' }, OTHER: { value: 'file' } },
+    };
+    const testEnv = { TITLE: 'mock', ADDED: 'mock' };
+    const hidden = { TITLE: 'of the shell', GONE: undefined, OTHER: 'file', ADDED: undefined };
+    load('test', { isProvisional: true, testEnv });
+    expect(variables()).toEqual(hidden);
+    load('test', { isProvisional: true, testEnv: { TITLE: 'of another project' } });
+    expect(variables()).toEqual(hidden);
+    load('test', { testEnv });
+    const shown = { ...hidden, ...testEnv };
+    expect(variables()).toEqual(shown);
+    // The variables of the root config are for all projects.
+    load('test', { isProvisional: true });
+    expect(variables()).toEqual(shown);
+    expect(varlock.loads).toHaveLength(1);
+  });
+
+  it('shows the text of a file in place of a hidden one', () => {
+    const directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-hidden-')));
+    onTestFinished(() => fs.rmSync(directory, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(directory, '.env.schema'), 'TITLE=\nADDED="default"\nOTHER=\n');
+    fs.writeFileSync(path.join(directory, '.env.test'), "TITLE=file\nOTHER=exec('get-other')\n");
+    varlock.injectsEnv = true;
+    varlock.graph = {
+      config: { TITLE: { value: 'mock' }, ADDED: { value: 'mock' }, OTHER: { value: 'mock' } },
+    };
+    const testEnv = { TITLE: 'mock', ADDED: 'mock', OTHER: 'mock' };
+    load('test', { root: directory, isProvisional: true, testEnv });
+    // Only varlock can run a function.
+    const { TITLE, ADDED, OTHER } = variables();
+    expect({ TITLE, ADDED, OTHER }).toEqual({ TITLE: 'file', ADDED: 'default', OTHER: undefined });
+    // A copy of `process.env` in another config then has them.
+    expect(isResolvedText('TITLE', 'file')).toBe(true);
+    load('test', { root: directory, testEnv });
+    expect(variables()).toMatchObject(testEnv);
+  });
+
+  it('does not take a text that it shows for one of the user', () => {
+    const directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-shown-')));
+    onTestFinished(() => fs.rmSync(directory, { recursive: true, force: true }));
+    // The file of the environment that `@currentEnv` selects, and not the one of the mode.
+    fs.writeFileSync(path.join(directory, '.env.schema'), 'ADDED="default"\nTITLE=\n');
+    fs.writeFileSync(path.join(directory, '.env.development'), 'TITLE=dev\n');
+    varlock.injectsEnv = true;
+    varlock.graph = {
+      config: {
+        STAGE: { value: 'development' },
+        ADDED: { value: 'mock' },
+        TITLE: { value: 'mock' },
+      },
+      basePath: directory,
+      sources: [{ path: '.env.schema' }, { path: '.env.development' }],
+      absentSourcePaths: ['.env.development.local'],
+    };
+    const testEnv = { ADDED: 'mock', TITLE: 'mock' };
+    load('test', { root: directory, isProvisional: true, testEnv });
+    expect(variables()).toMatchObject({ ADDED: 'default', TITLE: 'dev' });
+    // The next project has another schema with the same names.
+    load('test', { isProvisional: true });
+    expect(variablesOfUser()).toEqual({});
+    load('test', { root: directory, isProvisional: true, testEnv });
+    load('test', { root: directory, testEnv });
+    expect(variables()).toMatchObject(testEnv);
+    // A global setup sets the same text itself, and then builds the app.
+    vi.stubEnv('ADDED', 'default');
+    load('production', { root: directory });
+    expect(variablesOfUser()).toEqual({ ADDED: 'default' });
+  });
+
+  it('leaves the variables as they are when the load for a test project fails', () => {
+    varlock.injectsEnv = true;
+    varlock.graph = titleGraph('mock');
+    const testEnv = { TITLE: 'mock' };
+    load('test', { testEnv });
+    varlock.error = 'TITLE is invalid';
+    load('test', { root: path.join(root, 'app'), isProvisional: true, testEnv });
+    expect(variables()).toMatchObject(testEnv);
   });
 
   it('accepts a missing boot value in a build, unless the output has the values', () => {
@@ -1450,6 +1537,26 @@ describe('an env that vite.config.ts loaded with `varlock/auto-load`', () => {
     ]);
   });
 
+  it('gets the files of the mode below a command for another environment', () => {
+    fs.writeFileSync(path.join(directory, '.env.test'), 'A=1\n');
+    // `varlock/auto-load` takes the env of `vp dotenv exec --env development` as it is.
+    const graph = {
+      basePath: directory,
+      config: {},
+      sources: [{ path: '.env.schema' }],
+      absentSourcePaths: ['.env', '.env.local', '.env.development', '.env.development.local'],
+    };
+    varlock.adopt(graph);
+    load('test', { root: directory });
+    expect(varlock.loads).toEqual([{ root: directory, environment: 'test' }]);
+    expect(warnings).toEqual([expect.stringContaining('did not see the values of .env.test.')]);
+    // The schema has no file of the mode, and still another env.
+    fs.rmSync(path.join(directory, '.env.test'));
+    varlock.adopt(graph);
+    load('production', { root: directory });
+    expect(varlock.loads.slice(1)).toEqual([{ root: directory, environment: 'production' }]);
+  });
+
   it('gives `loadEnv` the resolved values', async () => {
     const { isAutoLoaded } = await import('../process-schema.ts');
     expect(isAutoLoaded()).toBe(false);
@@ -1479,11 +1586,32 @@ describe('an env that vite.config.ts loaded with `varlock/auto-load`', () => {
     expect(process.env.TITLE).toBe('of a file');
   });
 
+  it.each(['.env', '.env.local'])(
+    'stays, without a warning, when `@currentEnv` in %s selects the files',
+    (file) => {
+      fs.writeFileSync(path.join(directory, file), '# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=dev\n');
+      fs.writeFileSync(path.join(directory, '.env.production'), 'A=1\n');
+      varlock.adopt({
+        basePath: directory,
+        config: {},
+        sources: [{ path: '.env.schema' }, { path: file }],
+        absentSourcePaths: ['.env', '.env.local', '.env.dev', '.env.dev.local'].filter(
+          (name) => name !== file,
+        ),
+      });
+      load('production', { root: directory });
+      expect(varlock.loads).toEqual([]);
+      expect(warnings).toEqual([]);
+    },
+  );
+
   it('stays, without a warning, when `@currentEnv` selects the files', () => {
+    fs.writeFileSync(path.join(directory, '.env.schema'), '# @currentEnv=$APP_ENV\n# ---\n');
     fs.writeFileSync(path.join(directory, '.env.production'), 'A=1\n');
     varlock.adopt({
       basePath: directory,
       config: {},
+      sources: [{ path: '.env.schema' }],
       absentSourcePaths: ['.env.development', '.env.development.local'],
     });
     load('production', { root: directory });

@@ -36,6 +36,11 @@ export interface LoadRequest {
    */
   testEnv?: Readonly<NodeJS.ProcessEnv>;
   /**
+   * Whether `process.env` does not have the variables of `testEnv`. The config of
+   * another test project can copy `process.env`, and must not get those of this one.
+   */
+  hidesTestEnv?: boolean;
+  /**
    * In a test process, the variables that a global setup or a test set while
    * builds run, and that the values of this load replace. The tests get them
    * back when the build ends.
@@ -71,6 +76,27 @@ function textsOf(graph: LoadedEnvGraph, mode: string): ReadonlyMap<string, Reado
   return texts;
 }
 
+/** Record that `process.env` has `text` for the item `name` from a load, and not from the user. */
+function recordResolvedText(name: string, text: string): void {
+  const texts = (processState().resolvedTexts ??= new Map<string, Set<string>>());
+  texts.set(name, new Set([...(texts.get(name) ?? []), text]));
+}
+
+/**
+ * Record that `process.env` has `text` for the item `name` in place of the one that
+ * `test.env` sets, until `forgetShownText`.
+ */
+export function recordShownText(name: string, text: string): void {
+  recordResolvedText(name, text);
+  processState().loadedTexts.get(name)?.add(text);
+}
+
+/** Record that the item `name` has its text in `graph` again. A script can now set the other one. */
+export function forgetShownText(graph: LoadedEnvGraph, name: string): void {
+  const state = processState();
+  state.loadedTexts.set(name, new Set(state.textsOfGraphs?.get(graph)?.get(name)));
+}
+
 /** Record the texts of `graph`, and return them. */
 function addTexts(graph: LoadedEnvGraph, mode: string): ReadonlyMap<string, ReadonlySet<string>> {
   const state = processState();
@@ -79,6 +105,14 @@ function addTexts(graph: LoadedEnvGraph, mode: string): ReadonlyMap<string, Read
   state.textsOfGraphs.set(graph, texts);
   for (const [name, own] of texts) {
     state.loadedTexts.set(name, new Set([...(state.loadedTexts.get(name) ?? []), ...own]));
+  }
+  // `namesOfUser` leaves out those of `test.env`, which varlock did not resolve either.
+  const ofUser = new Set(graph.overrideKeys);
+  for (const [name, item] of Object.entries(injectedItems(graph))) {
+    const text = injectedText(item, graph.settings);
+    if (text !== undefined && !ofUser.has(name)) {
+      recordResolvedText(name, text);
+    }
   }
   state.textsOfUser ??= new Map();
   for (const name of namesOfUser(graph)) {
@@ -205,6 +239,11 @@ export function hasLoadedText(name: string, text: string): boolean {
 /** Whether the user gave the item `name` the value `text` in a load of this process. */
 export function isTextOfUser(name: string, text: string): boolean {
   return processState().textsOfUser?.get(name)?.has(text) === true;
+}
+
+/** Whether varlock resolved `text` for the item `name` in a load of this process, also an earlier one. */
+export function isResolvedText(name: string, text: string): boolean {
+  return processState().resolvedTexts?.get(name)?.has(text) === true;
 }
 
 /** Whether varlock took the variable `name` out of `process.env`, because its item has no value. */

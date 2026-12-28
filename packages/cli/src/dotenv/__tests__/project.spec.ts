@@ -8,9 +8,13 @@ import { findEnvFiles } from '../env-files.ts';
 import {
   appDirectory,
   clientPrefixes,
+  hasAdaptedSchema,
   layoutProblem,
   otherFramework,
+  ownerOf,
+  readOtherProjects,
   readProject,
+  typesFilesFor,
 } from '../project.ts';
 import { EXAMPLE_ITEM } from '../varlock-draft.ts';
 
@@ -142,7 +146,11 @@ function problemIn(cwd: string, config: string, files: Array<string> = []): stri
   for (const file of files) {
     fs.writeFileSync(path.join(directory, file), 'PORT=3000\n');
   }
-  return layoutProblem(directory, readProject(directory), findEnvFiles(directory));
+  return layoutProblem(
+    directory,
+    readProject(directory, hasAdaptedSchema),
+    findEnvFiles(directory),
+  );
 }
 
 describe('appDirectory', () => {
@@ -160,6 +168,16 @@ describe('appDirectory', () => {
     expect(appDirectory(directory, readProject(directory))).toBe(path.join(dir, expected));
   });
 });
+
+/** The problem of `init` in the root of an app with the `envDir` `env`. */
+function inRoot(action: string): string {
+  return `vite.config.ts reads its env files from env, so the Vite commands look for .env.schema there. ${action}, then run \`vp dotenv init\` in that directory.`;
+}
+
+/** The problem of `init` in the `envDir`, when the root has a draft. */
+function inEnvDir(action: string): string {
+  return `../.env.schema is a draft of \`varlock init\`, and the Vite commands load it in place of a schema here. ${action}, then run \`vp dotenv init\` again.`;
+}
 
 describe('layoutProblem', () => {
   it('accepts the package, and a directory with env files', () => {
@@ -188,8 +206,222 @@ describe('layoutProblem', () => {
     expect(problemIn(name, config)).toBeUndefined();
   });
 
+  it('does not take a draft of `varlock init` in the root for the place of the schema', () => {
+    const config = "{ envDir: 'env' }";
+    fs.writeFileSync(path.join(dir, '.env.schema'), EXAMPLE_ITEM);
+    expect(problemIn('.', config)).toBe(inRoot('Move the draft of `varlock init` there'));
+    expect(problemIn('env', config, ['.env'])).toBe(inEnvDir('Move it here'));
+    fs.writeFileSync(path.join(dir, 'env/.env.schema'), EXAMPLE_ITEM);
+    expect(problemIn('.', config)).toBe(inRoot('Delete the draft of `varlock init` here'));
+    expect(problemIn('env', config)).toBe(inEnvDir('Delete it'));
+    // The Vite commands load an adapted schema in the root.
+    fs.writeFileSync(path.join(dir, '.env.schema'), 'PORT=3000\n');
+    expect(problemIn('.', config)).toBeUndefined();
+  });
+
   it('names a directory with the name of an env file', () => {
     fs.mkdirSync(path.join(dir, '.env.d'));
     expect(problemIn('.', '{}')).toMatch(/^\.env\.d is a directory/);
+  });
+});
+
+/** Write an app in `name`, a directory of the workspace. */
+function writeApp(name: string, config: string): string {
+  const directory = path.join(dir, name);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'package.json'), '{}');
+  fs.writeFileSync(
+    path.join(directory, 'vite.config.ts'),
+    `import { defineConfig } from 'vite-plus';\nexport default defineConfig(${config});\n`,
+  );
+  return directory;
+}
+
+describe('readOtherProjects', () => {
+  it('finds the apps whose `envDir` is the directory', () => {
+    writePackageJson({ name: 'root' });
+    const env = path.join(dir, 'env');
+    fs.mkdirSync(env);
+    const web = writeApp('apps/web', "{ envDir: '../../env' }");
+    const admin = writeApp('apps/admin', "{ root: 'src', envDir: '../../../env' }");
+    const root = writeApp('apps/root', "{ envDir: '../..' }");
+    const own = writeApp('apps/own', '{}');
+    const dynamic = writeApp('apps/dynamic', '{ envDir: directory }');
+    const directories = [dir, web, admin, root, own, dynamic, path.join(dir, 'packages/none')];
+    const find = (cwd: string) => {
+      const { apps, unknown } = readOtherProjects(cwd, directories, hasAdaptedSchema);
+      return { apps: apps.map(({ directory }) => directory), unknown };
+    };
+    const unknown = [path.join(dynamic, 'vite.config.ts')];
+    expect(find(env)).toEqual({ apps: [web, admin], unknown });
+    expect(find(dir)).toEqual({ apps: [root], unknown });
+    expect(find(own)).toEqual({ apps: [], unknown });
+    // The schema in the root of an app wins, but not a draft.
+    fs.writeFileSync(path.join(web, '.env.schema'), EXAMPLE_ITEM);
+    expect(find(env).apps).toEqual([web, admin]);
+    const { apps } = readOtherProjects(env, directories, hasAdaptedSchema);
+    expect(layoutProblem(env, readProject(env), findEnvFiles(env), apps)).toMatch(
+      /^\.\.\/apps\/web\/\.env\.schema is a draft of `varlock init`.* Move it here, then/,
+    );
+    fs.writeFileSync(path.join(web, '.env.schema'), 'PORT=3000\n');
+    expect(find(env).apps).toEqual([admin]);
+  });
+
+  it('names the configs with an `envDir` that it cannot read, and no other ones', () => {
+    writePackageJson({ name: 'root' });
+    const returns = `(({ command }) => {
+  if (command === 'serve') {
+    return { envDir: '../..' };
+  }
+  return { envDir: '../..', base: '/app/' };
+})`;
+    const names = Object.entries({
+      'apps/spread': "{ ...base, envDir: '../..' }",
+      'apps/returns': returns,
+      'apps/root': "{ root: demo, envDir: '../../..' }",
+      // Without an `envDir`, the env files are those of the root of the app.
+      'packages/demo': '{ root: demo }',
+      'packages/base': '{ ...base }',
+    }).map(([name, config]) => writeApp(name, config));
+    expect(readOtherProjects(dir, names)).toEqual({
+      apps: [],
+      unknown: names.slice(0, 3).map((name) => path.join(name, 'vite.config.ts')),
+    });
+  });
+
+  it.each([
+    "defineConfig(mergeConfig(base, { envDir: '../..' }))",
+    "mergeConfig(base, { envDir: '../..' })",
+    "defineApp({ envDir: '../..' })",
+    'defineConfig(config)',
+    'defineConfig({ ...config, base })',
+  ])('names the config `%s`', (config) => {
+    writePackageJson({ name: 'root' });
+    const web = writeApp('apps/web', '{}');
+    const file = path.join(web, 'vite.config.ts');
+    fs.writeFileSync(
+      file,
+      `import { defineConfig, mergeConfig } from 'vite-plus';\nimport { base, defineApp } from '../../base.ts';\nconst config = { envDir: '../..' };\nexport default ${config};\n`,
+    );
+    expect(readOtherProjects(dir, [web])).toEqual({ apps: [], unknown: [file] });
+  });
+
+  it('is no reason for a schema in the root of an app with another `envDir`', () => {
+    writePackageJson({ name: 'root' });
+    const web = writeApp('apps/web', "{ envDir: '../..' }");
+    const problem = (config: string) => {
+      fs.writeFileSync(
+        path.join(dir, 'vite.config.ts'),
+        `import { defineConfig } from 'vite-plus';\nexport default defineConfig(${config});\n`,
+      );
+      const { apps } = readOtherProjects(dir, [web]);
+      expect(apps).toHaveLength(1);
+      return layoutProblem(dir, readProject(dir), findEnvFiles(dir), apps);
+    };
+    expect(problem("{ envDir: 'env' }")).toMatch(/^vite\.config\.ts reads its env files from env,/);
+    expect(problem('{}')).toBeUndefined();
+    // The Vite commands of this config never load a schema here.
+    expect(problem("{ root: 'site' }")).toBeUndefined();
+  });
+
+  it('accepts the `envDir` of an app, also without env files', () => {
+    writePackageJson({ name: 'root' });
+    const env = path.join(dir, 'env');
+    fs.mkdirSync(env);
+    const web = writeApp('apps/web', "{ envDir: '../../env' }");
+    const { apps } = readOtherProjects(env, [web]);
+    expect(layoutProblem(env, readProject(env), findEnvFiles(env))).toMatch(/^env has no package/);
+    expect(layoutProblem(env, readProject(env), findEnvFiles(env), apps)).toBeUndefined();
+  });
+});
+
+/** The files that each project with the env files of the directory `cwd` reads. */
+function filesOf(
+  typesFiles: Array<string>,
+  directories: Array<string>,
+  { cwd = '', onlyAppsHaveVarlock = false } = {},
+) {
+  const context = {
+    cwd: path.join(dir, cwd),
+    apps: directories.map((directory) => readProject(path.join(dir, directory))),
+    onlyAppsHaveVarlock,
+  };
+  // An app can be in a directory below its `package.json`.
+  for (const [index, app] of context.apps.entries()) {
+    app.directory = path.join(dir, directories[index]);
+  }
+  return ['', ...directories].map((directory) =>
+    typesFilesFor(context, typesFiles, path.join(dir, directory)),
+  );
+}
+
+/** Make packages, which have varlock when `hasVarlock` is true. */
+function writePackages(directories: Array<string>, hasVarlock = false) {
+  for (const directory of directories) {
+    const target = path.join(dir, directory, 'node_modules/varlock');
+    fs.mkdirSync(hasVarlock ? target : path.join(dir, directory), { recursive: true });
+    fs.writeFileSync(path.join(dir, directory, 'package.json'), '{}');
+    if (hasVarlock) {
+      fs.writeFileSync(path.join(target, 'package.json'), '{}');
+    }
+  }
+}
+
+describe('typesFilesFor', () => {
+  it('gives a file of one app to no other app that has its own', () => {
+    writePackages(['', 'apps/web', 'apps/admin']);
+    const [web, admin] = ['apps/web/src/env.ts', 'apps/admin/src/env.ts'];
+    const apps = ['apps/web', 'apps/admin'];
+    expect(filesOf([web, admin], apps)).toEqual([[web, admin], [web], [admin]]);
+    // One without its own reads the one that there is.
+    expect(filesOf([web], apps)).toEqual([[web], [web], [web]]);
+    // The package of the env files can have one for all.
+    expect(filesOf(['env.d.ts', admin], apps)).toEqual([
+      ['env.d.ts'],
+      ['env.d.ts'],
+      ['env.d.ts', admin],
+    ]);
+  });
+
+  it('knows a file for all in a package that only has the env files', () => {
+    writePackages(['', 'packages/env', 'apps/site']);
+    const options = { cwd: 'packages/env' };
+    const site = '../../apps/site/env.d.ts';
+    expect(filesOf(['env.d.ts', site], ['', 'apps/site'], options)).toEqual([
+      ['env.d.ts'],
+      ['env.d.ts'],
+      ['env.d.ts', site],
+    ]);
+    const context = { cwd: path.join(dir, 'packages/env'), apps: [readProject(dir)] };
+    expect(ownerOf(context, 'src/env.d.ts')).toBeUndefined();
+    expect(ownerOf(context, '../../src/env.d.ts')).toBeUndefined();
+    // Another package is no app any more, such as one that got its own schema.
+    expect(ownerOf(context, site)).toBe(path.join(dir, 'apps/site'));
+  });
+
+  it('gives a file to no app from where TypeScript does not find varlock', () => {
+    writePackages(['client', 'server', 'shop'], true);
+    const options = { onlyAppsHaveVarlock: true };
+    const files = ['env.d.ts', 'client/env.d.ts', 'shop/env.d.ts'];
+    expect(filesOf(files, ['client', 'server', 'shop/web'], options)).toEqual([
+      [],
+      ['client/env.d.ts'],
+      [],
+      // The package of the app has it.
+      ['shop/env.d.ts'],
+    ]);
+  });
+
+  it('gives a file to no app that has another copy of varlock', () => {
+    writePackages(['', 'client'], true);
+    writePackages(['client/admin', 'server']);
+    expect(filesOf(['env.d.ts'], ['client', 'server'])).toEqual([['env.d.ts'], [], ['env.d.ts']]);
+    const files = ['env.d.ts', 'client/env.d.ts'];
+    expect(filesOf(files, ['client', 'client/admin', 'server'])).toEqual([
+      ['env.d.ts'],
+      ['client/env.d.ts'],
+      ['client/env.d.ts'],
+      ['env.d.ts'],
+    ]);
   });
 });

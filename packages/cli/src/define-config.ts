@@ -32,7 +32,8 @@ import type { InlineConfig as VitestInlineConfig } from 'vitest/node';
 
 import { withConfigMetadataResolution } from './config-metadata.ts';
 import type { CreateTemplateEntry } from './create/org-manifest.ts';
-import { callConfig, recordTestEnv } from './dotenv/own-env.ts';
+import { callConfig } from './dotenv/own-env.ts';
+import { isTestRun, withTestEnvSources } from './dotenv/test-env-sources.ts';
 import type { DotenvOptions } from './dotenv/vite-plugin.ts';
 import { dotenvEntry, isDotenvEntry } from './dotenv/vite-plugin.ts';
 import type { PackUserConfig } from './pack.ts';
@@ -1170,34 +1171,35 @@ function injectPluginIntoProject(project: TestProjectConfiguration): TestProject
     const wrapped: UserProjectConfigFn = (env: ConfigEnv) => {
       const result = project(env);
       if (types.isPromise(result)) {
-        return result.then(injectIndependentProject);
+        return result.then(injectInlineProject);
       }
-      return injectIndependentProject(result);
+      return injectInlineProject(result);
     };
     return wrapped;
   }
   if (types.isPromise(project)) {
-    return project.then(injectIndependentProject);
+    return project.then(injectInlineProject);
   }
   if (typeof project === 'object' && project !== null) {
-    return injectIndependentProject(project);
+    return injectInlineProject(project);
   }
   return project;
 }
 
-function injectIndependentProject(
+function injectInlineProject(
   config: UserWorkspaceConfig & { extends?: string | boolean },
 ): UserWorkspaceConfig {
-  if (config.extends === false || typeof config.extends === 'string') {
-    return injectPlugin(config);
-  }
-  recordTestEnv(config.test?.env);
-  return config;
+  const isIndependent = config.extends === false || typeof config.extends === 'string';
+  return isIndependent ? injectPlugin(config) : recordTestEnv(config);
+}
+
+/** The `test.env` of a project can come from several configs. `vp test` needs to know which. */
+function recordTestEnv<T extends UserConfig | UserWorkspaceConfig>(config: T): T {
+  return isTestRun() ? withTestEnvSources(config) : config;
 }
 
 function injectPlugin<T extends UserConfig>(config: T): T {
-  recordTestEnv(config.test?.env);
-  const injected = injectPluginIntoInlineConfig(config);
+  const injected = injectPluginIntoInlineConfig(recordTestEnv(config));
   const projects = injected.test?.projects;
   if (!projects || projects.length === 0) {
     return injected;

@@ -55,6 +55,38 @@ error: varlock would replace your files, so Vite+ created no schema:
   .env: `@generateTsTypes(...)` would replace your env.d.ts. Remove it: .env.schema writes the types.
 ```
 
+## `vpt write-file .env 'PORT=4000
+'`
+
+
+## `vpt write-file .env.example '# @import(./shared/)
+# ---
+
+# @type=port
+PORT=3000
+'`
+
+
+## `vpt mkdir shared`
+
+
+## `vpt write-file shared/.env.schema '# @generateTsTypes(path=../env.d.ts, executeWhenImported=true)
+# ---
+API_KEY=
+'`
+
+
+## `vp dotenv init`
+
+the schema would keep the import, which writes the types too
+
+**Exit code:** 1
+
+```
+error: varlock would replace your files, so Vite+ created no schema:
+  shared/.env.schema: `@generateTsTypes(...)` would replace your env.d.ts. Change its `path`, for example to ../env.varlock.d.ts.
+```
+
 ## `vpt stat-file .env.schema`
 
 no schema
@@ -63,13 +95,24 @@ no schema
 .env.schema: missing
 ```
 
-## `vpt write-file .env 'PORT=4000
+## `vpt write-file .env.example '# @generateTsTypes(path=env.d.ts)
+# ---
+
+# @type=port
+PORT=3000
+'`
+
+
+## `vpt write-file .env '# @generateTsTypes(path=env.d.ts, auto=false)
+# ---
+
+PORT=4000
 '`
 
 
 ## `vp dotenv init`
 
-the types go to env.varlock.d.ts
+the types go to env.varlock.d.ts: a load does not write those of .env
 
 ```
 pass: Created .env.schema with 2 items from .env.example, .env, and .env.production
@@ -110,4 +153,22 @@ PORT=3000
 
 # @type=url
 VITE_API_URL=
+```
+
+## `vp dotenv init`
+
+init does not run varlock codegen, which would write them too
+
+```
+pass: Kept .env.schema
+The Vite commands load .env.production in the Vite mode of the same name. The `vp dotenv` commands load it with `--env`, as in `vp dotenv check --env production`.
+warn: env.d.ts is your own file, but .env writes the types to it, so varlock replaces it each time it generates them. Change the `path` of `@generateTsTypes(...)` there to env.varlock2.d.ts, then run `vp dotenv init` again.
+```
+
+## `vpt print-file env.d.ts`
+
+unchanged
+
+```
+/// <reference types="vite/client" />
 ```

@@ -2,8 +2,12 @@
 // that varlock takes from the names. varlock then offers to delete the example
 // file, so `vp dotenv init` starts from the text of such a draft.
 
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { withoutViteDecorators } from './schema-header.ts';
 import { editItems, itemDecorators } from './schema-items.ts';
+import { DOTENV_SCHEMA_FILE, varlockLoadPaths } from './varlock.ts';
 
 /** The item that `varlock init` writes first, and asks the user to delete. */
 export const EXAMPLE_ITEM = `# example env variable injected by \`varlock init\` ⚠️ DELETE THIS ITEM! ⚠️
@@ -17,6 +21,18 @@ const EXAMPLE_ITEM_LINES =
 /** Whether `schema` has the unchanged example item of `varlock init`, so no one adapted it. */
 export function isVarlockDraft(schema: string): boolean {
   return EXAMPLE_ITEM_LINES.test(schema.replaceAll('\r\n', '\n'));
+}
+
+/** Whether the schema in `directory` is a draft of `varlock init`, or of a `vp dotenv init` that did not end. */
+export function hasDraft(directory: string): boolean {
+  try {
+    return (
+      varlockLoadPaths(directory) === undefined &&
+      isVarlockDraft(fs.readFileSync(path.join(directory, DOTENV_SCHEMA_FILE), 'utf8'))
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** The comment lines of `varlock init` around its root decorators. */

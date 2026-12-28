@@ -109,11 +109,20 @@ describe('includeInTsconfig', () => {
     // The default `include` skips it too, and Vite+ does not write one in its place.
     write('tsconfig.json', '{ "compilerOptions": {} }\n');
     expect(includeInTsconfig(dir, '.varlock/env.d.ts')).toEqual({
-      status: 'manual',
-      tsconfig: 'tsconfig.json',
-      key: 'include',
-      file: '.varlock/env.d.ts',
+      status: 'no-include',
+      entries: [{ tsconfig: 'tsconfig.json', include: ['**/*', '.varlock/env.d.ts'] }],
     });
+  });
+
+  it('names the include for a types file above an app without one', () => {
+    write('apps/web/tsconfig.json', '{ "compilerOptions": {} }\n');
+    const web = path.join(dir, 'apps/web');
+    expect(includeInTsconfig(dir, 'env.d.ts', web)).toEqual({
+      status: 'no-include',
+      entries: [{ tsconfig: 'apps/web/tsconfig.json', include: ['**/*', '../../env.d.ts'] }],
+    });
+    write('apps/web/tsconfig.json', '{ "include": ["**/*", "../../env.d.ts"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts', web)).toEqual({ status: 'covered' });
   });
 
   it('names the exclude that leaves the file out', () => {
@@ -138,10 +147,12 @@ describe('includeInTsconfig', () => {
   });
 
   it('asks the user to add the file to a list of files', () => {
-    write('tsconfig.json', '{ "files": [], "references": [{ "path": "./tsconfig.web.json" }] }\n');
-    const manual = { status: 'manual', tsconfig: 'tsconfig.json', key: 'files', file: 'env.d.ts' };
-    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual(manual);
-    expect(read('tsconfig.json')).toContain('"files": []');
+    write('tsconfig.json', '{ "files": ["src/main.ts"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
+      status: 'manual',
+      entries: [{ tsconfig: 'tsconfig.json', key: 'files', file: 'env.d.ts' }],
+    });
+    expect(read('tsconfig.json')).toContain('"files": ["src/main.ts"]');
     write('tsconfig.json', '{ "files": ["./env.d.ts"] }\n');
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
   });
@@ -158,18 +169,113 @@ describe('includeInTsconfig', () => {
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
   });
 
+  it.each(['"files": []', '"include": []', '"files": [], "include": []'])(
+    'adds no file to a tsconfig that only has references, with %s',
+    (lists) => {
+      const references = (...paths: Array<string>) =>
+        `{ ${lists}, "references": ${JSON.stringify(paths.map((target) => ({ path: target })))} }\n`;
+      // A tool such as Nuxt creates the other one later.
+      write('tsconfig.json', references('./.nuxt/tsconfig.json'));
+      expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'none' });
+      // The one of the client is another such file, with a cycle.
+      write('tsconfig.json', references('./client'));
+      write('client/tsconfig.json', references('./tsconfig.app.json', '..'));
+      write('client/tsconfig.app.json', '{ "include": ["src"] }\n');
+      expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
+        status: 'added',
+        tsconfig: 'client/tsconfig.app.json',
+      });
+      expect(read('tsconfig.json')).toBe(references('./client'));
+    },
+  );
+
   it('asks the user when several references can have the app', () => {
     write('tsconfig.json', solution('./tsconfig.web.json', './server'));
     write('tsconfig.web.json', '{ "include": ["src"] }\n');
     write('server/tsconfig.json', '{ "include": ["src"] }\n');
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
       status: 'manual',
-      tsconfig: 'tsconfig.web.json or server/tsconfig.json',
-      key: 'include',
-      file: 'env.d.ts',
+      entries: [
+        { tsconfig: 'tsconfig.web.json', key: 'include', file: 'env.d.ts' },
+        { tsconfig: 'server/tsconfig.json', key: 'include', file: '../env.d.ts' },
+      ],
+    });
+    // An `include` would replace the one that the tsconfig inherits.
+    write('server/base.json', '{ "include": ["src"] }\n');
+    write('server/tsconfig.json', '{ "extends": "./base.json" }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toMatchObject({
+      entries: [{ key: 'include' }, { key: 'files', file: '../env.d.ts' }],
     });
     write('server/tsconfig.json', '{ "include": ["src", "../env.d.ts"] }\n');
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
+  });
+
+  it('names the include for several references without one', () => {
+    write('tsconfig.json', solution('./apps/web', './ui'));
+    write('apps/web/tsconfig.json', '{}\n');
+    write('ui/tsconfig.json', '{}\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
+      status: 'no-include',
+      entries: [
+        { tsconfig: 'apps/web/tsconfig.json', include: ['**/*', '../../env.d.ts'] },
+        { tsconfig: 'ui/tsconfig.json', include: ['**/*', '../env.d.ts'] },
+      ],
+    });
+    // An entry alone would take the place of all files there.
+    write('ui/tsconfig.json', '{ "include": ["src"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
+      status: 'manual',
+      entries: [{ tsconfig: 'ui/tsconfig.json', key: 'include', file: '../env.d.ts' }],
+    });
+  });
+
+  it('leaves out the references to the tsconfigs of other apps and packages', () => {
+    write('tsconfig.json', solution('./apps/web', './packages/ui'));
+    write('package.json', '{}\n');
+    write('apps/web/tsconfig.json', '{}\n');
+    write('packages/ui/package.json', '{}\n');
+    write('packages/ui/tsconfig.json', '{ "include": ["src"] }\n');
+    const apps = [path.join(dir, 'apps/web')];
+    expect(includeInTsconfig(dir, 'env.d.ts', dir, apps)).toEqual({ status: 'covered' });
+    // The other references have the code of the project itself.
+    write('tsconfig.json', solution('./apps/web', './server'));
+    write('server/tsconfig.json', '{ "include": ["src"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts', dir, apps)).toEqual({
+      status: 'added',
+      tsconfig: 'server/tsconfig.json',
+    });
+    expect(read('server/tsconfig.json')).toBe('{ "include": ["src", "../env.d.ts"] }\n');
+    expect(read('apps/web/tsconfig.json')).toBe('{}\n');
+    // The project of the schema is in the app here, and has its own tsconfig.
+    write('env/tsconfig.json', '{ "include": ["src"] }\n');
+    expect(includeInTsconfig(dir, 'env/env.d.ts', path.join(dir, 'env'), [dir])).toEqual({
+      status: 'added',
+      tsconfig: 'env/tsconfig.json',
+    });
+  });
+
+  it('names no tsconfig when only other packages can have the code', () => {
+    write('package.json', '{}\n');
+    write('tsconfig.json', solution('./packages/ui', './packages/api'));
+    for (const name of ['ui', 'api']) {
+      write(`packages/${name}/package.json`, '{}\n');
+      write(`packages/${name}/tsconfig.json`, '{}\n');
+    }
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'other-packages' });
+    write('packages/api/tsconfig.json', '{ "include": ["src", "../../env.d.ts"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
+    // The only one has the code of the project.
+    write('tsconfig.json', solution('./packages/ui'));
+    write('packages/ui/tsconfig.json', '{ "include": ["src"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toMatchObject({ status: 'added' });
+    // So does one that is not in another package.
+    write('tsconfig.json', solution('./server', './packages/ui', './packages/api'));
+    write('packages/ui/tsconfig.json', '{ "include": ["src"] }\n');
+    write('server/tsconfig.json', '{ "include": ["src"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
+      status: 'added',
+      tsconfig: 'server/tsconfig.json',
+    });
   });
 
   it('follows `extends` to the config that sets the include', () => {
@@ -178,9 +284,7 @@ describe('includeInTsconfig', () => {
     // Its own `files` adds to the inherited `include`, which an `include` would replace.
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
       status: 'manual',
-      tsconfig: 'tsconfig.json',
-      key: 'files',
-      file: 'env.d.ts',
+      entries: [{ tsconfig: 'tsconfig.json', key: 'files', file: 'env.d.ts' }],
     });
     write('config/base.json', '{ "include": ["../*.d.ts"] }\n');
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
@@ -192,7 +296,7 @@ describe('includeInTsconfig', () => {
   it('asks the user to check a config whose `extends` it cannot read', () => {
     write('tsconfig.json', '{ "extends": "./.svelte-kit/tsconfig.json" }\n');
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
-      status: 'manual',
+      status: 'unreadable',
       tsconfig: 'tsconfig.json',
       file: 'env.d.ts',
     });
@@ -225,9 +329,7 @@ describe('includeInTsconfig', () => {
       fs.chmodSync(path.join(dir, 'vite.config.ts'), 0o444);
       expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
         status: 'manual',
-        tsconfig: 'tsconfig.json',
-        key: 'include',
-        file: 'env.d.ts',
+        entries: [{ tsconfig: 'tsconfig.json', key: 'include', file: 'env.d.ts' }],
       });
       expect(ignoreInFormatter(dir, 'env.d.ts')).toMatchObject({ status: 'manual' });
     },

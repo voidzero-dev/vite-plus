@@ -8,10 +8,23 @@ import type { TestProject, Vitest } from 'vitest/node';
 
 import { hookError } from '../utils/error.ts';
 import { displayRelative, pkgRoot } from '../utils/path.ts';
-import { environmentOf, textsOfFiles, unresolvedCopies, withoutCopies } from './copied-env.ts';
+import {
+  environmentOf,
+  textsOfFiles,
+  unresolvedCopies,
+  withoutCopies,
+  withoutOtherLoads,
+} from './copied-env.ts';
 import { handlerOf } from './integration-hooks.ts';
 import type { LoadedEnvGraph, VarlockPluginOptions } from './integration.ts';
-import { BUILD_PHASE, isInlined, loadFailed, TEST_ENV_MARK } from './integration.ts';
+import {
+  BUILD_PHASE,
+  isInlined,
+  loadedText,
+  loadFailed,
+  STATE_VARIABLE,
+  TEST_ENV_MARK,
+} from './integration.ts';
 import {
   keepInheritedEnv,
   keepLoadedEnv,
@@ -20,6 +33,8 @@ import {
   requestVariables,
   returnToTests,
 } from './load-schema.ts';
+import { ownEnvOf } from './own-env.ts';
+import { isParentSecret } from './parent-env.ts';
 import type { TestProjects } from './process-schema.ts';
 import {
   includesSchema,
@@ -30,6 +45,8 @@ import {
 } from './process-schema.ts';
 import { processState } from './process-state.ts';
 import { ensureTestEnv, recordTestEnv, runWithTestEnv } from './test-env-setup.ts';
+import type { TestEnv } from './test-env-sources.ts';
+import { inheritTestEnv, testEnvOf } from './test-env-sources.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 import { isServer } from './vite5.ts';
@@ -94,6 +111,20 @@ function differentItems(
 }
 
 /**
+ * Whether a project has the variable `name` only because `process.env` had it, as in
+ * `{ ...process.env }`, with the text that `root` sets.
+ */
+function isCopyOf(root: TestEnv, { variables, sources }: TestEnv, name: string): boolean {
+  const source = sources.get(name);
+  return (
+    source?.isResult === false &&
+    source.namesInProcess.has(name) &&
+    !(name in startEnvironment()) &&
+    variables[name] === root.variables[name]
+  );
+}
+
+/**
  * Load the schema of `projects` for their tests, with the variables that they
  * set in `test.env`. Vitest gives those of the root config to all projects.
  */
@@ -104,9 +135,19 @@ function loadForTests(
   projects: TestProjects,
 ): void {
   const load = () => {
-    const environments = projects.map(({ config, vitest }) =>
-      withoutCopies({ ...vitest.config.env, ...config.env }, schemaRoot, mode, varlock.userEnv()),
-    );
+    const [ofRoot, ...ofProjects] = [projects[0].vitest, ...projects].map(({ config }) => {
+      const testEnv = testEnvOf(config);
+      return { testEnv, own: withoutCopies(testEnv, schemaRoot, mode, varlock.userEnv()) };
+    });
+    const environments = ofProjects.map(({ testEnv, own }) => {
+      const environment = { ...ofRoot.own };
+      for (const name of Object.keys(testEnv.variables)) {
+        if (!isCopyOf(ofRoot.testEnv, testEnv, name)) {
+          delete environment[name];
+        }
+      }
+      return Object.assign(environment, own);
+    });
     const testEnv: NodeJS.ProcessEnv = {};
     for (const environment of environments.toReversed()) {
       Object.assign(testEnv, environment);
@@ -134,18 +175,144 @@ function loadForTests(
   }
 }
 
+/** What decides about the variables in the `test.env` of a config. */
+interface FinalEnv {
+  /** The resolved config, whose env files the config can have read itself. */
+  viteConfig: ResolvedConfig;
+  /** The own env of the root config, for the variables of its `test.env`, which the projects get. */
+  ofRoot?: Readonly<NodeJS.ProcessEnv>;
+  /** The env of the run, for a config that uses its schema. */
+  graph?: LoadedEnvGraph | undefined;
+  /** The `define` of a browser project. */
+  define?: ResolvedConfig['define'];
+}
+
+/**
+ * Take the env of another load out of the `test.env` of `config`, after the final load.
+ * Vitest writes these variables over those of the process in each worker. A copy of
+ * `process.env` has the graph of an earlier load, and `ENV` would get its values. When the
+ * option is `process.env` itself, it has the env of the tests.
+ *
+ * varlock decides about each item of `graph`. Another variable stays when the env files of
+ * the config or the shell have the same text: two packages can have the same line.
+ *
+ * The browser plugin of Vitest adds an entry to `define` for each variable, before the run
+ * starts. These entries get the same values. A secret gets no entry, because Vite writes
+ * them all into the client code.
+ */
+function removeOtherLoads(
+  config: Pick<Vitest['config'], 'env'>,
+  { viteConfig, ofRoot = {}, graph, define }: FinalEnv,
+): void {
+  // A config in JavaScript can have `false` here.
+  if (!config.env || config.env === process.env) {
+    return;
+  }
+  const testEnv = testEnvOf(config);
+  const { variables } = testEnv;
+  const items = graph?.config ?? {};
+  const own = ownEnvOf(viteConfig);
+  const isItem = (name: string) => Object.hasOwn(items, name);
+  const isOwn = (name: string) => [own, ofRoot].some((env) => env[name] === variables[name]);
+  const env = withoutOtherLoads(testEnv, {
+    schemaRoot: graph && loadedSchemaRoot(),
+    canBeCopy: (name) => isItem(name) || !isOwn(name),
+  });
+  for (const [name, { namesInFiles }] of testEnv.sources) {
+    if (!isItem(name) || !namesInFiles.has(name)) {
+      continue;
+    }
+    delete env[name];
+    const text = loadedText(items[name]);
+    if (graph?.settings?.disableProcessEnvInjection === true && text !== undefined) {
+      // varlock writes nothing in a worker, which starts with the variables of this process.
+      process.env[name] ??= text;
+    }
+  }
+  // As in `import.meta.env` of an app, a browser gets no secret of a parent process.
+  const isParentSecretOfClient = (name: string, text: string | undefined) =>
+    define !== undefined && !isItem(name) && isParentSecret(name, text);
+  for (const [name, text] of Object.entries(env)) {
+    if (isParentSecretOfClient(name, text)) {
+      delete env[name];
+    }
+  }
+  // Vite's `loadEnv` prefers the values of the other load in `process.env` to the env files.
+  const isResult = Object.keys(own).every((name) => name in variables);
+  for (const name of Object.keys(variables).filter((key) => !Object.hasOwn(env, key))) {
+    let text: string | undefined;
+    if (isItem(name)) {
+      text = items[name].isSensitive ? undefined : loadedText(items[name]);
+    } else if (
+      isResult &&
+      own[name] !== undefined &&
+      !STATE_VARIABLE.test(name) &&
+      !isParentSecretOfClient(name, own[name])
+    ) {
+      text = own[name];
+      env[name] = text;
+    }
+    const key = `import.meta.env.${name}`;
+    if (define?.[key] !== JSON.stringify(variables[name])) {
+      continue;
+    }
+    if (text === undefined) {
+      delete define[key];
+    } else {
+      define[key] = JSON.stringify(text);
+    }
+  }
+  config.env = env;
+}
+
+/**
+ * Do this for each config of a run. `users` are the projects whose tests get the env in
+ * `graph`. Nothing else decides about the variables of the other ones, which have no schema.
+ * In a run without `users`, a project that does not run can have loaded a schema before.
+ */
+export function finishTestEnv(
+  { config, projects, vite }: Pick<Vitest, 'config' | 'projects' | 'vite'>,
+  users: TestProjects = [],
+  graph?: LoadedEnvGraph,
+): void {
+  // The env files there can also have a variable that only a project copied from another load.
+  const { env: rootEnv } = config;
+  const ofRoot = rootEnv
+    ? Object.fromEntries(Object.entries(ownEnvOf(vite.config)).filter(([name]) => name in rootEnv))
+    : undefined;
+  for (const project of projects) {
+    const isUser = users.includes(project);
+    const isBrowser = project.isBrowserEnabled();
+    if (!isUser && !isBrowser && project.config !== config) {
+      // The workers get those of the root config too, which can lose some of them below. A
+      // browser gets only those of the project.
+      inheritTestEnv(project.config, config);
+    }
+    removeOtherLoads(project.config, {
+      viteConfig: project.vite.config,
+      ofRoot,
+      graph: isUser ? graph : undefined,
+      define: isBrowser ? (project.vite.config.define ?? {}) : undefined,
+    });
+  }
+  if (!projects.some((project) => project.config === config)) {
+    removeOtherLoads(config, { viteConfig: vite.config, graph });
+  }
+}
+
 /** The projects whose schema is loaded. A restart of `vp test --watch` makes a new list. */
 const checkedProjects = new WeakSet<TestProjects>();
 
 /**
- * Make sure that this process has the schema of `projects`, those that run.
+ * Make sure that this process has the schema of the `projects` of the run.
  *
  * Vitest calls `configureVitest` after it resolved every project and applied
  * `--project`. The configs loaded their schemas in any order before that. So
  * the projects decide here: the result does not depend on the order, and a
  * project that does not run has no effect.
  */
-function loadForProjects(projects: TestProjects, varlock: VarlockModules): void {
+function loadForProjects(vitest: Vitest, varlock: VarlockModules): void {
+  const { projects } = vitest;
   if (checkedProjects.has(projects)) {
     return;
   }
@@ -158,6 +325,7 @@ function loadForProjects(projects: TestProjects, varlock: VarlockModules): void 
     const rootMode = rootConfig()?.mode;
     const mode = rootMode !== undefined && modes.includes(rootMode) ? rootMode : modes[0];
     loadForTests(varlock, schemaRoot, mode, users);
+    finishTestEnv(vitest, users, varlock.integration.varlockLoadedEnv);
   }
   checkedProjects.add(projects);
 }
@@ -343,7 +511,7 @@ export function testHooks(
     );
   const main: TestHooks['main'] = {
     configureVitest({ project, vitest, defineCacheKeyGenerator }) {
-      loadForProjects(vitest.projects, varlock);
+      loadForProjects(vitest, varlock);
       options.rootDir = loadedSchemaRoot();
       if (options.rootDir !== undefined) {
         keepTestEnv(varlock, options.rootDir, vitest);

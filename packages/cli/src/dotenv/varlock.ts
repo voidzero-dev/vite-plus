@@ -91,6 +91,14 @@ export function schemaEntries(root: string): Array<SchemaEntry> {
   );
 }
 
+/** The entry for the path `target` of an `@import` in `file`. A path that ends with `/` is a directory. */
+export function importedEntry(file: string, target: string): SchemaEntry {
+  const imported = target.startsWith('~/')
+    ? path.join(os.homedir(), target.slice(2))
+    : path.resolve(path.dirname(file), target);
+  return schemaEntry(imported, target.endsWith('/'));
+}
+
 /** The files whose header configures the schema that varlock loads in `root`. */
 export function schemaEntryFiles(root: string): Array<string> {
   return schemaEntries(root).map(({ file }) => file);
@@ -117,10 +125,7 @@ export function includedSchemas(root: string): Array<SchemaEntry> {
       return;
     }
     for (const target of wholeImports(fs.readFileSync(file, 'utf8')).toReversed()) {
-      const imported = target.startsWith('~/')
-        ? path.join(os.homedir(), target.slice(2))
-        : path.resolve(path.dirname(entry.file), target);
-      include(schemaEntry(imported, target.endsWith('/')));
+      include(importedEntry(entry.file, target));
     }
   };
   for (const entry of schemaEntries(root).toReversed()) {
@@ -273,7 +278,7 @@ function readVarlockPackage(root: string, directory: string): VarlockPackage {
  * process, which then would not find the package that `vp dotenv init` or the
  * user installs next.
  */
-function varlockRoot(dir: string): string | undefined {
+export function varlockRoot(dir: string): string | undefined {
   for (const parent of getParentDirectories(path.resolve(dir))) {
     const root = path.join(parent, 'node_modules', 'varlock');
     if (fs.existsSync(path.join(root, 'package.json'))) {
@@ -281,6 +286,11 @@ function varlockRoot(dir: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/** Whether the code in `directory` itself reaches varlock, and not only this vite-plus. */
+export function reachesVarlock(directory: string): boolean {
+  return varlockRoot(directory) !== undefined;
 }
 
 /**

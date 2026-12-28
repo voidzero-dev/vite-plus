@@ -179,6 +179,18 @@ describe('migrateVarlockToVitePlus', () => {
       schema: '# @import(./envs/)\n# ---\nA=1\n',
       loadPath: undefined,
     },
+    {
+      name: 'an import of some items',
+      entry: '.env.schema',
+      schema: '# @import(./envs/, pick=[PORT])\n# ---\nA=1\n',
+      loadPath: undefined,
+    },
+    {
+      name: 'an import with a condition',
+      entry: '.env.schema',
+      schema: '# @import(\n#   ./envs/,\n#   enabled=forEnv(staging),\n# )\n# ---\nA=1\n',
+      loadPath: undefined,
+    },
   ])('names the env files in the directory of $name', ({ entry, schema, loadPath }) => {
     fs.rmSync(path.join(dir, '.env.schema'));
     if (schema !== undefined) {
@@ -193,6 +205,41 @@ describe('migrateVarlockToVitePlus', () => {
     ]);
   });
 
+  it('names the env files in the directory of an import in an env file, and of a nested one', () => {
+    write('.env.schema', '# @import(./shared/, omit=[HOST])\n# ---\nA=1\n');
+    write('.env', '# @import(./more/)\n# ---\nA=2\n');
+    write('shared/.env.schema', '# @import(../nested/)\n# ---\nPORT=3000\nHOST=\n');
+    write('nested/.env.production', 'PORT=80\n');
+    write('more/.env.production', 'PORT=81\n');
+    // varlock loads neither of these.
+    write(
+      '.env.local',
+      '# @import(./off/, enabled=false)\n# @import(./none/, allowMissing=true)\n',
+    );
+    write('off/.env.production', 'PORT=82\n');
+
+    expect(migrate()).toEqual([
+      expect.stringContaining(
+        ' The Vite commands load nested/.env.production and more/.env.production in the Vite mode of the same name.',
+      ),
+    ]);
+  });
+
+  it.each([
+    ['./shared/.env.shared, pick=[PORT]', '$APP_ENV'],
+    ['./shared/.env.shared, omit=[APP_ENV]', '$APP_ENV'],
+    ['./shared/.env.shared, enabled=$USE_SHARED', '$APP_ENV'],
+    ['./shared/.env.shared, pick=[PORT]', '$VARLOCK_ENV'],
+  ])('names the env files when `@import(%s)` does not select them', (target, variable) => {
+    write('.env.schema', `# @import(${target})\n# ---\nAPP_ENV=\nUSE_SHARED=false\n`);
+    write('shared/.env.shared', `# @currentEnv=${variable}\n# ---\nAPP_ENV=dev\nPORT=\n`);
+    write('.env.production', 'PORT=80\n');
+
+    expect(migrate()).toEqual([
+      expect.stringContaining(' The Vite commands load .env.production in the Vite mode'),
+    ]);
+  });
+
   it('does not name the env files when the schema selects them', () => {
     write('.env.production', 'APP_ENV=production\n');
     expect(migrate()).toEqual([]);
@@ -200,6 +247,11 @@ describe('migrateVarlockToVitePlus', () => {
     // One `@currentEnv` counts for all files of the schema.
     write('shared/.env.schema', read('.env.schema'));
     write('.env.schema', '# @import(./shared/.env.schema)\n# ---\nPORT=3000\n');
+    write('vite.config.ts', VITE_CONFIG);
+    expect(migrate()).toEqual([]);
+
+    // Also the one of an import that has its variable.
+    write('.env.schema', '# @import(./shared/, pick=[APP_ENV])\n# ---\nPORT=3000\n');
     write('vite.config.ts', VITE_CONFIG);
     expect(migrate()).toEqual([]);
   });

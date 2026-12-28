@@ -4,14 +4,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { RunCommandResult } from '../utils/command.ts';
+import { displayRelative, realPath } from '../utils/path.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import { replacedFiles } from './generated-files.ts';
 import { ignoredFiles } from './git-ignore.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { loadedText } from './integration.ts';
+import {
+  currentEnvVariable,
+  isDisabled,
+  possibleImports,
+  setsCurrentEnv,
+} from './schema-header.ts';
 import { itemValues, readValue } from './schema-items.ts';
 import { withTemporaryDirectory } from './temporary-directory.ts';
-import { DOTENV_SCHEMA_FILE, loadGraphArgs } from './varlock.ts';
+import type { SchemaEntry, SchemaText } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE, importedEntry, loadGraphArgs } from './varlock.ts';
 
 export const ENV_FILE = /^\.env(?:\.|$)/;
 /** varlock takes these for notes and types, and not for env files. */
@@ -117,6 +125,174 @@ function readText(file: string): string {
   }
 }
 
+/** Whether `file` is a regular file. A read of a named pipe, such as the `.env` of 1Password, asks the user. */
+function isRegularFile(file: string): boolean {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    // It does not exist, this user cannot enter its directory, or it is a link to itself.
+    return false;
+  }
+}
+
+/**
+ * The text of `file`, or `undefined` when varlock cannot load it. A read of a named pipe,
+ * such as the `.env` of 1Password, asks the user, so its text is `''` here.
+ */
+function schemaText(file: string): string | undefined {
+  try {
+    if (fs.statSync(file).isDirectory()) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return isRegularFile(file) ? readText(file) : '';
+}
+
+/**
+ * The names of the files for the environment that `@currentEnv` selects now, among those in
+ * `directory` that `environmentOf` takes for examples or backups, such as `.env.default`.
+ * `loaded` are the other ones that can have the variable.
+ */
+function selectedNames(directory: string, loaded: ReadonlyArray<string>): Array<string> {
+  const textOf = (name: string) => schemaText(path.join(directory, name));
+  const schema = textOf(DOTENV_SCHEMA_FILE) ?? '';
+  const variable = currentEnvVariable(schema);
+  if (variable === undefined) {
+    return [];
+  }
+  const texts = [schema, ...loaded.map((name) => textOf(name) ?? '')];
+  const values = texts.map((text) => readValue(itemValues(text).get(variable) ?? '').text);
+  const names = [process.env[variable], ...values].flatMap((value) =>
+    value ? [`.env.${value}`, `.env.${value}.local`] : [],
+  );
+  return names.filter((name) => LOADABLE.test(name) && textOf(name) !== undefined);
+}
+
+/** The names of the env files that varlock can load in `directory`, none when this user cannot read it. */
+function loadedNames(directory: string): ReadonlyArray<string> {
+  try {
+    const { loaded } = findEnvFiles(directory);
+    return [...new Set([...loaded, ...selectedNames(directory, loaded)])];
+  } catch {
+    return [];
+  }
+}
+
+/** The files that varlock can load for `entry`, those of every environment included. */
+function filesOfEntry({ file, directory }: SchemaEntry): Array<SchemaText> {
+  const names = directory === undefined ? [] : loadedNames(directory);
+  return [file, ...names.map((name) => path.join(directory ?? '', name))].flatMap((target) => {
+    const schema = schemaText(target);
+    return schema === undefined || isDisabled(schema) ? [] : [{ file: target, schema }];
+  });
+}
+
+/** An entry that varlock can load, for some environment or some values. */
+export interface PossibleEntry extends SchemaEntry {
+  /** Whether only an `@import` brings it. */
+  isImport?: boolean;
+}
+
+/**
+ * One key for the same entry. Two links to a directory are two entries: a relative path
+ * in the files there starts at the link.
+ */
+function entryKey({ file, directory }: SchemaEntry): string {
+  return `${path.resolve(file)}\0${directory === undefined ? '' : path.resolve(directory)}`;
+}
+
+/**
+ * `entries` and all that they can import: also some of the items, with a condition, or
+ * from an env file. `includedSchemas` has only what each load has as a whole.
+ */
+function withPossibleImports(entries: ReadonlyArray<PossibleEntry>): Array<PossibleEntry> {
+  const result = [...entries];
+  const keys = new Set(entries.map(entryKey));
+  const addImports = (entry: PossibleEntry, importedBy: ReadonlyArray<string>) => {
+    for (const { file, schema } of filesOfEntry(entry)) {
+      const source = realPath(file);
+      // Through a link to a directory above, the same imports have other paths each time.
+      if (importedBy.includes(source)) {
+        continue;
+      }
+      for (const { path: target } of possibleImports(schema)) {
+        const imported = { ...importedEntry(file, target), isImport: true };
+        if (!keys.has(entryKey(imported))) {
+          keys.add(entryKey(imported));
+          result.push(imported);
+          addImports(imported, [...importedBy, source]);
+        }
+      }
+    }
+  };
+  for (const entry of entries) {
+    addImports(entry, []);
+  }
+  return result;
+}
+
+/** A file that varlock can load. */
+export interface PossibleFile extends SchemaText {
+  /** Whether only an `@import` brings it. */
+  isImport: boolean;
+}
+
+/** The files that varlock can load for `entries`, also with their imports. */
+export function possibleFiles(entries: ReadonlyArray<PossibleEntry>): Array<PossibleFile> {
+  const files = new Map<string, PossibleFile>();
+  // `entries` are first in the result. For a file that varlock also imports, those count.
+  for (const { isImport = false, ...entry } of withPossibleImports(entries)) {
+    for (const { file, schema } of filesOfEntry(entry)) {
+      files.set(file, files.get(file) ?? { file, schema, isImport });
+    }
+  }
+  return [...files.values()];
+}
+
+/**
+ * The files in the directories of `entries`, as they are and with their imports, that
+ * varlock loads only for one environment, such as `.env.production`.
+ */
+export function possibleEnvironmentFiles(entries: ReadonlyArray<PossibleEntry>): Array<string> {
+  const files = withPossibleImports(entries).flatMap((entry) =>
+    entry.directory === undefined ? [] : filesOfEntry(entry),
+  );
+  return files.flatMap(({ file }) => {
+    const environment = environmentOf(path.basename(file));
+    return environment === undefined ? [] : [path.join(path.dirname(file), `.env.${environment}`)];
+  });
+}
+
+/**
+ * Whether `@currentEnv` always selects the environment of `entries`: in one of the schemas,
+ * or in an import that has the variable of the decorator.
+ */
+export function selectsEnvironment(entries: ReadonlyArray<SchemaEntry>): boolean {
+  const selects = (
+    file: string,
+    alwaysHas: (name: string) => boolean,
+    importedBy: ReadonlyArray<string>,
+  ): boolean => {
+    const schema = schemaText(file) ?? '';
+    if (importedBy.includes(realPath(file)) || isDisabled(schema)) {
+      return false;
+    }
+    if (setsCurrentEnv(schema) && alwaysHas(currentEnvVariable(schema) ?? '')) {
+      return true;
+    }
+    return possibleImports(schema).some((entry) =>
+      selects(
+        importedEntry(file, entry.path).file,
+        (name) => alwaysHas(name) && entry.alwaysHas(name),
+        [...importedBy, realPath(file)],
+      ),
+    );
+  };
+  return entries.some(({ file }) => selects(file, () => true, []));
+}
+
 /** An env file that stays on this machine. */
 export interface LocalEnvFile {
   file: string;
@@ -147,9 +323,7 @@ export function localEnvFiles(directory: string): Array<LocalEnvFile> {
       return [];
     }
     const file = path.join(directory, name);
-    if (fs.statSync(file, { throwIfNoEntry: false })?.isFile() !== true) {
-      // A link without its target, or a named pipe, such as the `.env` of
-      // 1Password, which asks the user.
+    if (!isRegularFile(file)) {
       return [];
     }
     try {
@@ -304,8 +478,12 @@ export async function readEnvFiles(
     text: readText(path.join(cwd, name)),
     isExample: files.examples.includes(name),
   }));
-  const replaced = envFiles.flatMap(({ name, text, isExample }) =>
-    replacedFiles(cwd, name, text, isExample ? 'import' : 'load'),
+  const entries = envFiles.map(({ name, isExample }) => ({
+    file: path.join(cwd, name),
+    isImport: isExample,
+  }));
+  const replaced = possibleFiles(entries).flatMap(({ file, schema, isImport }) =>
+    replacedFiles(cwd, displayRelative(file, cwd), schema, isImport ? 'import' : 'load'),
   );
   const read = await withTemporaryDirectory(async (directory) =>
     replaced.length > 0

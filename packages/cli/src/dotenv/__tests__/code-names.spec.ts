@@ -37,6 +37,11 @@ const UNUSED = `Unused in schema (1):
 (Hint: If this is used by an external tool, add # @auditIgnore to the item)
 `;
 
+/** The output of `varlock audit` that finds `names`. */
+function missing(...names: Array<string>): string {
+  return `Missing in schema (${names.length}):\n${names.map((name) => `  - ${name}\n`).join('')}\n${UNUSED}`;
+}
+
 describe('namesInCode', () => {
   it('reads the names that `varlock audit` finds, also in colored output', async () => {
     const output = `
@@ -52,11 +57,10 @@ describe('namesInCode', () => {
 
 ${UNUSED}`;
     // Not the keys that Vite puts on `import.meta.env`, and not those of dotenvx.
-    expect(await namesInCode(dir, dir, varlock(output))).toEqual([
-      'APP_ONE',
-      'VITE_TWO',
-      'NODE_ENV',
-    ]);
+    expect(await namesInCode(dir, [dir], varlock(output))).toEqual({
+      names: ['APP_ONE', 'VITE_TWO', 'NODE_ENV'],
+      skipped: [],
+    });
     expect(fs.existsSync(schema)).toBe(false);
   });
 
@@ -66,24 +70,52 @@ ${UNUSED}`;
     const envDirectory = path.join(dir, 'env');
     fs.mkdirSync(envDirectory);
     schema = path.join(envDirectory, '.env.schema');
-    const names = await namesInCode(envDirectory, dir, async (argv) => {
+    const found = await namesInCode(
+      envDirectory,
+      [dir, path.join(dir, 'app'), dir],
+      async (argv) => {
+        calls.push(argv);
+        return await run(argv);
+      },
+    );
+    expect(found).toEqual({ names: [], skipped: [] });
+    // varlock skips a directory with a schema or a package.json below a target.
+    expect(calls).toEqual([['audit', '.', '..', path.join('..', 'app')]]);
+    expect(fs.existsSync(schema)).toBe(false);
+  });
+
+  it('looks in the other directories when varlock never looks in one', async () => {
+    const vendor = path.join('apps', 'vendor');
+    const found = new Map([
+      ['.', ['PORT', 'SHARED']],
+      [path.join('apps', 'web'), ['SHARED', 'VITE_WEB']],
+    ]);
+    const calls: Array<ReadonlyArray<string>> = [];
+    const run = async (argv: ReadonlyArray<string>) => {
       calls.push(argv);
-      return await run(argv);
+      const targets = argv.slice(1);
+      const names = new Set(targets.flatMap((target) => found.get(target) ?? []));
+      return await varlock(
+        targets.includes(vendor) ? `Scan target "${vendor}" is never scanned` : missing(...names),
+      )(argv);
+    };
+    const directories = ['apps/web', 'apps/vendor'].map((name) => path.join(dir, name));
+    expect(await namesInCode(dir, directories, run)).toEqual({
+      names: ['PORT', 'SHARED', 'VITE_WEB'],
+      skipped: [path.join(dir, vendor)],
     });
-    expect(names).toEqual([]);
-    // varlock skips a directory with a schema below the target, so it needs both.
-    expect(calls).toEqual([['audit', '.', '..']]);
+    expect(calls[0]).toEqual(['audit', '.', path.join('apps', 'web'), vendor]);
     expect(fs.existsSync(schema)).toBe(false);
   });
 
   it('finds no name in code without a variable', async () => {
-    expect(await namesInCode(dir, dir, varlock(UNUSED))).toEqual([]);
+    expect(await namesInCode(dir, [dir], varlock(UNUSED))).toEqual({ names: [], skipped: [] });
   });
 
   it('returns nothing when varlock cannot look, and puts the schema back', async () => {
     fs.writeFileSync(schema, '# A draft\r\n');
     expect(
-      await namesInCode(dir, dir, varlock('-- Problems encountered in .env --')),
+      await namesInCode(dir, [dir], varlock('-- Problems encountered in .env --')),
     ).toBeUndefined();
     expect(fs.readFileSync(schema, 'utf8')).toBe('# A draft\r\n');
   });

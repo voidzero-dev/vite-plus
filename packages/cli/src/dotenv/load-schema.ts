@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { hookError } from '../utils/error.ts';
 import { displayRelative } from '../utils/path.ts';
+import { textsOfFiles } from './copied-env.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import type { LoadedEnvGraph, VarlockIntegration } from './integration.ts';
 import {
@@ -10,6 +11,7 @@ import {
   injectedText,
   knownPaths,
   loadedEnvironment,
+  loadedPaths,
   loadedText,
   loadFailed,
   TEST_ENV_MARK,
@@ -20,12 +22,14 @@ import {
   appliedGraph,
   currentLoadRequest,
   forgetAppliedGraph,
+  forgetShownText,
   isLoadedValue,
   isTakenAway,
   keepCopies,
   loadedNames,
   recordAppliedGraph,
   recordFailedEnvironment,
+  recordShownText,
   requestLoad,
 } from './load-request.ts';
 import { isSetByScript, ownEnvironment, testGraph } from './own-env.ts';
@@ -40,7 +44,7 @@ import {
 import { trackVariables, variablesHiddenFrom } from './task-env.ts';
 import { hasTestEnv } from './test-env-setup.ts';
 import type { VarlockModules } from './varlock-modules.ts';
-import { DOTENV_SCHEMA_FILE } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE, environmentSelector } from './varlock.ts';
 import { withEnvironment } from './vite-env-files.ts';
 
 // varlock splits the command line that Vite+ passes at spaces, and can run it
@@ -159,6 +163,52 @@ function restoreDeletedItems({ integration, userEnv }: VarlockModules): void {
   }
 }
 
+/**
+ * After a load for a test project, which is provisional, give the variables of its
+ * `test.env` the values that they have without it. A plugin of the project can need one,
+ * and the config of another project can copy it. The final load needs those of `test.env`,
+ * also when varlock does not run again.
+ */
+function showTestEnv(
+  { integration, userEnv }: VarlockModules,
+  schemaRoot: string,
+  wasHidden: boolean,
+): void {
+  const request = currentLoadRequest();
+  const { variables, testEnv = {}, hidesTestEnv = false } = request ?? {};
+  const graph = appliedGraph();
+  if (
+    request === undefined ||
+    graph === undefined ||
+    loadFailed(integration) ||
+    !(wasHidden || hidesTestEnv)
+  ) {
+    return;
+  }
+  const given = { ...userEnv(), ...variables };
+  const items = injectedItems(graph);
+  const names = Object.keys(testEnv).filter((name) => Object.hasOwn(items, name));
+  const files =
+    hidesTestEnv && names.length > 0
+      ? textsOfFiles(schemaRoot, loadedEnvironment(graph) ?? request.environment)
+      : undefined;
+  for (const name of names) {
+    const text = injectedText(items[name], graph.settings);
+    if (!hidesTestEnv) {
+      setVariable(process.env, name, text);
+      forgetShownText(graph, name);
+    } else if (process.env[name] === text) {
+      const file = files?.get(name);
+      // varlock did not resolve it in this load, so a function would stay a text.
+      const ownText = file?.isLiteral === true ? file.text : undefined;
+      setVariable(process.env, name, given[name] ?? ownText);
+      if (given[name] === undefined && ownText !== undefined) {
+        recordShownText(name, ownText);
+      }
+    }
+  }
+}
+
 /** The files that varlock looks for in each directory, without those of an environment. */
 const COMMON_FILES = [DOTENV_SCHEMA_FILE, '.env', '.env.local'];
 
@@ -188,7 +238,14 @@ function loadFirst(varlock: VarlockModules, schemaRoot: string, mode: string): v
     return;
   }
   recordAutoLoad();
-  const unknown = loadedEnvironment(adopted) === undefined ? filesOfMode(adopted, mode) : [];
+  const environment = loadedEnvironment(adopted);
+  // Without `@currentEnv` in one of the files, only a parent process selects one:
+  // `vp dotenv exec --env`. The mode of this command decides, as without `varlock/auto-load`.
+  const isOfParent =
+    environment !== undefined &&
+    environment !== mode &&
+    environmentSelector(loadedPaths(adopted)) === undefined;
+  const unknown = environment === undefined || isOfParent ? filesOfMode(adopted, mode) : [];
   const { basePath = schemaRoot, absentSourcePaths = [] } = adopted;
   // `vp dev` loads the env again when the user adds one of the files that the graph names.
   adopted.absentSourcePaths = [
@@ -207,6 +264,7 @@ function loadFirst(varlock: VarlockModules, schemaRoot: string, mode: string): v
   const others = { ...variables, ...variablesHiddenFrom(adopted, userEnv()) };
   if (
     files.length > 0 ||
+    isOfParent ||
     Object.keys(others).length > 0 ||
     Object.keys(testEnv ?? {}).some((name) => Object.hasOwn(adopted.config, name))
   ) {
@@ -279,6 +337,7 @@ function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOp
   const isOtherSchema = previous !== undefined && loadedSchemaRoot() !== schemaRoot;
   const added = variablesSetSince(varlock, { isOtherSchema });
   const hidden = hiddenVariables(previous);
+  const wasHidden = previous?.hidesTestEnv === true;
   if (
     previous !== undefined &&
     isLastLoad(integration, schemaRoot, options) &&
@@ -290,10 +349,12 @@ function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOp
         ...previous,
         isProvisional,
         testEnv: isProvisional ? previous.testEnv : testEnv,
+        hidesTestEnv: isProvisional && wasHidden,
       });
       integration.ensureVarlockEnvFresh(schemaRoot);
     });
     restoreDeletedItems(varlock);
+    showTestEnv(varlock, schemaRoot, wasHidden);
     return;
   }
   if (!ENVIRONMENT_NAME.test(mode)) {
@@ -309,6 +370,7 @@ function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOp
       isProvisional,
       variables: { ...previous?.variables, ...hidden, ...added },
       testEnv,
+      hidesTestEnv: isProvisional,
     });
     if (previous === undefined) {
       loadFirst(varlock, schemaRoot, mode);
@@ -316,6 +378,7 @@ function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOp
       integration.refreshVarlockEnv(schemaRoot);
     }
   });
+  showTestEnv(varlock, schemaRoot, false);
 }
 
 /**

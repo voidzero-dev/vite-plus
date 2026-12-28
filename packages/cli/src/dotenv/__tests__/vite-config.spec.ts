@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { EXAMPLE_ITEM } from '../varlock-draft.ts';
 import {
   configExport,
   readProjectConfig,
@@ -263,6 +264,26 @@ describe('unloadedSchema', () => {
         `${IMPORT}export default defineConfig({ dotenv: { schema: false } });\n`,
       ),
     ).toBe('vite.config.ts sets `dotenv.schema` to `false`');
+  });
+
+  it('asks for the removal of a draft that the config loads in place of this one', () => {
+    write('env/.env.schema', 'PORT=3000\n');
+    write('.env.schema', EXAMPLE_ITEM);
+    write('vite.config.ts', `${IMPORT}export default defineConfig({ envDir: 'env' });\n`);
+    expect(unloadedSchema(path.join(dir, 'env'), readProjectConfig(dir))).toEqual({
+      reason: 'the config in ../vite.config.ts loads ../.env.schema',
+      fix: 'Delete that file, which is a draft of `varlock init`.',
+      needsVitePlusConfig: false,
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('follows a link to the directory of the schema', () => {
+    write('env/.env');
+    fs.symlinkSync('env', path.join(dir, 'link'));
+    write('vite.config.ts', `${IMPORT}export default defineConfig({ envDir: 'link' });\n`);
+    expect(unloadedSchema(path.join(dir, 'env'), readProjectConfig(dir))).toBeUndefined();
+    write('env/.env.schema');
+    expect(unloadedSchema(path.join(dir, 'env'), readProjectConfig(dir))).toBeUndefined();
   });
 
   it('does not guess for a config that it cannot read', () => {

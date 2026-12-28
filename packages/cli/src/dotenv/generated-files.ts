@@ -4,7 +4,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { GeneratorRun } from './schema-header.ts';
+import { displayRelative, realPath } from '../utils/path.ts';
+import type { PossibleFile } from './env-files.ts';
+import type { GeneratedOutput, GeneratorRun } from './schema-header.ts';
 import { generatedOutputs } from './schema-header.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 
@@ -84,15 +86,26 @@ export type TypesFileState =
    */
   | { status: 'unreadable-path'; decorator: string };
 
+/** The files of `outputs` whose path Vite+ can read. */
+function outputPaths(cwd: string, outputs: ReadonlyArray<GeneratedOutput>): Array<string> {
+  return outputs.flatMap(({ path: file }) => (file === undefined ? [] : [path.resolve(cwd, file)]));
+}
+
 /**
  * Where the files that `schema` generates go, relative to `cwd`. varlock
  * writes the output of each decorator, so each one counts: several types
  * decorators, the deprecated `@generateTypes`, and those of other languages.
- * With `run`, only those that this run of varlock writes.
+ * With `run`, only those that this run of varlock writes. `taken` has the paths that
+ * other files write.
  */
-export function typesFileState(cwd: string, schema: string, run?: GeneratorRun): TypesFileState {
+export function typesFileState(
+  cwd: string,
+  schema: string,
+  run?: GeneratorRun,
+  taken: ReadonlyArray<string> = [],
+): TypesFileState {
   const outputs = generatedOutputs(schema, run);
-  const paths = outputs.flatMap(({ path: file }) => (file === undefined ? [] : [file]));
+  const paths = [...outputPaths(cwd, outputs), ...taken];
   const conflicts = outputs.flatMap(({ decorator, types, path: file }) =>
     file !== undefined && isUserFile(path.resolve(cwd, file))
       ? [{ decorator, file, ownFile: availableTypesFile(cwd, file, paths), types }]
@@ -112,16 +125,18 @@ export function typesFileState(cwd: string, schema: string, run?: GeneratorRun):
 }
 
 /**
- * Why varlock must not load the env file `name` with `text`, which has no schema
- * yet: a decorator in its header would replace a file of the user in this `run`.
+ * Why varlock must not load the env file `name` with `text`, a path from `cwd`, where
+ * no schema is yet: a decorator in its header would replace a file of the user in this
+ * `run`.
  */
 export function replacedFiles(
   cwd: string,
   name: string,
   text: string,
-  run: Exclude<GeneratorRun, 'codegen'>,
+  run: 'load' | 'import',
 ): Array<string> {
-  const state = typesFileState(cwd, text, run);
+  const directory = path.dirname(path.join(cwd, name));
+  const state = typesFileState(directory, text, run);
   if (state.status === 'unreadable-path') {
     return [
       `${name}: \`${state.decorator}(...)\` can replace one of your files, because Vite+ cannot read its \`path\`. Use a plain \`path\`.`,
@@ -129,9 +144,57 @@ export function replacedFiles(
   }
   const conflicts = state.status === 'user-file' ? state.conflicts : [];
   return conflicts.map(({ decorator, file, ownFile, types }) => {
-    const fix = types
+    const isTypesOfApp = types && path.relative(cwd, directory) === '';
+    const fix = isTypesOfApp
       ? `Remove it: ${DOTENV_SCHEMA_FILE} writes the types.`
       : `Change its \`path\`, for example to ${ownFile}.`;
-    return `${name}: \`${decorator}(...)\` would replace your ${file}. ${fix}`;
+    const target = displayRelative(path.resolve(directory, file), cwd);
+    return `${name}: \`${decorator}(...)\` would replace your ${target}. ${fix}`;
+  });
+}
+
+/**
+ * Why Vite+ must not run varlock for the schema in `cwd`: a decorator in one of `files`,
+ * those that varlock can load, would replace a file of the user.
+ */
+export function replacementWarnings(
+  cwd: string,
+  files: ReadonlyArray<PossibleFile>,
+): Array<string> {
+  const outputs = files.map(({ file, schema, isImport }) => {
+    const run: GeneratorRun = isImport ? 'codegen-import' : 'codegen';
+    const directory = path.dirname(file);
+    return { directory, name: displayRelative(file, cwd), run, schema, source: realPath(file) };
+  });
+  const taken = outputs.flatMap(({ directory, run, schema }) =>
+    outputPaths(directory, generatedOutputs(schema, run)),
+  );
+  // Two paths can lead to one file, such as those of a package and of the link to it.
+  const known = new Set<string>();
+  const isNew = (source: string, target: string) => {
+    const key = `${source}\0${target}`;
+    return !known.has(key) && known.add(key).has(key);
+  };
+  return outputs.flatMap(({ directory, name, run, schema, source }) => {
+    const state = typesFileState(directory, schema, run, taken);
+    if (state.status === 'unreadable-path') {
+      if (!isNew(source, '')) {
+        return [];
+      }
+      return [
+        `\`vp dotenv init\` cannot read the \`path\` of \`${state.decorator}(...)\` in ${name}, so it did not write that file, which can be one of yours. Use a plain \`path\`, then run \`vp dotenv init\` again.`,
+      ];
+    }
+    const conflicts =
+      state.status === 'user-file'
+        ? state.conflicts.filter(({ file }) =>
+            isNew(source, realPath(path.resolve(directory, file))),
+          )
+        : [];
+    const isSchema = name === DOTENV_SCHEMA_FILE;
+    return conflicts.map(
+      ({ decorator, file, ownFile, types }) =>
+        `${displayRelative(path.resolve(directory, file), cwd)} is your own file, but ${name} writes ${types ? 'the types' : 'code'} to it, so varlock replaces it each time it generates ${types ? 'them' : 'the code'}. Change the \`path\` of \`${decorator}(...)\` ${isSchema ? '' : 'there '}to ${ownFile}, then run \`vp dotenv init\` again.`,
+    );
   });
 }

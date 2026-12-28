@@ -22,7 +22,7 @@ init does not run varlock codegen, which would replace env.d.ts, and names the d
 ```
 pass: Kept .env.schema
 The Vite commands load .env.production in the Vite mode of the same name. The `vp dotenv` commands load it with `--env`, as in `vp dotenv check --env production`.
-warn: env.d.ts is your own file, but .env.schema writes the types to it, so each command that loads the schema replaces it. Change the `path` of `@generateTsTypes(...)` to env.varlock.d.ts, then run `vp dotenv init` again.
+warn: env.d.ts is your own file, but .env.schema writes the types to it, so varlock replaces it each time it generates them. Change the `path` of `@generateTsTypes(...)` to env.varlock.d.ts, then run `vp dotenv init` again.
 ```
 
 ## `vpt print-file env.d.ts`
@@ -77,6 +77,56 @@ unchanged
 # @type=url
 VITE_API_URL=https://example.com
 '`
+
+
+## `vpt write-file .env.local '# @import(./shared/, pick=[API_KEY])
+# @generateTsTypes(path=env.d.ts)
+# ---
+VITE_API_URL=http://localhost:3000
+'`
+
+
+## `vpt mkdir shared`
+
+
+## `vpt write-file shared/.env.schema '# @generateTsTypes(path=../src/main.ts, executeWhenImported=true)
+# ---
+API_KEY=
+'`
+
+
+## `vp dotenv init`
+
+varlock also writes the files that an env file and an import name
+
+```
+pass: Kept .env.schema
+The Vite commands load .env.production in the Vite mode of the same name. The `vp dotenv` commands load it with `--env`, as in `vp dotenv check --env production`.
+warn: env.d.ts is your own file, but .env.local writes the types to it, so varlock replaces it each time it generates them. Change the `path` of `@generateTsTypes(...)` there to env.varlock2.d.ts, then run `vp dotenv init` again.
+warn: src/main.ts is your own file, but shared/.env.schema writes the types to it, so varlock replaces it each time it generates them. Change the `path` of `@generateTsTypes(...)` there to ../src/main.varlock.ts, then run `vp dotenv init` again.
+```
+
+## `vpt print-file env.d.ts`
+
+unchanged
+
+```
+/// <reference types="vite/client" />
+```
+
+## `vpt print-file src/main.ts`
+
+unchanged
+
+```
+const api = import.meta.env.VITE_API_URL;
+
+if (import.meta.env.PROD && process.env.NODE_ENV === "production") {
+  console.log(import.meta.env.MODE, import.meta.env.BASE_URL, api);
+}
+```
+
+## `vpt rm .env.local`
 
 
 ## `vp dotenv init`

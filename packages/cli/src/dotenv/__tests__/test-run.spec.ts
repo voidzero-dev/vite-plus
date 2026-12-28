@@ -9,13 +9,15 @@ import type { TestProjectInlineConfiguration, ViteUserConfig } from 'vitest/conf
 import type { Vitest, VitestPluginContext } from 'vitest/node';
 import { createVitest } from 'vitest/node';
 
+import { defineConfig } from '../../define-config.ts';
 import { displayRelative } from '../../utils/path.ts';
-import type { VarlockPluginOptions } from '../integration.ts';
+import type { LoadedEnvGraph, VarlockPluginOptions } from '../integration.ts';
 import { BUILD_PHASE, TEST_ENV_MARK } from '../integration.ts';
 import type { VarlockModules } from '../varlock-modules.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { resetProcessState } from './fake-integration.ts';
 
+type TestEnvOption = NonNullable<ViteUserConfig['test']>['env'];
 type CacheKey = Parameters<VitestPluginContext['defineCacheKeyGenerator']>[0];
 
 const warnings = vi.hoisted(() => [] as Array<string>);
@@ -24,9 +26,17 @@ vi.mock(import('../warn-once.ts'), () => ({
   warnOnce: (_, message) => void warnings.push(message),
 }));
 
+// `defineConfig` runs in the test here, and not in the config of the tests.
+vi.mock(import('../process-schema.ts'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  isTestWorker: () => false,
+}));
+
 const importModules = async () => ({
+  ...(await import('../load-request.ts')),
   ...(await import('../load-schema.ts')),
   ...(await import('../own-env.ts')),
+  ...(await import('../parent-env.ts')),
   ...(await import('../process-schema.ts')),
   ...(await import('../test-env-setup.ts')),
   ...(await import('../test-run.ts')),
@@ -223,11 +233,29 @@ describe('the schema of a test run', () => {
     write('app/.env.schema');
     const app = await startVitest([{ root: 'app' }]);
     const lib = await startVitest([{ root: 'lib' }]);
-    await Promise.all([app.close(), lib.close()]);
-    modules.unloadUnusedSchema([...lib.projects, ...app.projects]);
+    const { config, vite } = lib;
+    const all = [...lib.projects, ...app.projects];
+    await modules.unloadUnusedSchema({ config, projects: all, vite });
     expect(modules.loadedSchemaRoot()).toBe(path.join(root, 'app'));
-    modules.unloadUnusedSchema(lib.projects);
+    await modules.unloadUnusedSchema({ config, projects: lib.projects, vite });
     expect(modules.loadedSchemaRoot()).toBeUndefined();
+    await Promise.all([app.close(), lib.close()]);
+  });
+
+  it('leaves the `test.env` of the projects too when none of them uses it', async () => {
+    write('app/.env.schema');
+    // The project that does not run loaded its schema before another config copied `process.env`.
+    varlock.graph = { config: { STAGE: { value: 'app', isSensitive: true } } };
+    const app = await startVitest([{ root: 'app' }]);
+    const env = { ...modules.startEnvironment(), STAGE: 'app', __VARLOCK_ENV: '{}', MINE: 'on' };
+    const lib = await startVitest([projectWith('lib', env), projectWith('own', { STAGE: 'app' })]);
+    await modules.unloadUnusedSchema(lib);
+    const [copy, own] = lib.projects.map(({ config }) => config.env);
+    expect(copy).toHaveProperty('MINE', 'on');
+    expect(copy).not.toHaveProperty('STAGE');
+    expect(copy).not.toHaveProperty('__VARLOCK_ENV');
+    expect(own).toEqual({ STAGE: 'app' });
+    await Promise.all([app.close(), lib.close()]);
   });
 
   it('is not the one of a project with `dotenv.schema: false`', async () => {
@@ -240,6 +268,19 @@ describe('the schema of a test run', () => {
 
 /** A test project with variables, in a directory of the same name. */
 const projectWith = (name: string, env: NodeJS.ProcessEnv) => ({ root: name, test: { name, env } });
+
+/** A result of the `loadEnv` that Vite+ exports. */
+const loaded = () => modules.loadEnv('test', path.join(root, 'app'), '');
+
+/** What varlock gets for a project with `env`, when the root config has `ofRoot`. */
+const testEnvWith = async (env: TestEnvOption, ofRoot?: TestEnvOption) => {
+  const { test } = defineConfig({ test: { env: ofRoot, projects: [{ test: { env } }] } });
+  const { projects: [project] = [], ...rootTest } = test ?? {};
+  const vitest = await startVitest([{ ...Object(project), root: 'app' }], rootTest);
+  await vitest.close();
+  const { STAGE, FLAG } = { STAGE: 'none', FLAG: 'none', ...varlock.loads.at(-1)?.testEnv };
+  return { STAGE, FLAG };
+};
 
 describe('the variables of `test.env`', () => {
   beforeEach(() => {
@@ -256,6 +297,230 @@ describe('the variables of `test.env`', () => {
     expect(warnings).toEqual([]);
   });
 
+  it('have no env of another load, which a copy of `process.env` has', async () => {
+    const graph = { __VARLOCK_ENV: '{}', __VARLOCK_RUN: '1', _VARLOCK_ENV_KEY: 'key' };
+    const env = { ...graph, STAGE: 'app' };
+    const vitest = await startVitest([projectWith('app', env), projectWith('lib', env)], { env });
+    // Vitest writes these variables over those of the process in each worker.
+    const configs = [vitest.config, ...vitest.projects.map(({ config }) => config)];
+    expect(configs.map((config) => config.env)).toEqual(
+      configs.map(() => ({ STAGE: 'app', _VARLOCK_ENV_KEY: 'key' })),
+    );
+    expect(varlock.loads.map((load) => load.testEnv)).toEqual([
+      { STAGE: 'app', _VARLOCK_ENV_KEY: 'key' },
+    ]);
+    await vitest.close();
+  });
+
+  it('have no value of a parent process with `@disableProcessEnvInjection`', async () => {
+    const parent = JSON.stringify({ config: { STAGE: { value: 'live' } } });
+    vi.stubEnv('STAGE', 'live');
+    resetProcessState();
+    modules.recordParentValues(
+      (name) => (name === '__VARLOCK_ENV' ? parent : undefined),
+      () => '',
+    );
+    // varlock then writes no value over those of `test.env` in a worker.
+    varlock.graph = { ...varlock.graph, settings: { disableProcessEnvInjection: true } };
+    const env = { ...modules.startEnvironment(), STAGE: 'live', SHARED: 'on' };
+    const vitest = await startVitest([projectWith('app', env)], { env });
+    const configs = [vitest.config, ...vitest.projects.map(({ config }) => config)];
+    for (const config of configs) {
+      expect(config.env).toMatchObject({ SHARED: 'on' });
+      expect(config.env).not.toHaveProperty('STAGE');
+    }
+    await vitest.close();
+  });
+
+  it('have no value of a schema that the run does not load', async () => {
+    // The config of another project loaded its schema first.
+    const other = { config: { STAGE: { value: 'app' }, OTHER: { value: 'on' } } };
+    modules.recordAppliedGraph(other, 'test');
+    const values = { STAGE: 'app', OTHER: 'on', __VARLOCK_ENV: '{}' };
+    const env = { ...modules.startEnvironment(), ...values, MINE: 'on' };
+    const vitest = await startVitest([
+      projectWith('app', env),
+      projectWith('lib', env),
+      { ...projectWith('off', env), dotenv: { schema: false } },
+      projectWith('own', { OTHER: 'on' }),
+    ]);
+    const names = [...Object.keys(values), 'MINE'];
+    const left = vitest.projects.map(({ config }) =>
+      names.filter((name) => config.env?.[name] !== undefined),
+    );
+    expect(left).toEqual([['MINE'], ['MINE'], ['MINE'], ['OTHER']]);
+    await vitest.close();
+  });
+
+  it('can be a condition that is not true', async () => {
+    // A config in JavaScript can have `env: isCi && { STAGE: 'ci' }`.
+    const { env }: Pick<Vitest['config'], 'env'> = JSON.parse('{ "env": false }');
+    const vitest = await startVitest([{ root: 'app', test: { env } }], { env });
+    expect(loadedRoots()).toEqual(['app']);
+    await vitest.close();
+  });
+
+  it('stay as they are when the project has the same text in its own env file', async () => {
+    modules.recordAppliedGraph({ config: { STAGE: { value: 'app' } } }, 'test');
+    write('lib/.env.test', 'STAGE=app\nFLAG=lib\n');
+    // A `loadEnv` gets the value of the other schema when `process.env` has it.
+    const env = { ...modules.startEnvironment(), STAGE: 'app', FLAG: 'lib' };
+    const projects = [projectWith('lib', env), projectWith('other', env)];
+    const vitest = await startVitest([{ root: 'app' }, ...projects]);
+    const [, lib, other] = vitest.projects.map(({ config }) => config);
+    expect(lib.env).toMatchObject({ STAGE: 'app', FLAG: 'lib' });
+    expect(other.env).not.toHaveProperty('STAGE');
+    await vitest.close();
+    // The same when no project uses the schema.
+    const alone = await startVitest(projects);
+    const all = [...alone.projects, ...vitest.projects.slice(0, 1)];
+    await modules.unloadUnusedSchema({ config: alone.config, projects: all, vite: alone.vite });
+    expect(alone.projects[0].config.env).toMatchObject({ STAGE: 'app', FLAG: 'lib' });
+    await alone.close();
+  });
+
+  it('get the text of the own env file in place of the one of another load', async () => {
+    modules.recordAppliedGraph({ config: { STAGE: { value: 'app' } } }, 'test');
+    write('lib/.env.test', 'STAGE=lib\nFLAG=lib\n');
+    varlock.injectsEnv = true;
+    vi.stubEnv('STAGE', 'app');
+    const env = loadEnv('test', path.join(root, 'lib'), '');
+    expect(env).toMatchObject({ STAGE: 'app', FLAG: 'lib' });
+    const vitest = await startVitest([{ root: 'app' }, projectWith('lib', env)]);
+    expect(vitest.projects[1].config.env).toMatchObject({ STAGE: 'lib', FLAG: 'lib' });
+    await vitest.close();
+  });
+
+  it('of the root config stay for a project without a schema', async () => {
+    modules.recordAppliedGraph({ config: { STAGE: { value: 'test' } } }, 'test');
+    write('.env.test', 'STAGE=test\n');
+    const env = { ...modules.startEnvironment(), STAGE: 'test' };
+    const legacy = { root: 'legacy', dotenv: { schema: false } };
+    const live = projectWith('live', process.env);
+    const app = projectWith('app', { STAGE: 'app' });
+    const vitest = await startVitest([app, legacy, { ...live, dotenv: { schema: false } }], {
+      env,
+    });
+    const [, ofLegacy, ofLive] = vitest.projects.map(({ config }) => config.env);
+    // The project with the schema sets another value, which `process.env` then has.
+    expect(vitest.config.env).not.toHaveProperty('STAGE');
+    expect(ofLegacy).toHaveProperty('STAGE', 'test');
+    expect(ofLive).not.toHaveProperty('STAGE', 'test');
+    await vitest.close();
+  });
+
+  it('of the root config do not reach a browser test of a project without a schema', async () => {
+    const vitest = await startVitest(
+      [{ root: 'app' }, { root: 'web', dotenv: { schema: false } }],
+      {
+        env: { STAGE: 'root', LOCALE: 'en' },
+      },
+    );
+    const web = vitest.projects[1];
+    expect(web.config.env).toEqual({ STAGE: 'root', LOCALE: 'en' });
+    // For a browser, Vitest sends only the variables of the project.
+    vi.spyOn(web, 'isBrowserEnabled').mockReturnValue(true);
+    web.config.env = { LOCALE: 'fr' };
+    modules.finishTestEnv(vitest);
+    expect(web.config.env).toEqual({ LOCALE: 'fr' });
+    await vitest.close();
+  });
+
+  it('keep no copy of the root schema next to another variable of the root config', async () => {
+    modules.recordAppliedGraph({ config: { STAGE: { value: 'test' } } }, 'test');
+    write('.env.test', 'STAGE=test\n');
+    const copy = projectWith('web', { ...modules.startEnvironment(), STAGE: 'test' });
+    const projects = [{ root: 'app' }, { ...copy, dotenv: { schema: false } }];
+    const vitest = await startVitest(projects, { env: { LOCALE: 'en' } });
+    const { env } = vitest.projects[1].config;
+    expect(env).toHaveProperty('LOCALE', 'en');
+    expect(env).not.toHaveProperty('STAGE');
+    await vitest.close();
+  });
+
+  it('give a browser test no secret of a parent process', async () => {
+    const parent = { TOKEN: { value: 'secret', isSensitive: true }, HOST: { value: 'dev.test' } };
+    vi.stubEnv('TOKEN', 'secret');
+    vi.stubEnv('HOST', 'dev.test');
+    resetProcessState();
+    modules.recordParentValues(
+      (name) => (name === '__VARLOCK_ENV' ? JSON.stringify({ config: parent }) : undefined),
+      () => '',
+    );
+    const vitest = await startVitest([{ root: 'app' }]);
+    const [project] = vitest.projects;
+    const finish = () => {
+      project.config.env = { ...modules.startEnvironment(), TOKEN: 'secret', HOST: 'dev.test' };
+      const define = {
+        'import.meta.env.TOKEN': '"secret"',
+        'import.meta.env.HOST': '"dev.test"',
+      };
+      Object.assign(project.vite.config, { define });
+      modules.finishTestEnv(vitest, vitest.projects, varlock.graph);
+      return define;
+    };
+    finish();
+    // The code of a Node.js test can read the variables of the shell.
+    expect(project.config.env).toHaveProperty('TOKEN', 'secret');
+    vi.spyOn(project, 'isBrowserEnabled').mockReturnValue(true);
+    expect(finish()).toEqual({ 'import.meta.env.HOST': '"dev.test"' });
+    expect(project.config.env).toHaveProperty('HOST', 'dev.test');
+    expect(project.config.env).not.toHaveProperty('TOKEN');
+    await vitest.close();
+  });
+
+  it('give `process.env` the copied values with `@disableProcessEnvInjection`', async () => {
+    write('app/.env.test', 'STAGE=x\n');
+    const config = { STAGE: { value: 'x' }, FLAG: {} };
+    varlock.graph = { config, settings: { disableProcessEnvInjection: true } };
+    const { test } = defineConfig({ test: { env: loaded() } });
+    const vitest = await startVitest([{ root: 'app', test }]);
+    // varlock writes nothing in a worker, which starts with the variables of this process.
+    expect(vitest.projects[0].config.env).not.toHaveProperty('STAGE');
+    expect(process.env.STAGE).toBe('x');
+    await vitest.close();
+  });
+
+  it('give a browser test the values of its own load', async () => {
+    const other = { STAGE: { value: 'dev' }, FLAG: { value: 'dev' } };
+    modules.recordAppliedGraph({ config: other }, 'test');
+    const vitest = await startVitest([{ root: 'app' }]);
+    const [project] = vitest.projects;
+    vi.spyOn(project, 'isBrowserEnabled').mockReturnValue(true);
+    /** The `define` of the project after the final load, or without a load of its own. */
+    const finalDefine = (graph?: LoadedEnvGraph) => {
+      const env = { ...modules.startEnvironment(), STAGE: 'dev', FLAG: 'dev', MINE: 'on' };
+      project.config.env = { ...env, __VARLOCK_ENV: '{}' };
+      // The browser plugin of Vitest adds an entry for each variable.
+      const define = {
+        'import.meta.env.STAGE': '"dev"',
+        'import.meta.env.FLAG': '"dev"',
+        'import.meta.env.MINE': '"on"',
+        'import.meta.env.__VARLOCK_ENV': '"{}"',
+      };
+      Object.assign(project.vite.config, { define });
+      modules.finishTestEnv(vitest, graph && vitest.projects, graph);
+      return define;
+    };
+    const mine = { 'import.meta.env.MINE': '"on"' };
+    const graph = { config: { STAGE: { value: 'app' }, FLAG: {} } };
+    expect(finalDefine(graph)).toEqual({ ...mine, 'import.meta.env.STAGE': '"app"' });
+    // Vite writes each entry into the client code.
+    const secret = { config: { STAGE: { value: 'app', isSensitive: true }, FLAG: {} } };
+    expect(finalDefine(secret)).toEqual(mine);
+    expect(finalDefine()).toEqual(mine);
+    await vitest.close();
+  });
+
+  it('can be `process.env` itself', async () => {
+    vi.stubEnv('__VARLOCK_ENV', '{}');
+    const vitest = await startVitest([{ root: 'app', test: { env: process.env } }]);
+    vi.stubEnv('SHARED', 'global setup');
+    expect(vitest.projects.map(({ config }) => config.env?.SHARED)).toEqual(['global setup']);
+    expect(process.env).toHaveProperty('__VARLOCK_ENV');
+    await vitest.close();
+  });
+
   it('win over the shell also when an env file has the same text', async () => {
     write('app/.env.test', 'STAGE=test\nFLAG=exec("get-flag")\n');
     userEnv = { STAGE: 'live', FLAG: 'live', SHARED: 'live' };
@@ -268,6 +533,22 @@ describe('the variables of `test.env`', () => {
     expect(warnings).toEqual([
       expect.stringContaining('have the same STAGE, FLAG, SHARED in `test.env`'),
     ]);
+  });
+
+  it('come from `loadEnv` only in the config that has its result', async () => {
+    write('app/.env.test', 'STAGE=test\nFLAG=\n');
+    const set = { STAGE: 'test', FLAG: '' };
+    // varlock reads the text in the file, and not in the shell.
+    const own = { STAGE: undefined, FLAG: '' };
+    const none = { STAGE: 'none', FLAG: 'none' };
+    expect(await testEnvWith(set)).toStrictEqual(own);
+    expect(await testEnvWith(loaded())).toStrictEqual(none);
+    expect(await testEnvWith(set, loaded())).toStrictEqual(own);
+    expect(await testEnvWith(loaded(), set)).toStrictEqual(none);
+    expect(await testEnvWith({}, loaded())).toStrictEqual(none);
+    // A copy of `process.env` in the project does not hide what the root config sets.
+    vi.stubEnv('STAGE', 'test');
+    expect(await testEnvWith({ ...process.env }, set)).toStrictEqual(own);
   });
 
   it('come from the first project when the projects do not agree, with a warning', async () => {

@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { possibleFiles } from '../env-files.ts';
 import {
   availableTypesFile,
   isUserFile,
+  replacementWarnings,
   sourceOfTypesFile,
   typesFileState,
 } from '../generated-files.ts';
@@ -18,10 +20,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
 function write(name: string, content: string) {
+  fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
   fs.writeFileSync(path.join(dir, name), content);
 }
 
@@ -156,5 +160,161 @@ describe('types file name', () => {
     expect(typesFileState(dir, `# @generatePythonEnv(path=env.py)\n${schema}`)).toMatchObject({
       status: 'user-file',
     });
+  });
+});
+
+/** A file whose header has a generator with the arguments `options`. */
+function generator(...options: Array<string>): string {
+  return `# @generateTsTypes(${options.join(', ')})\n# ---\nPORT=\n`;
+}
+
+/** The warnings about the files that varlock can load for the schema in `dir`. */
+function warnings(): Array<string> {
+  return replacementWarnings(
+    dir,
+    possibleFiles([{ file: path.join(dir, '.env.schema'), directory: dir }]),
+  );
+}
+
+/** The warning about `env.d.ts` for a generator in `file`, which is not the schema. */
+function warningFor(file: string, change = '../env.varlock.d.ts'): string {
+  return `env.d.ts is your own file, but ${file} writes the types to it, so varlock replaces it each time it generates them. Change the \`path\` of \`@generateTsTypes(...)\` there to ${change}, then run \`vp dotenv init\` again.`;
+}
+
+describe('the files that a load of the schema can replace', () => {
+  beforeEach(() => {
+    write('env.d.ts', '/// <reference types="vite/client" />\n');
+    write('.env.schema', 'PORT=\n');
+  });
+
+  it('has none without a generator for a file of the user', () => {
+    write('.env.schema', generator('path=types.d.ts'));
+    write('.env', '# @import(./missing/)\n# @import(./.env.schema)\n# ---\nPORT=\n');
+    expect(warnings()).toEqual([]);
+  });
+
+  it('names the schema', () => {
+    write('.env.schema', generator('path=env.d.ts', 'auto=false'));
+    expect(warnings()).toEqual([
+      'env.d.ts is your own file, but .env.schema writes the types to it, so varlock replaces it each time it generates them. Change the `path` of `@generateTsTypes(...)` to env.varlock.d.ts, then run `vp dotenv init` again.',
+    ]);
+  });
+
+  it.each(['.env', '.env.local', '.env.production'])('names %s', (file) => {
+    write('.env.schema', generator('path=env.varlock.d.ts'));
+    write(file, generator('path=env.d.ts'));
+    // The schema already writes the first free name.
+    expect(warnings()).toEqual([warningFor(file, 'env.varlock2.d.ts')]);
+  });
+
+  it.each([
+    ['./shared/', '.env.schema'],
+    ['./shared/', '.env.staging'],
+    ['./shared/, pick=[PORT]', '.env.schema'],
+    ['./shared/.env.base, enabled=forEnv(staging)', '.env.base'],
+  ])('names a file of `@import(%s)`: %s', (target, name) => {
+    write('.env.schema', `# @import(${target})\n# ---\nPORT=\n`);
+    write(`shared/${name}`, generator('path=../env.d.ts'));
+    // varlock does not run a generator of an import without this option.
+    expect(warnings()).toEqual([]);
+    write(`shared/${name}`, generator('path=../env.d.ts', 'executeWhenImported=true'));
+    expect(warnings()).toEqual([warningFor(`shared/${name}`)]);
+  });
+
+  it('names the env file of the environment that `@currentEnv` selects, whatever its name is', () => {
+    write('.env.schema', '# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=\n');
+    for (const name of ['.env.default', '.env.example', '.env.old.local']) {
+      write(name, generator('path=env.d.ts'));
+    }
+    vi.stubEnv('APP_ENV', undefined);
+    expect(warnings()).toEqual([]);
+    vi.stubEnv('APP_ENV', 'old');
+    expect(warnings()).toEqual([warningFor('.env.old.local', 'env.varlock.d.ts')]);
+    vi.stubEnv('APP_ENV', undefined);
+    write('.env.local', 'APP_ENV="default"\n');
+    expect(warnings()).toEqual([warningFor('.env.default', 'env.varlock.d.ts')]);
+  });
+
+  it('names a file that an env file of an import imports', () => {
+    write('.env.local', '# @import(./shared/)\n# ---\nPORT=\n');
+    write('shared/.env', '# @import(../base/.env.base)\n# ---\nPORT=\n');
+    write('base/.env.base', generator('path=../env.d.ts', 'executeWhenImported=true'));
+    expect(warnings()).toEqual([warningFor('base/.env.base')]);
+  });
+
+  it('names a file of each directory whose schema is a link to the same file', () => {
+    const imports = '# @import(./packages/a/) @import(./packages/b/)';
+    write('.env.schema', `${imports}\n# ---\nPORT=\n`);
+    write('base/.env.base', generator('path=env.d.ts', 'executeWhenImported=true'));
+    write('packages/a/env.ts', '');
+    write('packages/b/env.d.ts', 'mine');
+    for (const name of ['a', 'b']) {
+      fs.symlinkSync('../../base/.env.base', path.join(dir, `packages/${name}/.env.schema`));
+    }
+    expect(warnings()).toEqual([expect.stringContaining('packages/b/env.d.ts is your own file')]);
+  });
+
+  it('names a file next to each link to the same directory', () => {
+    write('.env.schema', '# @import(./one/shared/) @import(./two/shared/)\n# ---\nPORT=\n');
+    write('real/.env.schema', generator('path=../env.d.ts', 'executeWhenImported=true'));
+    // A link to a directory above has the same import again, without an end.
+    write('real/.env', '# @import(./loop/)\n# ---\nPORT=\n');
+    fs.symlinkSync('.', path.join(dir, 'real/loop'));
+    write('one/env.ts', '');
+    write('two/env.d.ts', 'mine');
+    for (const name of ['one', 'two']) {
+      fs.symlinkSync('../real', path.join(dir, `${name}/shared`));
+    }
+    fs.unlinkSync(path.join(dir, 'env.d.ts'));
+    expect(warnings()).toEqual([
+      expect.stringContaining('two/env.d.ts is your own file, but two/shared/.env.schema writes'),
+    ]);
+  });
+
+  it('names a file once when two paths lead to it', () => {
+    write('.env.schema', '# @import(./packages/env/) @import(./modules/env/)\n# ---\nPORT=\n');
+    write('packages/env/.env.schema', generator('path=env.d.ts', 'executeWhenImported=true'));
+    write('packages/env/env.d.ts', 'mine');
+    fs.mkdirSync(path.join(dir, 'modules'));
+    fs.symlinkSync('../packages/env', path.join(dir, 'modules/env'));
+    expect(warnings()).toEqual([
+      expect.stringContaining(
+        'packages/env/env.d.ts is your own file, but packages/env/.env.schema',
+      ),
+    ]);
+  });
+
+  it('names no file that `@disable` turns off', () => {
+    const types = generator('path=env.d.ts');
+    write('.env.local', `# @disable\n${types}`);
+    write('.env', `# @disable=true\n# @import(./shared/)\n${types}`);
+    write('shared/.env.schema', generator('path=../env.d.ts', 'executeWhenImported=true'));
+    expect(warnings()).toEqual([]);
+    write('.env.local', `# @disable=forEnv(test)\n${types}`);
+    expect(warnings()).toEqual([warningFor('.env.local', 'env.varlock.d.ts')]);
+    write('.env.local', `# @disable=false\n${types}`);
+    expect(warnings()).toEqual([warningFor('.env.local', 'env.varlock.d.ts')]);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'leaves a file that this user cannot read to varlock',
+    () => {
+      write('.env.schema', '# @import(./secrets/, allowMissing=true)\n# ---\nPORT=\n');
+      write('secrets/.env.schema', 'KEY=\n');
+      fs.symlinkSync('.env.local', path.join(dir, '.env.local'));
+      fs.chmodSync(path.join(dir, 'secrets'), 0);
+      try {
+        expect(warnings()).toEqual([]);
+      } finally {
+        fs.chmodSync(path.join(dir, 'secrets'), 0o700);
+      }
+    },
+  );
+
+  it('names a file whose generator has no plain path', () => {
+    write('.env', generator('path=concat(env, ".d.ts")'));
+    expect(warnings()).toEqual([
+      '`vp dotenv init` cannot read the `path` of `@generateTsTypes(...)` in .env, so it did not write that file, which can be one of yours. Use a plain `path`, then run `vp dotenv init` again.',
+    ]);
   });
 });

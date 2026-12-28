@@ -25,8 +25,8 @@ import { variableType } from './variable-type.ts';
 
 /** What the project and its env files say about the variables of a new schema. */
 export interface SchemaFacts {
-  /** The file for the types of `ENV`. */
-  typesFile: string;
+  /** The files for the types of `ENV`. */
+  typesFiles: ReadonlyArray<string>;
   /** The prefixes of the variables that client code reads. Empty without a client app. */
   publicPrefixes: ReadonlyArray<string>;
   /** The text of the example file, `''` without one. The schema keeps its layout and its marks. */
@@ -168,7 +168,7 @@ interface Item {
 
 /** The schema without its new marks, and the items in it. */
 function collectItems(facts: SchemaFacts): { text: string; items: ReadonlyArray<Item> } {
-  const { env, names, publicPrefixes, shellNames, typesFile } = facts;
+  const { env, names, publicPrefixes, shellNames, typesFiles } = facts;
   const example = withoutViteDecorators(facts.example.replaceAll('\r\n', '\n'))
     .replace(/^(?:[ \t]*\n)+/, '')
     .trimEnd();
@@ -186,7 +186,7 @@ function collectItems(facts: SchemaFacts): { text: string; items: ReadonlyArray<
   );
   const added = [...named, ...referenced].filter((name) => !examples.has(name));
   const text = [
-    viteSchemaHeader(typesFile, publicPrefixes[0]).trimEnd(),
+    viteSchemaHeader(typesFiles, publicPrefixes[0]).trimEnd(),
     ...(example === '' ? [] : [example]),
     ...added.map((name) => `${name}=`),
   ].join('\n\n');

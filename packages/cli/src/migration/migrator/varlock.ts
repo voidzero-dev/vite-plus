@@ -4,16 +4,14 @@ import { styleText } from 'node:util';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
-import { environmentsOf, findEnvFiles } from '../../dotenv/env-files.ts';
+import { possibleEnvironmentFiles, selectsEnvironment } from '../../dotenv/env-files.ts';
 import { environmentNote } from '../../dotenv/init-report.ts';
-import { envFileDirectories, schemaFiles } from '../../dotenv/process-schema.ts';
 import type { AddWorkspace } from '../../dotenv/varlock.ts';
 import {
   addVarlockCommand,
   DOTENV_SCHEMA_FILE,
-  environmentSelector,
   INSTALL_FIELDS,
-  schemaEntryFiles,
+  schemaEntries,
   supportedVarlockRange,
   varlockRangeWarning,
 } from '../../dotenv/varlock.ts';
@@ -176,18 +174,15 @@ function autoLoadWarning(config: string, { reason, unsure }: EnvUse): string {
  * `varlockVitePlugin()` does not.
  */
 function environmentWarning(root: string): string | undefined {
-  if (environmentSelector(schemaFiles(root)) !== undefined) {
+  const entries = schemaEntries(root);
+  if (selectsEnvironment(entries)) {
     return undefined;
   }
-  const files = envFileDirectories(root).flatMap((directory) =>
-    environmentsOf(findEnvFiles(directory)).map((environment) =>
-      displayRelative(path.join(directory, `.env.${environment}`)),
-    ),
-  );
-  const [note] = environmentNote(files, true);
+  const files = new Set(possibleEnvironmentFiles(entries).map((file) => displayRelative(file)));
+  const [note] = environmentNote([...files], true);
   return (
     note &&
-    `Before, \`${VITE_PLUGIN}()\` loaded no env file of an environment, because ${displayRelative(schemaEntryFiles(root)[0])} sets no \`@currentEnv\`. ${note}`
+    `Before, \`${VITE_PLUGIN}()\` loaded no env file of an environment, because ${displayRelative(entries[0].file)} sets no \`@currentEnv\`. ${note}`
   );
 }
 

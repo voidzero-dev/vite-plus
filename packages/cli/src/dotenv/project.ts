@@ -5,10 +5,11 @@ import path from 'node:path';
 
 import type { JsonObject } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
-import { displayRelative } from '../utils/path.ts';
+import { displayRelative, isInside, isSamePath } from '../utils/path.ts';
 import type { EnvFiles } from './env-files.ts';
-import { DOTENV_SCHEMA_FILE, packageDirectory } from './varlock.ts';
-import type { ProjectConfig } from './vite-config.ts';
+import { hasDraft } from './varlock-draft.ts';
+import { DOTENV_SCHEMA_FILE, hasDotenvSchema, packageDirectory, varlockRoot } from './varlock.ts';
+import type { ProjectConfig, SchemaLookup } from './vite-config.ts';
 import { readProjectConfig } from './vite-config.ts';
 
 export interface Project {
@@ -51,25 +52,135 @@ function packageNames({ packageJson }: Project): Array<string> {
   );
 }
 
-/** The project of the working directory `cwd`. */
-export function readProject(cwd: string): Project {
-  const directory = packageDirectory(cwd);
+/**
+ * Whether `directory` has a schema that says where the app keeps it. A draft does not:
+ * `varlock init` writes it in its working directory.
+ */
+export const hasAdaptedSchema: SchemaLookup = (directory) =>
+  hasDotenvSchema(directory) && !hasDraft(directory);
+
+/** The project in `directory`. `hasSchema` tells whether a directory has a schema. */
+function projectIn(directory: string, hasSchema?: SchemaLookup): Project {
   return {
     directory,
     packageJson: readPackageJson(directory),
-    config: readProjectConfig(directory),
+    config: readProjectConfig(directory, hasSchema),
   };
 }
 
-/** Whether both paths name the same directory. */
-function isSameDirectory(directory: string, other: string): boolean {
-  return path.resolve(directory) === path.resolve(other);
+/** The project of the working directory `cwd`. */
+export function readProject(cwd: string, hasSchema?: SchemaLookup): Project {
+  return projectIn(packageDirectory(cwd), hasSchema);
+}
+
+/** Whether the Vite commands of `project` look for a schema in `directory`, and not in its Vite root. */
+function hasEnvDirectory(project: Project, directory: string): boolean {
+  const location = schemaLocation(project);
+  return (
+    location !== undefined &&
+    isSamePath(location.source, directory) &&
+    !isSamePath(location.root, directory)
+  );
+}
+
+/** The other projects that can use the env files of a directory. */
+export interface OtherProjects {
+  /** Those whose `envDir` is the directory. */
+  apps: Array<Project>;
+  /** The config files of those whose `envDir` Vite+ cannot read. */
+  unknown: Array<string>;
 }
 
 /**
- * The directory where the Vite commands look for a schema, and the Vite root. The
- * schema can exist already, as a draft of `varlock init` or of an earlier `init`.
+ * The projects in `directories` whose `envDir` is, or can be, `cwd`. An `envDir` above an
+ * app, or in another package, has another `package.json` than the app.
  */
+export function readOtherProjects(
+  cwd: string,
+  directories: ReadonlyArray<string>,
+  hasSchema?: SchemaLookup,
+): OtherProjects {
+  const own = packageDirectory(cwd);
+  const result: OtherProjects = { apps: [], unknown: [] };
+  for (const directory of directories) {
+    const app = isSamePath(directory, own) ? undefined : projectIn(directory, hasSchema);
+    if (app?.config === undefined) {
+      continue;
+    }
+    if (hasEnvDirectory(app, cwd)) {
+      result.apps.push(app);
+    } else if (app.config.integration.state === 'unknown' && app.config.setsEnvDir) {
+      result.unknown.push(app.config.file);
+    }
+  }
+  return result;
+}
+
+/** The projects that read the env files of a directory. */
+interface SharedEnvFiles {
+  /** The directory of the env files. */
+  cwd: string;
+  /** The other projects whose `envDir` is `cwd`. */
+  apps: ReadonlyArray<Project>;
+  /** Whether neither `cwd` nor a directory above it has a `package.json` with varlock. */
+  onlyAppsHaveVarlock: boolean;
+}
+
+/**
+ * The directory of the app or the package that has the types file `file`, a path from
+ * `cwd`, or `undefined` for one that all of them can read: it is in the package of the env
+ * files. `apps` has the directories in order, so the last one is the nearest.
+ */
+export function ownerOf(
+  { cwd, apps }: Pick<SharedEnvFiles, 'cwd' | 'apps'>,
+  file: string,
+): string | undefined {
+  const typesFile = path.resolve(cwd, file);
+  const packageOwner = packageDirectory(path.dirname(typesFile));
+  const app = apps.findLast(({ directory }) => isInside(directory, typesFile))?.directory;
+  const owner = app !== undefined && isInside(packageOwner, app) ? app : packageOwner;
+  return isInside(owner, cwd) ? undefined : owner;
+}
+
+/**
+ * Which of `typesFiles`, paths from `cwd`, the code of the project in `directory` reads:
+ * those for all, and its own. A project without any reads those of the others.
+ *
+ * The types extend those of the varlock that TypeScript finds from the directory of the
+ * file. They have no effect in a project that has another copy of varlock, as in two
+ * packages without a workspace.
+ */
+export function typesFilesFor(
+  context: SharedEnvFiles,
+  typesFiles: ReadonlyArray<string>,
+  directory: string,
+): ReadonlyArray<string> {
+  const { cwd, onlyAppsHaveVarlock } = context;
+  const varlock = varlockRoot(directory);
+  if (varlock === undefined && onlyAppsHaveVarlock) {
+    return [];
+  }
+  const usable = typesFiles.filter(
+    (file) => varlockRoot(path.dirname(path.resolve(cwd, file))) === varlock,
+  );
+  const own = new Set([directory, packageDirectory(directory)]);
+  const files = usable.filter((file) => {
+    const owner = ownerOf(context, file);
+    return owner === undefined || own.has(owner);
+  });
+  return files.length > 0 || onlyAppsHaveVarlock ? files : usable;
+}
+
+/** The option in the Vite config of `project` that decides the directory of the schema, when Vite+ cannot read it. */
+export function unreadableDirectory({ config }: Project): 'envDir' | 'root' | undefined {
+  const integration = config?.integration;
+  return integration?.state === 'unknown' &&
+    (integration.option === 'envDir' || integration.option === 'root')
+    ? integration.option
+    : undefined;
+}
+
+/** The directory where the Vite commands look for a schema, and the Vite root. */
 function schemaLocation({ config }: Project): { root: string; source: string } | undefined {
   const integration = config?.integration;
   switch (integration?.state) {
@@ -88,12 +199,7 @@ function schemaLocation({ config }: Project): { root: string; source: string } |
  * of the project can be those of a server there.
  */
 export function appDirectory(cwd: string, project: Project): string {
-  const location = schemaLocation(project);
-  const isEnvDirectory =
-    location !== undefined &&
-    isSameDirectory(location.source, cwd) &&
-    !isSameDirectory(location.root, cwd);
-  return isEnvDirectory ? project.directory : cwd;
+  return hasEnvDirectory(project, cwd) ? project.directory : cwd;
 }
 
 /**
@@ -164,24 +270,46 @@ export function clientPrefixes(
   return envPrefixes.length > 0 ? envPrefixes : ['VITE_'];
 }
 
-/** Why `init` cannot create a schema in `cwd`, which has the env files `files`. */
-export function layoutProblem(cwd: string, project: Project, files: EnvFiles): string | undefined {
-  const isCwd = (directory: string) => isSameDirectory(directory, cwd);
+/**
+ * Why `init` cannot create a schema in `cwd`, which has the env files `files`. `apps` are the
+ * other projects whose `envDir` is `cwd`.
+ */
+export function layoutProblem(
+  cwd: string,
+  project: Project,
+  files: EnvFiles,
+  apps: ReadonlyArray<Project> = [],
+): string | undefined {
+  const isCwd = (directory: string) => isSamePath(directory, cwd);
   const hasEnvFiles = files.loaded.length > 0 || files.examples.length > 0;
   const location = schemaLocation(project);
   const isSource = location !== undefined && isCwd(location.source);
-  if (!isCwd(project.directory) && !hasEnvFiles && !isSource) {
+  const isUsed = hasEnvFiles || apps.length > 0;
+  if (!isCwd(project.directory) && !isUsed && !isSource) {
     return `${path.basename(cwd)} has no package.json and no env files. Run \`vp dotenv init\` in ${project.directory}.`;
   }
   const [folder] = files.directories;
   if (folder !== undefined) {
     return `${folder} is a directory, but varlock reads each \`.env.*\` entry as a file. Rename it, then run \`vp dotenv init\` again.`;
   }
+  const draft = [project, ...apps]
+    .map((app) => (hasEnvDirectory(app, cwd) ? schemaLocation(app)?.root : undefined))
+    .find((root) => root !== undefined && hasDraft(root));
+  if (draft !== undefined) {
+    const file = displayRelative(path.join(draft, DOTENV_SCHEMA_FILE), cwd);
+    return `${file} is a draft of \`varlock init\`, and the Vite commands load it in place of a schema here. ${hasDraft(cwd) ? 'Delete it' : 'Move it here'}, then run \`vp dotenv init\` again.`;
+  }
   // A schema in the root would take the place of the one in the `envDir`. In
-  // another directory, the env files there can be those of a server.
-  if (location === undefined || isSource || (!isCwd(location.root) && hasEnvFiles)) {
+  // another directory, the env files there can be those of a server or another app.
+  if (location === undefined || isSource || (!isCwd(location.root) && isUsed)) {
     return undefined;
   }
   const config = displayRelative(project.config?.file ?? '', cwd);
-  return `${config} reads its env files from ${displayRelative(location.source, cwd)}, so the Vite commands look for ${DOTENV_SCHEMA_FILE} there. Run \`vp dotenv init\` in that directory.`;
+  const directory = displayRelative(location.source, cwd);
+  const problem = `${config} reads its env files from ${directory}, so the Vite commands look for ${DOTENV_SCHEMA_FILE} there.`;
+  if (!hasDraft(cwd)) {
+    return `${problem} Run \`vp dotenv init\` in that directory.`;
+  }
+  const hasOther = fs.existsSync(path.join(location.source, DOTENV_SCHEMA_FILE));
+  return `${problem} ${hasOther ? 'Delete' : 'Move'} the draft of \`varlock init\` ${hasOther ? 'here' : 'there'}, then run \`vp dotenv init\` in that directory.`;
 }

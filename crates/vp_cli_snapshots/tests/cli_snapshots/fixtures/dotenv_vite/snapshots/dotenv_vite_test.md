@@ -289,8 +289,11 @@ export default defineConfig(({ mode }) => ({
 ## `vpt write-file src/url.test.ts 'import { ENV } from '\''varlock/env'\'';
 import { expect, test } from '\''vite-plus/test'\'';
 
-test('\''has the types of varlock'\'', () => {
+test('\''has the values and the types of varlock'\'', () => {
+  // The transform puts `ENV.<name>` into the code.
+  expect(['\''VITE_FLAG'\'', '\''VITE_TAGS'\''].map((name) => Reflect.get(ENV, name))).toEqual([false, ['\''a'\'', '\''b'\'']]);
   expect([ENV.VITE_FLAG, ENV.VITE_TAGS]).toEqual([false, ['\''a'\'', '\''b'\'']]);
+  expect(process.env.VITE_FLAG).toBe('\''false'\'');
 });
 '`
 
@@ -304,7 +307,36 @@ a spread of it in test.env keeps the types of the env file
  RUN  <version> <workspace>
 
  ✓ src/url.test.ts (1 test) <duration>
-   ✓ has the types of varlock <duration>
+   ✓ has the values and the types of varlock <duration>
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  <time>
+   Duration  <duration> (<timing>)
+```
+
+## `vpt write-file vite.config.ts 'import { defineConfig, loadEnv } from '\''vite-plus'\'';
+
+export default defineConfig(({ mode }) => ({
+  test: { env: loadEnv(mode, process.cwd(), '\'''\'') },
+}));
+'`
+
+
+## `vpt write-file .env.development 'VITE_TAGS=[dev]
+'`
+
+
+## `vp dotenv exec --env development -- vp test run src/url.test.ts`
+
+a result with all variables also has the env of the command above, but the tests have their own
+
+```
+
+ RUN  <version> <workspace>
+
+ ✓ src/url.test.ts (1 test) <duration>
+   ✓ has the values and the types of varlock <duration>
 
  Test Files  1 passed (1)
       Tests  1 passed (1)

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,7 @@ import {
   environmentsOf,
   findEnvFiles,
   localEnvFiles,
+  possibleEnvironmentFiles,
   readEnvFiles,
   withoutSourceLines,
 } from '../env-files.ts';
@@ -353,6 +355,24 @@ describe('readEnvFiles', () => {
     },
   );
 
+  it.each(['.env', '.env.example'])(
+    'runs no varlock when an import of %s replaces a file of the user',
+    async (name) => {
+      const shared = '# @generateTsTypes(path=env.d.ts, executeWhenImported=true)\n# ---\n';
+      write({ [name]: '# @import(./.env.shared)\n# ---\nPORT=1\n', '.env.shared': shared });
+      write({ 'env.d.ts': 'mine' });
+      const files = name === '.env' ? { loaded: [name] } : { examples: [name] };
+      const load = vi.fn<RunVarlock>();
+      const { replaced } = await readEnvFiles(dir, { ...NO_FILES, ...files }, load);
+      expect(replaced).toEqual([
+        expect.stringMatching(
+          /^\.env\.shared: `@generateTsTypes\(\.\.\.\)` would replace your env/,
+        ),
+      ]);
+      expect(load).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(['.env', '.env.example'])('reads %s with a generator that no load runs', async (name) => {
     const header = '# @generateTsTypes(path=env.d.ts, executeWhenImported=true, auto=false)';
     write({ [name]: `${header}\n# ---\nPORT=1\n`, 'env.d.ts': 'mine' });
@@ -428,4 +448,12 @@ describe('readEnvFiles', () => {
     );
     expect(problems).toEqual(['.env.example: varlock cannot read this file.']);
   });
+});
+
+it.skipIf(process.platform === 'win32')('names an env file that is a named pipe', () => {
+  write({ '.env.schema': 'PORT=\n' });
+  // 1Password makes one for a file with secrets, and a read of it does not end here.
+  execFileSync('mkfifo', [path.join(dir, '.env.production')]);
+  const entry = { file: path.join(dir, '.env.schema'), directory: dir };
+  expect(possibleEnvironmentFiles([entry])).toEqual([path.join(dir, '.env.production')]);
 });

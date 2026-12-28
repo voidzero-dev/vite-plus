@@ -9,6 +9,7 @@ import {
   importsSchema,
   isPublicByDefault,
   modeMismatchWarning,
+  possibleImports,
   setsCurrentEnv,
   viteSchemaHeader,
   wholeImports,
@@ -17,7 +18,7 @@ import {
 
 describe('viteSchemaHeader', () => {
   it('makes only the variables with the prefix public by default, and turns off import.meta.env types', () => {
-    expect(viteSchemaHeader('env.d.ts', 'VITE_'))
+    expect(viteSchemaHeader(['env.d.ts'], 'VITE_'))
       .toBe(`# This env file uses @env-spec - see https://varlock.dev/env-spec for more info
 #
 # @defaultRequired=infer @defaultSensitive=inferFromPrefix('VITE_')
@@ -26,8 +27,26 @@ describe('viteSchemaHeader', () => {
 `);
   });
 
+  it('writes the types to each of the files', () => {
+    const files = ['frontend/env.d.ts', 'admin/env.varlock.d.ts'];
+    const header = viteSchemaHeader(files, 'VITE_');
+    expect(generatedOutputs(header).map(({ path }) => path)).toEqual(files);
+    expect(generatedOutputs(withoutViteDecorators(header))).toEqual([]);
+  });
+
+  it.each([
+    ['front end/env.d.ts', `'front end/env.d.ts'`],
+    ['a,b (old)/env.d.ts', `'a,b (old)/env.d.ts'`],
+    [`team's app/env.d.ts`, `"team's app/env.d.ts"`],
+    ['../@acme/web-app_2/env.d.ts', '../@acme/web-app_2/env.d.ts'],
+  ])('writes the path %s as varlock reads it', (file, value) => {
+    const header = viteSchemaHeader([file], 'VITE_');
+    expect(header).toContain(`\n# @generateTsTypes(path=${value}, importMetaEnv=none)\n`);
+    expect(generatedOutputs(header).map(({ path }) => path)).toEqual([file]);
+  });
+
   it('makes public items dynamic in a project without a client app', () => {
-    const header = viteSchemaHeader('env.varlock.d.ts', undefined);
+    const header = viteSchemaHeader(['env.varlock.d.ts'], undefined);
     expect(header).toContain(
       '\n# @defaultRequired=infer @defaultSensitive=false @defaultDynamic=true\n',
     );
@@ -40,7 +59,7 @@ describe('viteSchemaHeader', () => {
 describe('withoutViteDecorators', () => {
   it('removes the decorators of the Vite+ header, and the lines that this empties', () => {
     for (const prefix of ['VITE_', undefined]) {
-      const header = viteSchemaHeader('env.d.ts', prefix);
+      const header = viteSchemaHeader(['env.d.ts'], prefix);
       expect(withoutViteDecorators(`# Settings\n${header}\n# @type=url\nA=\n`)).toBe(
         `# Settings
 # This env file uses @env-spec - see https://varlock.dev/env-spec for more info
@@ -109,6 +128,36 @@ describe('generatedOutputs', () => {
     ]);
   });
 
+  it('reads no comment in a call', () => {
+    const header = `# @generateTsTypes(
+#   # path=old.d.ts, executeWhenImported=true,
+#   path='a #1.d.ts', # auto=false
+# )
+# ---
+`;
+    const output = { decorator: '@generateTsTypes', types: true, path: 'a #1.d.ts' };
+    expect(generatedOutputs(header, 'load')).toEqual([output]);
+    expect(generatedOutputs(header, 'import')).toEqual([]);
+    // A path or an option that the user turned off, before and behind the one that counts.
+    const other = `# @generateTsTypes( # path=a.d.ts
+#   # path=src/env.d.ts,
+#   path=env.d.ts # auto=false
+# )
+# ---
+`;
+    expect(generatedOutputs(other, 'load')).toEqual([{ ...output, path: 'env.d.ts' }]);
+    expect(generatedOutputs(other.replace('# auto', ', auto'), 'load')).toEqual([]);
+    expect(generatedOutputs(other.replace('# auto', ', auto'), 'codegen')).toHaveLength(1);
+    // Only a line in a call can have a space before its `#`.
+    const indented = other.replaceAll('\n#   ', '\n \t#   ');
+    expect(generatedOutputs(indented, 'load')).toEqual([{ ...output, path: 'env.d.ts' }]);
+    expect(generatedOutputs(indented.replace('# auto', ', auto'), 'load')).toEqual([]);
+    // A tab does not end a bare text, so the value of `auto` is not `false` here.
+    const tab = '# @generateTsTypes(path=env.d.ts, auto=false\t# note\n# )\n# ---\n';
+    expect(generatedOutputs(tab, 'load')).toEqual([{ ...output, path: 'env.d.ts' }]);
+    expect(generatedOutputs(tab.replace('\t', ' '), 'load')).toEqual([]);
+  });
+
   it('has no path for a value that is not plain', () => {
     for (const value of [
       "concat('env', '.d.ts')",
@@ -136,8 +185,8 @@ describe('generatedOutputs', () => {
 
 describe('isPublicByDefault', () => {
   it('reads @defaultSensitive=false from the header', () => {
-    expect(isPublicByDefault(viteSchemaHeader('env.d.ts', undefined))).toBe(true);
-    expect(isPublicByDefault(viteSchemaHeader('env.d.ts', 'VITE_'))).toBe(false);
+    expect(isPublicByDefault(viteSchemaHeader(['env.d.ts'], undefined))).toBe(true);
+    expect(isPublicByDefault(viteSchemaHeader(['env.d.ts'], 'VITE_'))).toBe(false);
     expect(isPublicByDefault('# @defaultSensitive=true\n# ---\n')).toBe(false);
   });
 });
@@ -177,7 +226,7 @@ describe('currentEnvReferences', () => {
     }
     const call =
       '# @currentEnv=if(eq(${CI_KIND}, "a)"), ref(A_ENV), $B_ENV) @public=$OTHER\n# ---\n';
-    expect(currentEnvReferences(call)).toEqual(['CI_KIND', 'A_ENV', 'B_ENV', 'OTHER']);
+    expect(currentEnvReferences(call)).toEqual(['CI_KIND', 'A_ENV', 'B_ENV']);
     expect(currentEnvReferences('# @currentEnv=production\n# ---\n')).toEqual([]);
     expect(currentEnvReferences('# ---\nA=$B\n')).toEqual([]);
   });
@@ -213,8 +262,27 @@ describe('a decorator in the header', () => {
       `# @generateTsTypes(\n#   path=a.d.ts\n# ) ${selector}\n`,
       true,
     ],
+    [
+      'after calls in a decorator on several lines',
+      `# @import(./a/,\n#   enabled=not(eq($A, "1"))) ${selector}\n`,
+      true,
+    ],
+    ['after a list on several lines', `# @tags=[\n#   a,\n# ] ${selector}\n`, true],
+    ['after a hash in quotes', `# @docs('a # b', "c # d") ${selector}\n`, true],
+    ['after a bracket in quotes', `# @x(\n#   eq($A, '(')) ${selector}\n`, true],
+    ['after an open bracket', `# @see a(b ${selector}\n`, true],
     ['in text', `# Add ${selector} here\n`, false],
     ['in text with parentheses', `# see (the docs) ${selector}\n`, false],
+    ['in text with calls', `# e.g. a(b(c), d) ${selector}\n`, false],
+    ['in text behind a bracket', `# 1) ${selector}\n`, false],
+    ['in quotes', `# @docs="a ${selector} b"\n`, false],
+    ['in a call', `# @docs(\n#   ${selector}\n# )\n`, false],
+    ['in a comment directly behind a value', `# @defaultRequired=false# ${selector}\n`, false],
+    [
+      'in a comment with quotes',
+      `# @defaultSensitive=inferFromPrefix('VITE_') # was 'x' ${selector}\n`,
+      false,
+    ],
     ['in a comment', `# @defaultRequired=false # ${selector}\n`, false],
   ])('counts %s', (_, header, counts) => {
     expect(setsCurrentEnv(`${header}# ---\nAPP_ENV=\n`)).toBe(counts);
@@ -235,6 +303,89 @@ describe('wholeImports', () => {
     ];
     expect(wholeImports(header.join('\n'))).toEqual(['./a/', './b c/', './.env.d']);
     expect(wholeImports('TOKEN=')).toEqual([]);
+    // Those of some items or with a condition count when varlock can load the file.
+    expect(possiblePaths(header.join('\n'))).toEqual(
+      ['a/', 'b c/', '.env.d', 'e/', 'f/', 'g/', 'h/', 'i/'].map((target) => `./${target}`),
+    );
+  });
+
+  it('reads a call with comments and quotes in it', () => {
+    const header = `# @import( # The shared items
+#   # ./old/,
+#   "./it's #1/", # Set enabled=false to turn it off (for a test).
+#   # pick=[TOKEN],
+# ) @import('./b/')
+# ---
+TOKEN=
+`;
+    expect(wholeImports(header)).toEqual(["./it's #1/", './b/']);
+    expect(possiblePaths(header)).toEqual(["./it's #1/", './b/']);
+  });
+});
+
+/** The paths that varlock can load for `schema`. */
+function possiblePaths(schema: string): Array<string> {
+  return possibleImports(schema).map((entry) => entry.path);
+}
+
+describe('possibleImports', () => {
+  it('leaves out only an import that varlock never loads', () => {
+    const header = [
+      '# @import(./a/, enabled=false) @import(./b/, pick=[A], enabled = false)',
+      '# @import(',
+      '#   "~/c/",',
+      '#   enabled=falsy($A),',
+      '# ) @import($D)',
+      '# ---',
+    ];
+    expect(possiblePaths(header.join('\n'))).toEqual(['~/c/', '$D']);
+  });
+
+  it('takes a tag for no comment', () => {
+    const header = [
+      '# @import(./a/, pick=[#client, #server])',
+      '# @import(./b/, enabled=false)',
+      '# @import(./c/, omit=[#a, #b]) @import(./d/)',
+      '# @import(./e/, # @import(./f/)',
+      '#   allowMissing=true)',
+      '# @defaultSensitive=false #note @import(./g/)',
+      '# ---',
+    ];
+    expect(possiblePaths(header.join('\n'))).toEqual(['./a/', './c/', './d/', './e/']);
+  });
+
+  it.each([
+    ["./it's/", "./it's/"],
+    [String.raw`'./it\'s/'`, "./it's/"],
+    ['"./it\'s (1)/"', "./it's (1)/"],
+    ['./a/,# enabled=false\n# ', './a/'],
+    ['"./a/"# enabled=false\n# ', './a/'],
+    ['# ./old/\n#   ./a/', './a/'],
+    ['./a#1/', './a#1/'],
+  ])('reads the path in @import(%s) as varlock does', (args, target) => {
+    expect(possiblePaths(`# @import(${args}) @import(./b/)\n# ---\n`)).toEqual([target, './b/']);
+  });
+
+  it.each([
+    ['', true],
+    ['allowMissing=true, enabled=true', true],
+    ['pick=[APP_ENV]', true],
+    ['pick=[TOKEN, "APP_ENV"], allowMissing=true', true],
+    ['TOKEN, APP_ENV', true],
+    ['omit=[TOKEN]', true],
+    ['pick=[TOKEN]', false],
+    // Vite+ does not read a pattern or a tag.
+    ['pick=[APP_*]', false],
+    ['omit=[APP_*]', false],
+    ['pick=[\n#   #client,\n#   #web\n# ]', false],
+    ['pick=[]', false],
+    ['omit=[TOKEN, APP_ENV]', false],
+    ['TOKEN', false],
+    ['enabled=forEnv(test)', false],
+    ['pick=[APP_ENV], enabled=$IS_ON', false],
+  ])('knows whether an import with the options %j always has an item', (options, isSure) => {
+    const [entry] = possibleImports(`# @import(./a/, ${options})\n# ---\nA=\n`);
+    expect(entry.alwaysHas('APP_ENV')).toBe(isSure);
   });
 });
 

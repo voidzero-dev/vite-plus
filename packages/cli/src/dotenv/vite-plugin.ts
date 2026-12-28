@@ -188,7 +188,8 @@ function createDotenvPlugins(): Array<Plugin> {
             },
           };
           if (isTestProject(config)) {
-            main.configureVitest = ({ vitest }) => unloadUnusedSchema(vitest.projects);
+            // oxlint-disable-next-line typescript/no-misused-promises -- Vitest awaits the hook.
+            main.configureVitest = ({ vitest }) => unloadUnusedSchema(vitest);
           }
           if (!isVitestConfig(config)) {
             main.resolveId = {

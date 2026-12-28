@@ -148,6 +148,8 @@ With `@currentEnv`, `--mode` and `--env` do not select env files. `vp dotenv che
 
 `vp dev`, `vp build`, `vp preview`, and `vp test` look for `.env.schema` in the root of the app: the `root` of the config, the directory on the command line, as in `vp build apps/web`, or else the working directory. When the root has none, they look in Vite's `envDir`. The `vp dotenv` commands look in the working directory.
 
+Several apps can have the same `envDir`, such as the root of a workspace. Run `vp dotenv init` in that directory. It also sets up the apps.
+
 varlock reads the env files next to the schema. When the schema is in the root and `envDir` is another directory with env files, a warning names the files that varlock does not load.
 
 To keep the schema in another directory, set [`varlock.loadPath`](https://varlock.dev/reference/cli-commands/) in `package.json`, which all commands use. It can also be a list, such as `["./", "./env/"]` for a schema in the root and env files in `env/`. `vp dotenv init` does not support this layout. Write the schema there yourself, and add the dependency with `vp add "varlock@^1.26.0"`.
@@ -413,7 +415,7 @@ A job without the secrets, such as one for a pull request from a fork, fails in 
 
 Create `.env.schema`, and set up the project for it. `init` has no prompts, so it works the same way in CI and for a coding agent. It prints the names of variables, and never a value.
 
-The new schema starts with the text of `.env.example`, with its comments, its order, and its marks. Below that, it has an item for each other variable in the env files, and for each variable that a value refers to. Without an example file, it also has those that the source code reads. For each variable without a mark, `init` looks at the name and at the values. The first row that matches decides:
+The new schema starts with the text of `.env.example`, with its comments, its order, and its marks. Below that, it has an item for each other variable in the env files, and for each variable that a value refers to. Without an example file, it also has those that the source code reads. In an `envDir`, that is the code of each app that uses it, also of an app in another package. For each variable without a mark, `init` looks at the name and at the values. The first row that matches decides:
 
 | Variable                                                                                        | In the schema of a client app                                      |
 | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
@@ -432,20 +434,20 @@ The values in `.env` files stay out of the schema. A value in `.env.example` bec
 
 Next.js, Nuxt, and Astro do not read `vite.config.ts`, so they do not load the schema. Start such a framework with [`vp dotenv exec`](#vp-dotenv-exec), or add the varlock integration that `init` names.
 
-| File                                   | What `init` changes                                                                                                                                                                            |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `package.json`                         | Adds `varlock` to `dependencies` with `vp add "varlock@^1.26.0"`, the range that this version of Vite+ supports. A `varlock` in `devDependencies` moves, because built server code imports it. |
-| `.gitignore`                           | Adds `!.env.schema` when Git would ignore the schema.                                                                                                                                          |
-| `env.d.ts`                             | Writes the types of `ENV`. When the project has its own `env.d.ts`, the types go to `env.varlock.d.ts`.                                                                                        |
-| `tsconfig.json` or `tsconfig.app.json` | Adds that file to `include` when nothing there covers it. A warning names an entry of `exclude` that covers it.                                                                                |
-| `vite.config.ts`                       | Adds that file to `fmt.ignorePatterns`, because varlock writes it in its own format on each load. In a workspace, the pattern goes into the config at the root.                                |
-| `bunfig.toml`                          | Sets `env = false` when the project uses Bun, so that Bun does not load the env files itself.                                                                                                  |
+| File                                   | What `init` changes                                                                                                                                                                                                                                                        |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `package.json`                         | Adds `varlock` to `dependencies` with `vp add "varlock@^1.26.0"`, the range that this version of Vite+ supports. A `varlock` in `devDependencies` moves, because built server code imports it. An app with this `envDir` that does not find that varlock gets its own one. |
+| `.gitignore`                           | Adds `!.env.schema` when Git would ignore the schema.                                                                                                                                                                                                                      |
+| `env.d.ts`                             | Writes the types of `ENV`. When the project has its own `env.d.ts`, the types go to `env.varlock.d.ts`.                                                                                                                                                                    |
+| `tsconfig.json` or `tsconfig.app.json` | Adds that file to `include` when nothing there covers it, for each app that uses the schema. A warning names an entry of `exclude` that covers it.                                                                                                                         |
+| `vite.config.ts`                       | Adds that file to `fmt.ignorePatterns`, because varlock writes it in its own format on each load. In a workspace, the pattern goes into the config at the root.                                                                                                            |
+| `bunfig.toml`                          | Sets `env = false` when the project uses Bun, so that Bun does not load the env files itself.                                                                                                                                                                              |
 
 When `init` cannot change a file, it prints what to add.
 
 Without Vite+, `oxfmt` reads `.oxfmtrc.json` or `oxfmt.config.ts`, and not `vite.config.ts`. When the project has such a file without an entry for the types file, `init` leaves it unchanged and names the entry that its `ignorePatterns` needs.
 
-With an existing `.env.schema`, `init` keeps the file, writes the types, and sets up the project. It does not write types over a file of yours: it names the decorator whose `path` to change.
+With an existing `.env.schema`, `init` keeps the file, writes the types, and sets up the project. It does not write types over a file of yours: it names the decorator whose `path` to change, also one in an env file or in an imported schema.
 
 ### `vp dotenv check`
 

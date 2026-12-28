@@ -91,8 +91,11 @@ steps = [
   { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\nVITE_FLAG=true\n\n# @type=array\nVITE_TAGS=\n"], snapshot = false },
   { argv = ["vpt", "write-file", ".env.test", "VITE_FLAG=false\nVITE_TAGS=[a, b]\n"], snapshot = false },
   { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig, loadEnv } from 'vite-plus';\n\nexport default defineConfig(({ mode }) => ({\n  test: { env: { ...loadEnv(mode, process.cwd()), TZ: 'UTC' } },\n}));\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "src/url.test.ts", "import { ENV } from 'varlock/env';\nimport { expect, test } from 'vite-plus/test';\n\ntest('has the types of varlock', () => {\n  expect([ENV.VITE_FLAG, ENV.VITE_TAGS]).toEqual([false, ['a', 'b']]);\n});\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "src/url.test.ts", "import { ENV } from 'varlock/env';\nimport { expect, test } from 'vite-plus/test';\n\ntest('has the values and the types of varlock', () => {\n  // The transform puts `ENV.<name>` into the code.\n  expect(['VITE_FLAG', 'VITE_TAGS'].map((name) => Reflect.get(ENV, name))).toEqual([false, ['a', 'b']]);\n  expect([ENV.VITE_FLAG, ENV.VITE_TAGS]).toEqual([false, ['a', 'b']]);\n  expect(process.env.VITE_FLAG).toBe('false');\n});\n"], snapshot = false },
   { argv = ["vp", "test", "run", "src/url.test.ts"], comment = "a spread of it in test.env keeps the types of the env file" },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig, loadEnv } from 'vite-plus';\n\nexport default defineConfig(({ mode }) => ({\n  test: { env: loadEnv(mode, process.cwd(), '') },\n}));\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.development", "VITE_TAGS=[dev]\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "exec", "--env", "development", "--", "vp", "test", "run", "src/url.test.ts"], comment = "a result with all variables also has the env of the command above, but the tests have their own" },
 ]
 
 [[case]]

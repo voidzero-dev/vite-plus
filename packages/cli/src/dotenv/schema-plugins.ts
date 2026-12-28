@@ -43,6 +43,7 @@ import {
 import { processState } from './process-state.ts';
 import { hiddenVariable } from './task-env.ts';
 import { hasTestEnv, runWithTestEnv, serverInitCode, startCommandEnv } from './test-env-setup.ts';
+import { testEnvOf } from './test-env-sources.ts';
 import {
   endCommandEnv,
   endEnvAfterBuild,
@@ -147,13 +148,14 @@ async function applyNow(
   const isProject = isTestProject(config);
   const schemaRoot = isProject ? schemaForProject(directory) : configSchema;
   const outputHasSecrets = options.ssrInjectMode === 'resolved-env';
-  const testEnv = config.test?.env ?? {};
   const loadOptions: LoadOptions = {
     mode: env.mode,
     isProvisional: isProject,
     isBuild,
     outputHasSecrets,
-    testEnv: isVitest ? withoutCopies(testEnv, schemaRoot, env.mode, varlock.userEnv()) : undefined,
+    testEnv: isVitest
+      ? withoutCopies(testEnvOf(config.test), schemaRoot, env.mode, varlock.userEnv())
+      : undefined,
   };
   loadSchema(varlock, schemaRoot, loadOptions);
   const request = currentLoadRequest();

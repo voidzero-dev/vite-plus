@@ -3,14 +3,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 
-import { loadEnv } from 'vite';
+import { loadEnv, mergeConfig } from 'vite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { removeCopiedVariables, unresolvedCopies, withoutCopies } from '../copied-env.ts';
+import {
+  removeCopiedVariables,
+  unresolvedCopies,
+  withoutCopies,
+  withoutOtherLoads,
+} from '../copied-env.ts';
 import type { LoadedEnvGraph } from '../integration.ts';
 import { recordAppliedGraph, requestLoad } from '../load-request.ts';
-import { loadEnv as loadEnvOfVitePlus, recordTestEnv } from '../own-env.ts';
-import { recordLoadedSchema, startEnvironment } from '../process-schema.ts';
+import { loadEnv as loadEnvOfVitePlus } from '../own-env.ts';
+import { recordParentValues } from '../parent-env.ts';
+import { recordLoadedSchema, recordRootConfig, startEnvironment } from '../process-schema.ts';
+import { testEnvOf, withTestEnvSources } from '../test-env-sources.ts';
 import { createFakeVarlock, resetProcessState } from './fake-integration.ts';
 
 const runner = vi.hoisted(() => ({ env: {} as Record<string, string> }));
@@ -203,7 +210,14 @@ it('names the copies of a file that another file overrides', () => {
 
 /** What varlock gets for `testEnv` in `test.env`. */
 const own = (testEnv: NodeJS.ProcessEnv, shell: NodeJS.ProcessEnv = {}) =>
-  withoutCopies(testEnv, root, 'production', shell);
+  withoutCopies(testEnvOf({ env: testEnv }), root, 'production', shell);
+
+/** The same for a test project that sets `env`, next to the `test.env` of the root config. */
+function ownOfProject(testEnv: NodeJS.ProcessEnv, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const config = withTestEnvSources({ test: { env: testEnv } });
+  const project = withTestEnvSources({ test: { env } });
+  return withoutCopies(testEnvOf(mergeConfig(config, project).test), root, 'production', {});
+}
 
 /** The variables of the env files in `testEnv`, without those of the shell. */
 const ofFiles = (testEnv: NodeJS.ProcessEnv) =>
@@ -340,21 +354,186 @@ it('takes a text out of `test.env` with a reference that a cached task hides', (
 
 it('takes the result of the `loadEnv` of Vite+ out of `test.env`, also with a prefix', () => {
   write({ ...FILES, '.env.production': `${FILES['.env.production']}VP_LABEL=\nAPP_ID=\n` });
-  const set = { VP_LABEL: '', APP_ID: '' };
-  expect(own(set)).toStrictEqual(set);
   const env = loadEnvOfVitePlus('production', root, 'VP_');
   // The config can use a result for something else, such as `define`.
-  recordTestEnv({ ...env });
   expect(ofFiles(own({ ...env, VP_KEY: 'key' }))).toMatchObject({ VP_LABEL: '', VP_KEY: 'key' });
-  recordTestEnv(env);
-  expect(ofFiles(own(env))).toStrictEqual({});
-  // A project can add variables to those of the root config, and change some.
-  const changed = { APP_ID: '', VP_TITLE: 'Acme' };
-  expect(ofFiles(own({ ...env, ...changed }))).toStrictEqual(changed);
-  // Without the other variables, it is no result.
-  expect(own(set)).toStrictEqual(set);
+  const { test } = withTestEnvSources({ test: { env } });
+  expect(ofFiles(withoutCopies(testEnvOf(test), root, 'production', {}))).toStrictEqual({});
   // The config can set a variable of the process after it called `loadEnv`.
-  expect(ofFiles(own(env, { VP_HOST: 'live.test' }))).toStrictEqual({ VP_HOST: undefined });
+  const shell = { VP_HOST: 'live.test' };
+  expect(ofFiles(withoutCopies(testEnvOf(test), root, 'production', shell))).toStrictEqual({
+    VP_HOST: undefined,
+  });
+});
+
+it('tells the variables of a test project from a copy in the root config', () => {
+  write({ ...FILES, '.env.production': `${FILES['.env.production']}VP_LABEL=\n` });
+  const set = { VP_LABEL: '', VP_TITLE: 'Acme', APP_ID: '' };
+  const { VP_TITLE } = loadEnv('production', root, '');
+  const copies = [
+    loadEnvOfVitePlus('production', root, 'VP_'),
+    loadEnvOfVitePlus('production', root, ''),
+    { ...loadEnv('production', root, ''), VP_ZONE: '' },
+  ];
+  for (const copy of copies) {
+    const { VP_ZONE, ...rest } = ofFiles(ownOfProject(copy, set));
+    expect(rest).toStrictEqual(set);
+    expect(VP_ZONE).toBe(copy.VP_ZONE);
+    // varlock reads the text in the file, and not in the shell.
+    expect(ofFiles(ownOfProject(copy, { VP_TITLE }))).toHaveProperty('VP_TITLE', undefined);
+    // The project can have the copy too.
+    expect(ofFiles(ownOfProject(set, copy))).toStrictEqual({
+      APP_ID: '',
+      ...(VP_ZONE !== undefined && { VP_ZONE }),
+    });
+  }
+});
+
+it('knows the config of each variable after a merge', () => {
+  write(FILES);
+  const shared = withTestEnvSources({ test: { env: loadEnvOfVitePlus('production', root, '') } });
+  const title = { VP_TITLE: 'Acme' };
+  const own = withTestEnvSources({ test: { env: title } });
+  // `defineConfig(mergeConfig(shared, defineConfig({ ... })))`.
+  const merged = withTestEnvSources(mergeConfig(shared, own));
+  const { variables, sources } = testEnvOf(merged.test);
+  expect(variables).toHaveProperty('VP_HOST');
+  expect(sources.get('VP_HOST')).toMatchObject({ isResult: true });
+  expect(sources.get('VP_TITLE')).toMatchObject({ isResult: false, variables: title });
+  // Another text, or another list of variables, is of the config that has it.
+  const spread = { ...shared.test, env: title };
+  for (const test of [spread, { ...shared.test, env: { ...shared.test.env, ...title } }]) {
+    const config = withTestEnvSources({ test });
+    expect(testEnvOf(config.test).sources.get('VP_TITLE')).toMatchObject({ isResult: false });
+  }
+  // A config that the user prints shows the option.
+  expect(JSON.stringify({ ...merged.test, env: {} })).not.toContain('Acme');
+  // Vitest gives this object the env of the tests.
+  const live = { test: { env: process.env } };
+  expect(withTestEnvSources(live)).toBe(live);
+});
+
+it('finds the copies in `loadEnv` also when a shared config sets one of the variables', () => {
+  write({ ...FILES, '.env.production': `${FILES['.env.production']}VP_LABEL=\n` });
+  // Vitest sets it before the config loads, so the shell seems to have it.
+  vi.stubEnv('NODE_ENV', 'test');
+  resetProcessState();
+  startEnvironment();
+  const env = loadEnv('production', root, '');
+  for (const shared of [{ NODE_ENV: 'test' }, { VP_HOST: 'api.test' }]) {
+    const config = withTestEnvSources({ test: { env: shared } });
+    const { test } = withTestEnvSources(mergeConfig(config, { test: { env } }));
+    const left = ofFiles(withoutCopies(testEnvOf(test), root, 'production', {}));
+    // The value of the shared config is its own.
+    expect(left).toEqual('VP_HOST' in shared ? { VP_HOST: undefined } : {});
+  }
+});
+
+it('takes the values of another load out of `test.env`', () => {
+  write(FILES);
+  startEnvironment();
+  // `varlock/auto-load` in vite.config.ts does not know the mode. The user set `VP_ZONE`.
+  const graph: LoadedEnvGraph = {
+    config: { VP_TITLE: { value: 'Default' }, VP_PORT: { value: 80 }, VP_ZONE: { value: 'UTC' } },
+    overrideKeys: ['VP_ZONE'],
+  };
+  recordAppliedGraph(graph, 'production');
+  recordAppliedGraph({ config: { VP_TITLE: { value: 'Local' } } }, 'production');
+  const values = { VP_TITLE: 'Default', VP_PORT: '80', VP_ZONE: 'UTC' };
+  const all = { ...startEnvironment(), ...values, __VARLOCK_ENV: JSON.stringify(graph) };
+  expect(ofFiles(own(all))).toStrictEqual({ VP_ZONE: 'UTC' });
+  expect(ofFiles(own({ ...all, VP_TITLE: 'Test' }))).toStrictEqual({
+    VP_TITLE: 'Test',
+    VP_ZONE: 'UTC',
+  });
+  // The config sets these itself.
+  expect(own(values)).toStrictEqual(values);
+});
+
+it('takes the values of a parent process out of `test.env`', () => {
+  write(FILES);
+  // `vp dotenv exec --env development` above the tests. No other env has `VP_KEY`.
+  const graph = { config: { VP_TITLE: { value: 'Dev' }, VP_KEY: { value: 'dev-only' } } };
+  vi.stubEnv('VP_TITLE', 'Dev');
+  vi.stubEnv('VP_KEY', 'dev-only');
+  startEnvironment();
+  const variables: NodeJS.Dict<string> = { __VARLOCK_ENV: JSON.stringify(graph) };
+  recordParentValues(
+    (name) => variables[name],
+    () => '',
+  );
+  recordAppliedGraph({ config: { VP_TITLE: { value: 'Local' } } }, 'production');
+  // The load of the tests took `VP_KEY` out of `process.env`.
+  const variablesAtStart: NodeJS.ProcessEnv = { ...startEnvironment(), VP_ZONE: 'UTC' };
+  const { VP_KEY, ...all } = variablesAtStart;
+  expect(VP_KEY).toBe('dev-only');
+  for (const copy of [{ ...all, VP_KEY }, all, { ...all, VP_TITLE: 'Local' }]) {
+    expect(own(copy)).toMatchObject({ VP_ZONE: 'UTC' });
+    expect(own(copy)).not.toHaveProperty('VP_TITLE');
+    expect(own(copy)).not.toHaveProperty('VP_KEY');
+  }
+});
+
+it('keeps a value that the config adds to a copy of the variables, also in the next load', () => {
+  write(FILES);
+  const copy = { ...startEnvironment(), VP_TITLE: 'Test' };
+  const testEnv = own(copy);
+  expect(testEnv).toHaveProperty('VP_TITLE', 'Test');
+  requestLoad({
+    environment: 'production',
+    varlockDirectory: root,
+    allowsMissingBootValues: false,
+    isProvisional: false,
+    variables: {},
+    testEnv,
+  });
+  // varlock names each variable that wins over the files.
+  const graph = { config: { VP_TITLE: { value: 'Test' } }, overrideKeys: ['VP_TITLE'] };
+  recordAppliedGraph(graph, 'production');
+  expect(own(copy)).toHaveProperty('VP_TITLE', 'Test');
+});
+
+it('keeps a value of the config also when varlock then reads the same text in a file', () => {
+  write(FILES);
+  const shell = { VP_TITLE: 'Live' };
+  const copy = { ...startEnvironment(), ...shell, VP_TITLE: 'Local' };
+  const testEnv = own(copy, shell);
+  // varlock reads the file, and not the variable of the shell.
+  expect(ofFiles(testEnv)).toStrictEqual({ VP_TITLE: undefined });
+  recordAppliedGraph({ config: { VP_TITLE: { value: 'Local' } } }, 'production');
+  expect(own(copy, shell)).toStrictEqual(testEnv);
+  // `vp test --watch` reads the config again.
+  recordRootConfig({ isSchemaOff: false, schemaRoot: root, mode: 'production' });
+  expect(own(copy, shell)).toStrictEqual(testEnv);
+  const left = withoutOtherLoads(testEnvOf({ env: copy }), { schemaRoot: root });
+  expect(left).toHaveProperty('VP_TITLE', 'Local');
+  // The config of a project with another schema copied the same text.
+  const other = withoutOtherLoads(testEnvOf({ env: copy }), { schemaRoot: `${root}-other` });
+  expect(other).not.toHaveProperty('VP_TITLE');
+});
+
+it('keeps a value that the config adds to a copy, with the text of another load', () => {
+  write(FILES);
+  startEnvironment();
+  recordAppliedGraph({ config: { VP_TITLE: { value: 'Local' } } }, 'production');
+  const added = withTestEnvSources({ test: { env: { ...process.env, VP_TITLE: 'Local' } } });
+  expect(withoutOtherLoads(testEnvOf(added.test))).toHaveProperty('VP_TITLE');
+  // The other load is in `process.env` when the config copies it.
+  vi.stubEnv('VP_TITLE', 'Local');
+  const copied = withTestEnvSources({ test: { env: { ...process.env } } });
+  expect(withoutOtherLoads(testEnvOf(copied.test))).not.toHaveProperty('VP_TITLE');
+});
+
+it('keeps a value of `test.env` that a parent process has, but not this one', () => {
+  // A cached `vp run` task hides the variables of `vp dotenv exec` above it.
+  startEnvironment();
+  const graph = { config: { VP_TITLE: { value: 'Dev' } } };
+  recordParentValues(
+    (name) => (name === '__VARLOCK_ENV' ? JSON.stringify(graph) : undefined),
+    () => '',
+  );
+  const copy = { ...startEnvironment(), VP_TITLE: 'Dev' };
+  expect(ofFiles(own(copy))).toStrictEqual({ VP_TITLE: 'Dev' });
 });
 
 it('lets each variable of `test.env` win over the shell, also a copy', () => {

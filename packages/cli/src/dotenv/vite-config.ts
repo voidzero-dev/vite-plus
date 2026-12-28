@@ -17,9 +17,10 @@ import {
   unwrapTypeExpression,
 } from '../migration/ast-utils.ts';
 import { SourceEditor } from '../migration/vitest-v5/ast.ts';
-import { displayRelative } from '../utils/path.ts';
+import { displayRelative, isSamePath } from '../utils/path.ts';
 import { findViteConfig } from '../utils/vite-config-lookup.ts';
 import { isConfigHelper, isOtherConfigModule, parseConfig, propertyValues } from './config-edit.ts';
+import { hasDraft } from './varlock-draft.ts';
 import { DOTENV_SCHEMA_FILE, hasDotenvSchema } from './varlock.ts';
 
 /** What a Vite config exports by default. */
@@ -222,16 +223,20 @@ function staticPath(node: Node, file: string, cwd: string): string | undefined {
   }
 }
 
+/** Whether a directory has a schema. */
+export type SchemaLookup = (directory: string) => boolean;
+
 /**
  * What the varlock integration of Vite+ does with the config `file` of the
  * project in `dir`, where its commands run. A config with more than one config
  * object, such as the returns of two branches, is `off` only when each one
- * turns the schema off.
+ * turns the schema off. `hasSchema` tells whether a directory has a schema.
  */
 export function vitePlusIntegration(
   file: string,
   source: string,
   dir: string,
+  hasSchema: SchemaLookup = hasDotenvSchema,
 ): VitePlusIntegration {
   const { objects } = parseConfig(file, source);
   const off = objects.map(turnsSchemaOff);
@@ -254,7 +259,7 @@ export function vitePlusIntegration(
   if (root === undefined) {
     return { state: 'unknown', option: 'root' };
   }
-  if (hasDotenvSchema(root)) {
+  if (hasSchema(root)) {
     return { state: 'loads', root, schemaRoot: root };
   }
   const envDir = staticProperty(object, 'envDir');
@@ -263,7 +268,7 @@ export function vitePlusIntegration(
   if (envDirectory === undefined) {
     return { state: 'unknown', option: 'envDir' };
   }
-  return hasDotenvSchema(envDirectory)
+  return hasSchema(envDirectory)
     ? { state: 'loads', root, schemaRoot: envDirectory }
     : { state: 'no-schema', root, envDirectory };
 }
@@ -283,8 +288,17 @@ function configuredPrefixes(file: string, source: string): Array<string> {
   });
 }
 
-function isSameDirectory(left: string, right: string): boolean {
-  return path.resolve(left) === path.resolve(right);
+/** Whether an object in the config `file` has an `envDir`, also one that Vite+ does not know as the config. */
+function mentionsEnvDir(file: string, source: string): boolean {
+  let isMentioned = false;
+  new SourceEditor(file, source).visit({
+    ObjectExpression({ properties }) {
+      isMentioned ||= properties.some(
+        (property) => property.type === 'Property' && propertyName(property.key) === 'envDir',
+      );
+    },
+  });
+  return isMentioned;
 }
 
 /** The Vite config of a project, as far as `vp dotenv init` can read it. */
@@ -292,12 +306,17 @@ export interface ProjectConfig {
   file: string;
   exported: ConfigExport;
   integration: VitePlusIntegration;
+  /** Whether the file sets an `envDir`, also in a form that Vite+ cannot read. */
+  setsEnvDir: boolean;
   /** The prefixes in `envPrefix`. Empty when the config sets none, or not as text. */
   envPrefixes: ReadonlyArray<string>;
 }
 
 /** The Vite config in `directory`. A config that does not parse has an `unknown` state. */
-export function readProjectConfig(directory: string): ProjectConfig | undefined {
+export function readProjectConfig(
+  directory: string,
+  hasSchema?: SchemaLookup,
+): ProjectConfig | undefined {
   const file = findViteConfig(directory);
   if (file === undefined) {
     return undefined;
@@ -307,7 +326,8 @@ export function readProjectConfig(directory: string): ProjectConfig | undefined 
     return {
       file,
       exported: configExport(file, source),
-      integration: vitePlusIntegration(file, source, directory),
+      integration: vitePlusIntegration(file, source, directory, hasSchema),
+      setsEnvDir: mentionsEnvDir(file, source),
       envPrefixes: configuredPrefixes(file, source),
     };
   } catch {
@@ -315,6 +335,7 @@ export function readProjectConfig(directory: string): ProjectConfig | undefined 
       file,
       exported: { kind: 'unknown' },
       integration: { state: 'unknown', option: 'dotenv' },
+      setsEnvDir: false,
       envPrefixes: [],
     };
   }
@@ -361,17 +382,19 @@ function otherSchema(
       };
     case 'loads': {
       const { schemaRoot } = integration;
-      return isSameDirectory(schemaRoot, cwd)
+      return isSamePath(schemaRoot, cwd)
         ? undefined
         : {
             reason: `the config in ${file} loads ${displayRelative(path.join(schemaRoot, DOTENV_SCHEMA_FILE), cwd)}`,
-            fix: 'Import one schema into the other with `@import` to use both.',
+            fix: hasDraft(schemaRoot)
+              ? 'Delete that file, which is a draft of `varlock init`.'
+              : 'Import one schema into the other with `@import` to use both.',
             needsVitePlusConfig: false,
           };
     }
     case 'no-schema': {
       const { root, envDirectory } = integration;
-      return isSameDirectory(envDirectory, cwd)
+      return isSamePath(envDirectory, cwd)
         ? undefined
         : {
             reason: `${file} reads its env files from ${displayRelative(envDirectory, cwd)}`,

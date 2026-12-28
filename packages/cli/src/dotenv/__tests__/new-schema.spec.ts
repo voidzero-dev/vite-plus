@@ -43,7 +43,7 @@ function schemaOf({
     Array.from(raws.values(), (raw) => readValue(raw).text).filter((text) => text !== ''),
   ]);
   return newSchema({
-    typesFile: 'env.d.ts',
+    typesFiles: ['env.d.ts'],
     publicPrefixes: ['VITE_'],
     example: '',
     names: [...texts.keys(), ...names],
@@ -156,7 +156,7 @@ REGION=
       publicPrefixes: ['REACT_APP_', 'APP_'],
       envFiles: [`REACT_APP_REF=${HEX}\n`],
       names: ['APP_NAME', 'VITE_NAME', 'REF'],
-      typesFile: 'env.varlock.d.ts',
+      typesFiles: ['env.varlock.d.ts'],
     });
     expect(schema)
       .toBe(`${CLIENT_HEADER.replace('VITE_', 'REACT_APP_').replace('env.d.ts', 'env.varlock.d.ts')}

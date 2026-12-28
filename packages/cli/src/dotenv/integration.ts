@@ -9,6 +9,12 @@ import type { JsonValue } from '../utils/json-value.ts';
 export const VARLOCK_VARIABLE = /^_{1,2}VARLOCK_/;
 
 /**
+ * Those of them that say what varlock did in a process, such as `__VARLOCK_ENV` with the
+ * graph. The user sets none of them.
+ */
+export const STATE_VARIABLE = /^__VARLOCK_/;
+
+/**
  * The variable that the integration sets for a build, and that stays after it.
  * With it, `ENV` refuses a public item with `@dynamic`, whose value only a
  * server has.

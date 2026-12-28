@@ -100,3 +100,20 @@ export default defineConfig({
   fmt: { ignorePatterns: ['apps/web/env.d.ts', 'apps/web/env.shared.d.ts'], singleQuote: true },
 });
 ```
+
+## `vpt write-file apps/web/.env.schema '# @import(../../shared/)
+# @generateTsTypes(path=../../shared/env.d.ts, importMetaEnv=none)
+# ---
+'`
+
+
+## `cd workspace/apps/web && vp dotenv init`
+
+the types have no use in a directory from which TypeScript does not find varlock
+
+```
+pass: Kept .env.schema
+  changed          ../../shared/env.d.ts, ../../vite.config.ts
+.env.schema writes no types for `ENV` in this directory. To get them, add `# @generateTsTypes(path=env.d.ts, importMetaEnv=none)` to its header, then run `vp dotenv init` again.
+Run `vp dotenv check` to validate the values.
+```

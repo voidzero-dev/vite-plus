@@ -5,7 +5,9 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+import type { ResolvedConfig } from 'vite';
 import { loadEnv as viteLoadEnv } from 'vite';
+import type { Vitest } from 'vitest/node';
 
 import { realPath } from '../utils/path.ts';
 import { parseEnvGraph } from './env-graph.ts';
@@ -19,7 +21,6 @@ import {
   isTextOfUser,
   loadedNames,
 } from './load-request.ts';
-import type { TestProjects } from './process-schema.ts';
 import {
   envFileDirectories,
   forgetSchema,
@@ -206,20 +207,17 @@ const loadOwnEnv: typeof viteLoadEnv = (mode, envDir, prefixes) => {
  */
 export const loadEnv: typeof viteLoadEnv = (...args) => {
   const env = loadOwnEnv(...args);
-  // `recordTestEnv` can tell a result from other objects.
+  // `withTestEnvSources` can tell a result from other objects.
   processState().loadEnvResults.add(env);
   return env;
 };
 
-/**
- * Record that a config has `env` as its `test.env`, when `env` is a result of `loadEnv`.
- * Vite and Vitest copy the object, so only the config itself shows where it comes from.
- */
-export function recordTestEnv(env: object | undefined): void {
-  if (env !== undefined && processState().loadEnvResults.has(env)) {
-    const names = Object.keys(env);
-    processState().testEnvResults.set(names.join(), new Set(names));
-  }
+/** All variables of the shell and of the env files of `config`, without the values of a schema. */
+export function ownEnvOf({
+  mode,
+  envDir,
+}: Pick<ResolvedConfig, 'mode' | 'envDir'>): Record<string, string> {
+  return withEnvironment(configEnvironment(), () => viteLoadEnv(mode, envDir, ''));
 }
 
 /**
@@ -266,9 +264,17 @@ export function unloadSchema(): void {
   forgetSchema();
 }
 
-/** Take the schema out of this process when none of `projects`, those that run, uses one. */
-export function unloadUnusedSchema(projects: TestProjects): void {
-  if (usedSchemas(projects).roots.length === 0) {
+/**
+ * Take the schema out of the test run when none of its projects, those that run, uses one.
+ * The `test.env` of one that runs can have a copy of the values.
+ */
+export async function unloadUnusedSchema(
+  vitest: Pick<Vitest, 'config' | 'projects' | 'vite'>,
+): Promise<void> {
+  if (loadedSchema() !== undefined && usedSchemas(vitest.projects).roots.length === 0) {
+    // Vitest calls the hooks of the other plugins while this one waits.
     unloadSchema();
+    const { finishTestEnv } = await import('./test-run.ts');
+    finishTestEnv(vitest);
   }
 }

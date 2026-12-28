@@ -19,6 +19,7 @@ import type { LoadedEnvGraph } from './integration.ts';
 import { autoLoadedGraph } from './integration.ts';
 import type { LoadRequest } from './load-request.ts';
 import { startTestFile } from './test-env-setup.ts';
+import type { TestEnvSource } from './test-env-sources.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 
 /** The last load, when it failed. */
@@ -79,6 +80,8 @@ interface ProcessState {
   loadedTexts: Map<string, Set<string>>;
   /** The texts that the user gave each item in all loads, also in those that failed. */
   textsOfUser?: Map<string, Set<string>>;
+  /** The texts that varlock resolved for each item in all loads, without those of the user. */
+  resolvedTexts?: Map<string, Set<string>>;
   failedLoad?: FailedLoad;
   /** What each graph added to `loadedTexts`. An env that comes back has the texts of its load. */
   textsOfGraphs?: WeakMap<LoadedEnvGraph, ReadonlyMap<string, ReadonlySet<string>>>;
@@ -92,8 +95,14 @@ interface ProcessState {
   parentValues?: Readonly<JsonObject>;
   /** The results of the `loadEnv` that Vite+ exports. */
   loadEnvResults: WeakSet<object>;
-  /** The names in each of them that a config has as its `test.env`, by the list of the names. */
-  testEnvResults: Map<string, ReadonlySet<string>>;
+  /** The configs that set variables in `test.env`. Their options have the index of the source. */
+  testEnvSources?: Array<TestEnvSource>;
+  /**
+   * The variables that the configs of a test run set in `test.env` themselves, as
+   * `NAME=text`, for each directory of a schema. varlock can find the same text for the
+   * item in a file, and the config of a project with another schema can copy it.
+   */
+  ownTestEnv?: Map<string, Set<string>>;
   /** In a test worker, `true` for the code of a vite.config.ts function. */
   configScope?: AsyncLocalStorage<true>;
 }
@@ -113,6 +122,5 @@ export function processState(): ProcessState {
     loadedTexts: new Map(),
     runningBuilds: new Set(),
     loadEnvResults: new WeakSet(),
-    testEnvResults: new Map(),
   });
 }

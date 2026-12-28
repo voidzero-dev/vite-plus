@@ -32,6 +32,7 @@ import {
   propertyValues,
   stringLiteral,
 } from './config-edit.ts';
+import { packageDirectory } from './varlock.ts';
 
 /** Write `text` to `file`. Returns `false` when this user must not write it. */
 function writeIfAllowed(file: string, text: string): boolean {
@@ -91,16 +92,33 @@ function appendToJsoncArray(text: string, key: string, existing: Array<unknown>,
   return `${text.slice(0, lastEnd)}, ${literal}${text.slice(lastEnd)}`;
 }
 
+/** An entry that the user adds to a list of a tsconfig. */
+interface TsconfigEntry {
+  tsconfig: string;
+  key: 'files' | 'include';
+  /** The entry, relative to the tsconfig. */
+  file: string;
+}
+
 export type TsconfigIncludeResult =
   /** The file was added to the `include` of `tsconfig`. */
   | { status: 'added'; tsconfig: string }
   /** The tsconfig already includes the file. */
   | { status: 'covered' }
+  /** The user adds one of `entries`. There are several when Vite+ cannot tell which tsconfig has the app. */
+  | { status: 'manual'; entries: ReadonlyArray<TsconfigEntry> }
+  /** The user makes sure that `tsconfig` includes the file: Vite+ cannot read its `extends`. */
+  | { status: 'unreadable'; tsconfig: string; file: string }
   /**
-   * The user adds `file` to `key` of `tsconfig`, or, without a `key`, makes sure
-   * that it includes the file: Vite+ cannot read its `extends`.
+   * The user sets `include` in one of the tsconfigs, which have none, to these entries: the
+   * default one does not cover the file, and a list with only the file would replace it.
    */
-  | { status: 'manual'; tsconfig: string; key?: 'files' | 'include'; file: string }
+  | {
+      status: 'no-include';
+      entries: ReadonlyArray<{ tsconfig: string; include: ReadonlyArray<string> }>;
+    }
+  /** Vite+ cannot tell which of several other packages has code that uses the types. */
+  | { status: 'other-packages' }
   /** `entry` in the `exclude` of `tsconfig` leaves the file out. */
   | { status: 'excluded'; tsconfig: string; entry: string }
   /** The project has no tsconfig. */
@@ -117,12 +135,18 @@ function ownList(tsconfig: string, key: string): ReadonlyArray<JsonValue> | unde
     : undefined;
 }
 
-/** The files that `tsconfig` references, when it has no files of its own. */
-function referencedTsconfigs(tsconfig: string): Array<string> {
-  if (ownList(tsconfig, 'files')?.length !== 0 || ownList(tsconfig, 'include') !== undefined) {
-    return [];
-  }
+/**
+ * The files that `tsconfig` references, or `undefined` when it has files of its own. A file
+ * in one that only has references makes `tsc -b` ask for `composite` in each of them.
+ */
+function referencedTsconfigs(tsconfig: string): Array<string> | undefined {
   const references = ownList(tsconfig, 'references') ?? [];
+  const files = ownList(tsconfig, 'files') ?? ownList(tsconfig, 'include');
+  const isSolution =
+    references.length > 0 && files?.length === 0 && !ownList(tsconfig, 'include')?.length;
+  if (!isSolution) {
+    return undefined;
+  }
   return references.flatMap((reference) => {
     const target = isObjectValue(reference) ? reference.path : undefined;
     if (typeof target !== 'string') {
@@ -136,7 +160,8 @@ function referencedTsconfigs(tsconfig: string): Array<string> {
 /**
  * The tsconfig files that can type-check the app in `projectDir`:
  * `tsconfig.app.json`, which Vite's templates reference from `tsconfig.json`, or
- * else `tsconfig.json`. One that only references others stands for those.
+ * else `tsconfig.json`. One that only references others stands for those, and for none
+ * before a tool such as Nuxt creates them.
  */
 function appTsconfigs(projectDir: string): Array<string> {
   const main = ['tsconfig.app.json', 'tsconfig.json']
@@ -145,17 +170,31 @@ function appTsconfigs(projectDir: string): Array<string> {
   if (main === undefined) {
     return [];
   }
-  const references = referencedTsconfigs(main).filter(
-    // This one has the config files of the tools.
-    (file) => path.basename(file) !== 'tsconfig.node.json' && fs.existsSync(file),
-  );
-  return references.length > 0 ? references : [main];
+  const result: Array<string> = [];
+  // A `for` loop over a set also visits what the loop adds, and each file once.
+  const tsconfigs = new Set([main]);
+  for (const tsconfig of tsconfigs) {
+    const references = referencedTsconfigs(tsconfig);
+    if (references === undefined) {
+      result.push(tsconfig);
+    }
+    for (const file of references ?? []) {
+      // This one has the config files of the tools.
+      if (path.basename(file) !== 'tsconfig.node.json' && fs.existsSync(file)) {
+        tsconfigs.add(file);
+      }
+    }
+  }
+  return result;
 }
 
 /** `file` as an entry of `tsconfig`. */
 function entryFor(tsconfig: string, file: string): string {
   return path.relative(path.dirname(tsconfig), file).split(path.sep).join('/');
 }
+
+/** The `include` of a tsconfig that sets neither `include` nor `files`. */
+const DEFAULT_INCLUDE = '**/*';
 
 interface TsconfigFiles {
   include: OptionSource | undefined;
@@ -188,10 +227,11 @@ function readTsconfigFiles(tsconfig: string, typesPath: string): TsconfigFiles |
   const entry = findEntry(exclude, excludeCovers);
   const excludedBy =
     exclude === undefined || entry === undefined ? undefined : { file: exclude.file, entry };
-  // The default `include`, `**/*`, skips a file with a hidden segment.
+  // The default `include` skips a file with a hidden segment, and one above the tsconfig.
   const isInDefault =
     include === undefined &&
     files === undefined &&
+    isInside(path.dirname(tsconfig), typesPath) &&
     !includePatternCoversDotFiles(entryFor(tsconfig, typesPath));
   return {
     include,
@@ -206,58 +246,96 @@ function readTsconfigFiles(tsconfig: string, typesPath: string): TsconfigFiles |
 
 /**
  * Add `typesFile` to the `include` of the tsconfig that type-checks the app in
- * `projectDir`.
+ * `projectDir`. `apps` has the directories of other apps, which get their own check. The
+ * tsconfig of another package counts only when it is the only one.
  *
  * A tsconfig without `include` and `files`, also in its `extends`, covers every
- * file outside hidden directories. An `include` that it inherits stays: its own
+ * file below it outside hidden directories. An `include` that it inherits stays: its own
  * `files` adds a file to that one, and an `include` would replace it.
  */
 export function includeInTsconfig(
   cwd: string,
   typesFile: string,
   projectDir: string = cwd,
+  apps: ReadonlyArray<string> = [],
 ): TsconfigIncludeResult {
   const typesPath = path.resolve(cwd, typesFile);
-  const tsconfigs = appTsconfigs(projectDir);
-  if (tsconfigs.length === 0) {
+  const all = appTsconfigs(projectDir);
+  if (all.length === 0) {
     return { status: 'none' };
   }
-  if (tsconfigs.some((config) => readTsconfigFiles(config, typesPath)?.hasTypes === true)) {
+  const appsBelow = apps.filter((app) => isInside(projectDir, app));
+  const isOfOthers = (config: string) => {
+    const owner = packageDirectory(path.dirname(config));
+    return (
+      appsBelow.some((app) => isInside(app, config)) ||
+      (owner !== packageDirectory(projectDir) && fs.existsSync(path.join(owner, 'package.json')))
+    );
+  };
+  const own = all.filter((config) => !isOfOthers(config));
+  // Without an app, one of the other packages can be the one that reads the env files.
+  const tsconfigs = own.length === 0 && appsBelow.length === 0 ? all : own;
+  if (
+    tsconfigs.length === 0 ||
+    tsconfigs.some((config) => readTsconfigFiles(config, typesPath)?.hasTypes === true)
+  ) {
     return { status: 'covered' };
+  }
+  if (own.length === 0 && tsconfigs.length > 1) {
+    return { status: 'other-packages' };
+  }
+  const nameOf = (config: string) => displayRelative(config, cwd);
+  const defaultList = (config: string) => ({
+    tsconfig: nameOf(config),
+    include: [DEFAULT_INCLUDE, entryFor(config, typesPath)],
+  });
+  if (tsconfigs.length > 1) {
+    const entries = tsconfigs.flatMap((config): Array<TsconfigEntry> => {
+      const settings = readTsconfigFiles(config, typesPath);
+      // In a tsconfig without a list, an entry alone would take the place of all its files.
+      if (settings !== undefined && (settings.include ?? settings.files) === undefined) {
+        return [];
+      }
+      const inherits = settings?.include !== undefined && settings.include.file !== config;
+      const key = inherits ? 'files' : 'include';
+      return [{ tsconfig: nameOf(config), key, file: entryFor(config, typesPath) }];
+    });
+    return entries.length === 0
+      ? { status: 'no-include', entries: tsconfigs.map(defaultList) }
+      : { status: 'manual', entries };
   }
   const [tsconfig] = tsconfigs;
   const file = entryFor(tsconfig, typesPath);
-  const name = tsconfigs.map((config) => displayRelative(config, cwd)).join(' or ');
-  if (tsconfigs.length > 1) {
-    return { status: 'manual', tsconfig: name, key: 'include', file };
-  }
+  const name = nameOf(tsconfig);
   const settings = readTsconfigFiles(tsconfig, typesPath);
   if (settings === undefined) {
-    return { status: 'manual', tsconfig: name, file };
+    return { status: 'unreadable', tsconfig: name, file };
   }
   const { include, files, excludedBy } = settings;
   if (excludedBy !== undefined) {
     return {
       status: 'excluded',
-      tsconfig: displayRelative(excludedBy.file, cwd),
+      tsconfig: nameOf(excludedBy.file),
       entry: excludedBy.entry,
     };
   }
   if (include === undefined) {
+    if (files === undefined) {
+      return { status: 'no-include', entries: [defaultList(tsconfig)] };
+    }
+    const entry = entryFor(files.file, typesPath);
     return {
       status: 'manual',
-      tsconfig: files === undefined ? name : displayRelative(files.file, cwd),
-      key: files === undefined ? 'include' : 'files',
-      file: files === undefined ? file : entryFor(files.file, typesPath),
+      entries: [{ tsconfig: nameOf(files.file), key: 'files', file: entry }],
     };
   }
   if (include.file !== tsconfig || !Array.isArray(include.value)) {
-    return { status: 'manual', tsconfig: name, key: 'files', file };
+    return { status: 'manual', entries: [{ tsconfig: name, key: 'files', file }] };
   }
   const text = fs.readFileSync(tsconfig, 'utf8');
   return writeIfAllowed(tsconfig, appendToJsoncArray(text, 'include', include.value, file))
     ? { status: 'added', tsconfig: name }
-    : { status: 'manual', tsconfig: name, key: 'include', file };
+    : { status: 'manual', entries: [{ tsconfig: name, key: 'include', file }] };
 }
 
 /** Whether `entry` of `files` in a tsconfig names `file`. */

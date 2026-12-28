@@ -24,27 +24,55 @@ function missingNames(output: string): Array<string> | undefined {
   return Array.from(list.matchAll(/^ {2}- (\S+)/gm), ([, name]) => name);
 }
 
+/** What `varlock audit` finds in the code. */
+export interface CodeNames {
+  names: Array<string>;
+  /** The directories in which varlock does not look, such as one with the name `vendor`. */
+  skipped: Array<string>;
+}
+
 /**
- * The names of the variables that the code in `directory` and `appDirectory` reads,
+ * The names of the variables that the code in `directory` and `appDirectories` reads,
  * without those that the env files in `directory` have. `undefined` when varlock cannot look.
  */
 export async function namesInCode(
   directory: string,
-  appDirectory: string,
+  appDirectories: ReadonlyArray<string>,
   varlock: RunVarlock,
-): Promise<Array<string> | undefined> {
+): Promise<CodeNames | undefined> {
   const file = path.join(directory, DOTENV_SCHEMA_FILE);
   const before = fs.existsSync(file) ? fs.readFileSync(file) : undefined;
   // The audit needs a schema with an item. If this process stops before the end, the
   // next `vp dotenv init` takes the file for a draft of `varlock init`.
   fs.writeFileSync(file, EXAMPLE_ITEM);
-  try {
-    // Without a target, varlock looks in the directory of the schema. It leaves out a
-    // directory with a schema below a target, so it needs both.
-    const target = path.relative(directory, appDirectory);
-    const { stdout, stderr } = await varlock(target === '' ? ['audit'] : ['audit', '.', target]);
+  const audit = async (targets: ReadonlyArray<string>) => {
+    const { stdout, stderr } = await varlock(['audit', ...targets]);
     const names = missingNames(`${stdout.toString('utf8')}\n${stderr.toString('utf8')}`);
     return names?.filter((name) => !VITE_KEYS.test(name) && !DOTENV_KEYS.test(name));
+  };
+  try {
+    // Without a target, varlock looks in the directory of the schema. It leaves out a
+    // directory with a schema or a `package.json` below a target, so it needs each one.
+    const apps = new Set(appDirectories.map((app) => path.relative(directory, app)));
+    apps.delete('');
+    const names = await audit(apps.size === 0 ? [] : ['.', ...apps]);
+    if (names !== undefined || apps.size === 0) {
+      return names && { names, skipped: [] };
+    }
+    // One target in which varlock never looks makes the audit fail for all of them.
+    const own = await audit(['.']);
+    if (own === undefined) {
+      return undefined;
+    }
+    const results = await Promise.all(
+      Array.from(apps, async (app) => ({ app, found: await audit([app]) })),
+    );
+    return {
+      names: [...new Set([...own, ...results.flatMap(({ found }) => found ?? [])])],
+      skipped: results.flatMap(({ app, found }) =>
+        found === undefined ? [path.resolve(directory, app)] : [],
+      ),
+    };
   } finally {
     if (before === undefined) {
       fs.rmSync(file, { force: true });

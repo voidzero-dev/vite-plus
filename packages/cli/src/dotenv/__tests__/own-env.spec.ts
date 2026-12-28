@@ -15,7 +15,7 @@ import {
   recordFailedLoad,
   requestLoad,
 } from '../load-request.ts';
-import { loadEnv, restoreClientEnv, unloadUnusedSchema } from '../own-env.ts';
+import { loadEnv, restoreClientEnv, unloadSchema } from '../own-env.ts';
 import {
   loadedSchemaRoot,
   recordAutoLoad,
@@ -223,11 +223,11 @@ describe('in a test file, whose process has the env of the tests', () => {
   });
 });
 
-describe('unloadUnusedSchema', () => {
+describe('unloadSchema', () => {
   it('takes the values out of the process', () => {
     vi.stubEnv('OTHER', 'other');
     loadSchemaWith({ SHELL_VALUE: 'schema', SCHEMA_VALUE: 'schema' }, { SHELL_VALUE: 'shell' });
-    unloadUnusedSchema([]);
+    unloadSchema();
     expect(process.env).toMatchObject({ OTHER: 'other', SHELL_VALUE: 'shell' });
     expect(process.env).not.toHaveProperty('SCHEMA_VALUE');
     expect(process.env).not.toHaveProperty('__VARLOCK_ENV');
@@ -237,14 +237,14 @@ describe('unloadUnusedSchema', () => {
     // Without this, `vp dev` stops each response with one of the values.
     expect(forgetEnv).toHaveBeenCalledOnce();
     vi.stubEnv('SHELL_VALUE', 'new');
-    unloadUnusedSchema([]);
+    unloadSchema();
     expect(process.env.SHELL_VALUE).toBe('new');
   });
 
   it('keeps `ENV` for a config that loaded the env itself', () => {
     loadSchemaWith({ SCHEMA_VALUE: 'schema' });
     recordAutoLoad();
-    unloadUnusedSchema([]);
+    unloadSchema();
     expect(process.env).not.toHaveProperty('SCHEMA_VALUE');
     expect(forgetEnv).not.toHaveBeenCalled();
   });

@@ -277,6 +277,13 @@ describe('filesForEnvironment', () => {
     ]);
   });
 
+  it('follows an import after a call of several lines', () => {
+    const header = '# @setValuesBulk(\n#   exec("node bulk.cjs"), format=json) @import(./a/)';
+    write('.env.schema', `${header}\n# ---\n`);
+    write('a/.env.schema');
+    expect(filesOf('test')).toEqual(['.env.schema', 'a/.env.schema']);
+  });
+
   it('lists the files of `varlock.loadPath`', () => {
     write('package.json', JSON.stringify({ varlock: { loadPath: ['./a/', './b/.env.schema'] } }));
     ['a/.env.schema', 'a/.env.test', 'b/.env.schema', 'b/.env.test'].map((file) => write(file));
@@ -286,11 +293,6 @@ describe('filesForEnvironment', () => {
   it.each([
     ['an import with a condition', '.env.schema', '# @import(./a/, enabled=$A)'],
     ['an import of some items', '.env.schema', '# @import(./a/, pick=[A])'],
-    [
-      'an import after a call of several lines',
-      '.env.schema',
-      '# @setValuesBulk(\n#   exec("node bulk.cjs"), format=json) @import(./a/)',
-    ],
     ['an import in an env file', '.env.local', '# @import(./a/)'],
     ['a file that is off', '.env.test', '# @disable'],
   ])('cannot tell the files with %s', (_, file, header) => {

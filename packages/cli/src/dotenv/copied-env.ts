@@ -9,8 +9,14 @@ import { displayRelative, realPath } from '../utils/path.ts';
 import type { FileTexts } from './env-file-texts.ts';
 import { textsInFiles, UNRESOLVED_TEXT } from './env-file-texts.ts';
 import type { LoadedEnvGraph } from './integration.ts';
-import { autoLoadedGraph, injectedText, loadedEnvironment } from './integration.ts';
-import { appliedGraph, currentLoadRequest, recordOwnValue } from './load-request.ts';
+import { autoLoadedGraph, injectedText, loadedEnvironment, STATE_VARIABLE } from './integration.ts';
+import {
+  appliedGraph,
+  currentLoadRequest,
+  isResolvedText,
+  recordOwnValue,
+} from './load-request.ts';
+import { isParentValue } from './parent-env.ts';
 import {
   envFileDirectories,
   loadedSchema,
@@ -19,8 +25,9 @@ import {
   startEnvironment,
 } from './process-schema.ts';
 import { processState } from './process-state.ts';
-import { itemValues } from './schema-items.ts';
+import { itemValues, readValue } from './schema-items.ts';
 import { hiddenVariable } from './task-env.ts';
+import type { TestEnv, TestEnvSource } from './test-env-sources.ts';
 import { DOTENV_SCHEMA_FILE, environmentSelector, readSchemas } from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
 
@@ -151,6 +158,87 @@ function fullResult(
   return new Set([names, withoutMode].find((result) => result.every(isIncluded)));
 }
 
+/** The variables of `test.env` that come from the same place. */
+interface TestEnvPart {
+  /** Whether it has the variable `name`. */
+  has: (name: string) => boolean;
+  /** Whether it has all variables of the shell, as `process.env` and `loadEnv(mode, directory, '')` do. */
+  hasShell: boolean;
+}
+
+const createPart = (has: TestEnvPart['has']): TestEnvPart => ({
+  has,
+  // The last load can have taken a variable of a parent process out of `process.env`.
+  hasShell: Object.entries(startEnvironment()).every(
+    ([name, value]) => has(name) || STATE_VARIABLE.test(name) || isParentValue(name, value),
+  ),
+});
+
+/**
+ * The part of `testEnv` that each variable belongs to: those of the config that sets it. A
+ * test project can set some variables next to a copy of the shell in the root config, and
+ * the other way around.
+ */
+function partsOf({ variables, sources }: TestEnv): (name: string) => TestEnvPart {
+  const all = createPart((name) => name in variables);
+  const parts = new Map<TestEnvSource, TestEnvPart>();
+  return (name) => {
+    const source = sources.get(name);
+    if (source === undefined) {
+      return all;
+    }
+    const part = parts.get(source) ?? createPart((key) => key in source.variables);
+    parts.set(source, part);
+    return part;
+  };
+}
+
+/** Whether this process got `value` for the variable `name` from a load of a parent process. */
+function isFromParent(name: string, value: string): boolean {
+  // A cached `vp run` task hides the variable. Then the config set the value itself.
+  const isGiven = startEnvironment()[name] === value || processState().addedVariables.has(name);
+  return isGiven && isParentValue(name, value);
+}
+
+interface OtherLoadOptions {
+  /** The directory of the schema that the config uses. */
+  schemaRoot?: string | undefined;
+  /** Whether a value of the variable `name` can be one of another load. */
+  canBeCopy?: (name: string) => boolean;
+}
+
+/**
+ * `testEnv` without the env of another load: the variables with the state of varlock, and
+ * in a copy, each value that varlock resolved, in a parent process or in this one.
+ */
+export function withoutOtherLoads(
+  testEnv: TestEnv,
+  { schemaRoot, canBeCopy = () => true }: OtherLoadOptions = {},
+): NodeJS.ProcessEnv {
+  const { variables, sources } = testEnv;
+  const partOf = partsOf(testEnv);
+  const own = schemaRoot === undefined ? undefined : processState().ownTestEnv?.get(schemaRoot);
+  const isOfOtherLoad = (name: string, value: string | undefined) => {
+    if (STATE_VARIABLE.test(name)) {
+      return true;
+    }
+    const source = sources.get(name);
+    const isResult = source?.isResult === true;
+    // Next to a copy of `process.env`, a config can set the text of another load itself.
+    const isCopied = isResult || source?.namesInProcess.has(name) !== false;
+    return (
+      value !== undefined &&
+      (isResult || partOf(name).hasShell) &&
+      canBeCopy(name) &&
+      own?.has(`${name}=${value}`) !== true &&
+      (isFromParent(name, value) || (isCopied && isResolvedText(name, value)))
+    );
+  };
+  return Object.fromEntries(
+    Object.entries(variables).filter(([name, value]) => !isOfOtherLoad(name, value)),
+  );
+}
+
 /**
  * The variables of `testEnv`, which a config sets in `test.env`, as varlock gets them. A
  * variable of `test.env` wins over all others, so one that has the same text as a file is
@@ -158,43 +246,44 @@ function fullResult(
  * file as no value. These variables are not in the result:
  *
  * - Each text of a file in a result of `loadEnv`. For the `loadEnv` that Vite+ exports,
- *   that is an object which a config has as its `test.env` (`recordTestEnv`). In the other
- *   cases, `testEnv` has all variables of the shell and of the files, as
- *   `loadEnv(mode, directory, '')` gives them.
+ *   the sources of `testEnv` tell. In the other cases, `testEnv` has all variables of the
+ *   shell and of the files, as `loadEnv(mode, directory, '')` gives them.
  * - A function or a reference, which only varlock can resolve, or what `loadEnv` made of
  *   it, but not an empty text.
+ * - In a result of `loadEnv`, or next to all variables of the shell, each value that varlock
+ *   resolved for another load: in `vp dotenv exec` or `varlock run` above this process, for
+ *   `varlock/auto-load` in vite.config.ts, or before a restart. And the graph of that load.
  *
  * A variable is `undefined` when varlock has to read the file in place of the shell: one of
  * the second kind for which `shell` has another text, and one with the text that the file
  * gives varlock. varlock finds the type of `false` or `[a, b]` in a file, but not in a
  * variable.
+ *
+ * The next loads of the run know the variables in the result as those of the config, and
+ * the sources of `testEnv` get the names of the copies.
  */
 export function withoutCopies(
-  testEnv: Readonly<NodeJS.ProcessEnv>,
+  testEnv: TestEnv,
   schemaRoot: string,
   mode: string,
   shell: Readonly<NodeJS.ProcessEnv>,
 ): NodeJS.ProcessEnv {
-  const own = { ...testEnv };
+  const own = withoutOtherLoads(testEnv, { schemaRoot });
   const start = startEnvironment();
-  // `loadEnv(mode, directory, '')` prefers the shell. In a cached task, it does
-  // not see a variable that the task hides, and gives the text of the file.
-  const hasShell = Object.keys(start).every((name) => name in own);
-  const isInTestEnv = (name: string) => name in testEnv;
-  const ofVitePlus = [...processState().testEnvResults.values()].filter((names) =>
-    [...names].every(isInTestEnv),
-  );
+  const { variables, sources } = testEnv;
+  const partOf = partsOf(testEnv);
   const directories = Object.keys(own).length > 0 ? envFileDirectories(schemaRoot) : [];
   for (const directory of directories) {
     const texts = textsInFiles(directory, mode);
-    const results = hasShell ? [...ofVitePlus, fullResult(texts, isInTestEnv)] : ofVitePlus;
     for (const [name, { files, expanded }] of texts) {
       const value = own[name];
       if (value === undefined) {
         continue;
       }
       const last = files.at(-1)?.text;
-      const isFromLoadEnv = results.some((names) => names.has(name));
+      const { has, hasShell } = partOf(name);
+      const isFromLoadEnv =
+        sources.get(name)?.isResult === true || (hasShell && fullResult(texts, has).has(name));
       const isResult = isFromLoadEnv && (value === expanded || value === last);
       const isUnresolved =
         UNRESOLVED_TEXT.test(value) ||
@@ -203,6 +292,8 @@ export function withoutCopies(
       if (!isResult && !(isUnresolved && isText)) {
         continue;
       }
+      // `loadEnv(mode, directory, '')` prefers the shell. In a cached task, it does
+      // not see a variable that the task hides, and gives the text of the file.
       const ofShell =
         hasShell && isFromLoadEnv && !(name in start)
           ? undefined
@@ -211,15 +302,27 @@ export function withoutCopies(
         delete own[name];
       } else if (isUnresolved) {
         own[name] = undefined;
+      } else {
+        continue;
       }
+      sources.get(name)?.namesInFiles.add(name);
     }
   }
   const environment = environmentOf(schemaRoot, mode);
   if (environment !== undefined && Object.keys(own).length > 0) {
     for (const [name, file] of textsOfFiles(schemaRoot, environment)) {
-      if (file?.isLiteral === true && file.text === own[name]) {
+      if (file.isLiteral && !file.isDefault && file.text === own[name]) {
         own[name] = undefined;
       }
+    }
+  }
+  const state = processState();
+  state.ownTestEnv ??= new Map<string, Set<string>>();
+  const known = state.ownTestEnv.get(schemaRoot) ?? new Set<string>();
+  state.ownTestEnv.set(schemaRoot, known);
+  for (const name of Object.keys(own)) {
+    if (variables[name] !== undefined) {
+      known.add(`${name}=${variables[name]}`);
     }
   }
   return own;
@@ -244,29 +347,33 @@ interface DecidingText {
   text: string;
   /** Whether the file has the same text, without a function or a reference. */
   isLiteral: boolean;
+  /** Whether it is the value in a schema, which wins over the env files that it imports. */
+  isDefault: boolean;
 }
 
 /**
- * The text that each item has from the env files of `environment`. `undefined` for an item
- * with a value in a schema that wins over the file. An empty text is no value for varlock.
+ * The text that each item has from the env files of `environment` or from a schema. An empty
+ * text is no value for varlock.
  */
 export function textsOfFiles(
   schemaRoot: string,
   environment: string,
-): ReadonlyMap<string, DecidingText | undefined> {
-  const result = new Map<string, DecidingText | undefined>();
+): ReadonlyMap<string, DecidingText> {
+  const result = new Map<string, DecidingText>();
   for (const directory of envFileDirectories(schemaRoot)) {
     for (const [name, { files, expanded }] of textsInFiles(directory, environment)) {
       const last = files.at(-1)?.text;
       const text = expanded ?? last;
       if (text && !result.has(name)) {
-        result.set(name, { text, isLiteral: text === last && !UNRESOLVED_TEXT.test(text) });
+        const isLiteral = text === last && !UNRESOLVED_TEXT.test(text);
+        result.set(name, { text, isLiteral, isDefault: false });
       }
     }
     for (const { schema } of readSchemas([path.join(directory, DOTENV_SCHEMA_FILE)])) {
-      for (const [name, text] of itemValues(schema)) {
-        if (text !== '' && !result.has(name)) {
-          result.set(name, undefined);
+      for (const [name, value] of itemValues(schema)) {
+        if (value !== '' && !result.has(name)) {
+          const { text, isComputed } = readValue(value);
+          result.set(name, { text, isLiteral: !isComputed, isDefault: true });
         }
       }
     }
