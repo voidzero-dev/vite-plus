@@ -11,21 +11,24 @@
  */
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { isMainThread } from 'node:worker_threads';
 
 import { getEnv } from '@voidzero-dev/vite-task-client';
 
-import type { InProcessCommand, JsCommandContext } from '../binding/index.js';
+import type { InProcessCommand, JsNearestConfigContext } from '../binding/index.js';
 import { ensureBlockingStdio, run } from '../binding/index.js';
-import type { CheckRootConfig } from './check-package-config.ts';
+import type { SharedConfig } from './config-snapshot.ts';
 import { maybePrintCommandHelp } from './help.ts';
 import { applyToolInitConfigToViteConfig, inspectInitCommand } from './init-config.ts';
+import type { LoadUserConfigResult } from './load-user-config.ts';
 import { doc } from './resolve-doc.ts';
 import { fmt } from './resolve-fmt.ts';
 import { lint } from './resolve-lint.ts';
 import { pack } from './resolve-pack.ts';
 import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
+import { configNodeEnv } from './utils/config-node-env.ts';
 import { errorMessage } from './utils/error.ts';
 import { globalCliFixedDir, invocationDir } from './utils/invocation-dir.ts';
 import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
@@ -36,23 +39,15 @@ setUserAgent();
 
 // A nested vp command starts its own invocation.
 delete process.env.VP_CONFIG_SNAPSHOT_FILE;
-let checkRootConfig: CheckRootConfig | undefined;
+let checkRootConfig: SharedConfig | undefined;
+let checkRootChangedEnv = false;
+let checkSnapshotFile: string | undefined;
 
-function checkTool(resolve: typeof lint, field: 'lint' | 'fmt') {
-  return async (err: Error | null, { args: toolArgs, cwd }: JsCommandContext) => {
-    if (err) {
-      throw err;
-    }
+function checkTool(resolve: typeof lint) {
+  return async () => {
     const tool = await resolve();
-    let snapshot = checkRootConfig?.snapshot;
-    // `-c` selects the root config or a file of the user, so the tool looks for no other.
-    if (command === 'check' && !toolArgs.some((arg) => /^(?:-c|--config(?:=|$))/.test(arg))) {
-      const { snapshotNearestConfig } = await import('./check-package-config.ts');
-      snapshot = await snapshotNearestConfig(field, cwd, checkRootConfig);
-      restoreBlockingStdin();
-    }
-    if (snapshot) {
-      tool.envs.VP_CONFIG_SNAPSHOT_FILE = snapshot;
+    if (checkSnapshotFile) {
+      tool.envs.VP_CONFIG_SNAPSHOT_FILE = checkSnapshotFile;
     }
     return tool;
   };
@@ -74,16 +69,41 @@ async function loadCliConfig(
   }
   const { cwd, noFmt } = context;
   const { resolveConfigFields } = await import('./resolve-vite-config.js');
-  const result = await resolveConfigFields(command, cwd, noFmt);
+  const env = { ...process.env, NODE_ENV: configNodeEnv() };
+  const result: LoadUserConfigResult | undefined = await resolveConfigFields(command, cwd, noFmt);
   const config = JSON.stringify({ configFile: result?.path, ...result?.config });
   if (command === 'check' && result) {
     const { writeCheckSnapshot } = await import('./config-snapshot.ts');
-    const snapshot = writeCheckSnapshot([result], process.cwd(), noFmt);
-    checkRootConfig = { result, noFmt, snapshot };
+    const skipFmt = noFmt || result.config.check?.fmt === false;
+    checkRootConfig = { result, fields: skipFmt ? ['lint'] : ['lint', 'fmt'] };
+    checkRootChangedEnv = !isDeepStrictEqual({ ...process.env }, env);
+    checkSnapshotFile = writeCheckSnapshot([checkRootConfig], process.cwd());
   }
   // Rust can spawn tasks as soon as this promise settles.
   restoreBlockingStdin();
   return config;
+}
+
+async function shareNearestConfig(
+  err: Error | null,
+  context: JsNearestConfigContext,
+): Promise<void> {
+  if (err) {
+    throw err;
+  }
+  // The tools do not get what the root config changed in `process.env`. A module that both
+  // configs import can have kept it, so let the tools load the other config.
+  if (checkRootChangedEnv) {
+    return;
+  }
+  const { loadNearestConfig } = await import('./check-package-config.ts');
+  const nearest = await loadNearestConfig(context, checkRootConfig?.result.path);
+  if (nearest) {
+    const { writeCheckSnapshot } = await import('./config-snapshot.ts');
+    const configs = checkRootConfig ? [checkRootConfig, nearest] : [nearest];
+    checkSnapshotFile = writeCheckSnapshot(configs, context.cwd) ?? checkSnapshotFile;
+  }
+  restoreBlockingStdin();
 }
 
 /**
@@ -232,15 +252,16 @@ if (maybePrintCommandHelp(args)) {
 
     const result = await run({
       nodeExecPath: process.execPath,
-      lint: checkTool(lint, 'lint'),
+      lint: checkTool(lint),
       pack,
-      fmt: checkTool(fmt, 'fmt'),
+      fmt: checkTool(fmt),
       vite,
       test,
       doc,
       toolchainManifestPath: path.join(cliDistDir, 'toolchain.json'),
       vitePlusPackagePath,
       resolveCheckConfig: (err, context) => loadCliConfig('check', err, context),
+      shareNearestConfig,
       resolveUniversalViteConfig: (err, cwd) => loadCliConfig('run', err, { cwd }),
       nodeVersion: process.version,
       explicitChdir,

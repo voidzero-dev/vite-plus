@@ -46,7 +46,7 @@ async function publish(source: string) {
   if (!result) {
     throw new Error('Missing test config');
   }
-  const snapshot = writeCheckSnapshot([result], cwd);
+  const snapshot = writeCheckSnapshot([{ result, fields: ['lint', 'fmt'] }], cwd);
   expect(process.env.VP_CONFIG_SNAPSHOT_FILE).toBeUndefined();
   vi.stubEnv('VP_CONFIG_SNAPSHOT_FILE', snapshot);
   return snapshot;
@@ -128,6 +128,20 @@ it('skips non-JSON settings independently without calling getters or proxy traps
   ).toBeUndefined();
 });
 
+it('drops undefined options only from fmt', async () => {
+  await publish(`
+    export default () => ({
+      fmt: { printWidth: undefined, overrides: [{ files: ['a.js'], options: { semi: undefined } }] },
+      lint: { rules: { eqeqeq: undefined } },
+    });
+  `);
+  writeFileSync(file, "export default () => { throw Error('reloaded') }");
+  expect((await loadUserConfig({ cwd, fields: ['fmt'] }))?.config.fmt).toStrictEqual({
+    overrides: [{ files: ['a.js'], options: {} }],
+  });
+  await expect(loadUserConfig({ cwd, fields: ['lint'] })).rejects.toThrow('reloaded');
+});
+
 it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM'] as const)(
   'removes the snapshot and exits by %s when interrupted',
   async (signal) => {
@@ -136,7 +150,8 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM'] as const)(
       import { existsSync } from 'node:fs';
       import { writeCheckSnapshot } from ${JSON.stringify(entry.href)};
       const path = ${JSON.stringify(file)};
-      const snapshot = writeCheckSnapshot([{ path, dependencies: [path], config: {} }], process.cwd());
+      const result = { path, dependencies: [path], config: {} };
+      const snapshot = writeCheckSnapshot([{ result, fields: ['fmt'] }], process.cwd());
       if (!existsSync(snapshot)) throw new Error('Missing snapshot');
       process.stdin.resume();
       process.stdout.write('ready');

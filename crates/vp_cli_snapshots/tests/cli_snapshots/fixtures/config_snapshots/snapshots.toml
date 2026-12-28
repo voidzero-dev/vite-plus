@@ -97,3 +97,60 @@ steps = [
   { argv = ["vp", "check", "input.js"], cwd = "packages/app", comment = "Without a lint block in the package, Oxlint continues with the root config and finds none there either." },
   { argv = ["vpt", "print-file", "packages/app/evaluations.txt"], comment = "Still one evaluation of each config." },
 ]
+
+[[case]]
+name = "check_in_package_reads_active_fields"
+vp = "local"
+comment = "The root config has no fmt or lint block. Each getter of the package config logs its name."
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{ \"private\": true, \"type\": \"module\", \"workspaces\": [\"packages/*\"] }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\", \"type\": \"module\" }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/input.js", "console.log(1);\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "export default { staged: {} };"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/vite.config.mjs", "import { appendFileSync } from 'node:fs'; const log = (text) => appendFileSync('evaluations.txt', text + '\\n'); log('evaluated'); export default { get fmt() { log('fmt'); return {}; }, get lint() { log('lint'); return {}; } };"], snapshot = false },
+  { argv = ["vp", "check", "input.js"], cwd = "packages/app", comment = "Both tools need the config." },
+  { argv = ["vpt", "print-file", "packages/app/evaluations.txt"], comment = "One evaluation, and one read of each block." },
+  { argv = ["vpt", "write-file", "packages/app/evaluations.txt", ""], snapshot = false },
+  { argv = ["vp", "check", "--no-fmt", "input.js"], cwd = "packages/app", comment = "Only Oxlint needs it." },
+  { argv = ["vpt", "print-file", "packages/app/evaluations.txt"], comment = "The fmt getter does not run." },
+  { argv = ["vpt", "write-file", "packages/app/evaluations.txt", ""], snapshot = false },
+  { argv = ["vp", "check", "--no-lint", "input.js"], cwd = "packages/app", comment = "Only Oxfmt needs it." },
+  { argv = ["vpt", "print-file", "packages/app/evaluations.txt"], comment = "The lint getter does not run." },
+  { argv = ["vpt", "write-file", "packages/app/evaluations.txt", ""], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "export default { check: Object.freeze({ fmt: false }) };"], snapshot = false },
+  { argv = ["vp", "check", "input.js"], cwd = "packages/app", comment = "The dynamic root config turns formatting off." },
+  { argv = ["vpt", "print-file", "packages/app/evaluations.txt"], comment = "The fmt getter does not run." },
+]
+
+[[case]]
+name = "check_in_package_with_one_dynamic_block"
+vp = "local"
+comment = "Only the fmt block of the package needs JavaScript. JSON has no undefined, so the option also tests how the block is shared."
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{ \"private\": true, \"type\": \"module\", \"workspaces\": [\"packages/*\"] }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\", \"type\": \"module\" }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/input.js", "console.log(1);\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "export default { staged: {} };"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/vite.config.mjs", "import { appendFileSync } from 'node:fs'; const log = (text) => appendFileSync('evaluations.txt', text + '\\n'); log('evaluated'); export default { lint: {}, fmt: { printWidth: undefined, semi: process.env.NONE === undefined } };"], snapshot = false },
+  { argv = ["vp", "check", "input.js"], cwd = "packages/app", comment = "Oxfmt runs once." },
+  { argv = ["vpt", "print-file", "packages/app/evaluations.txt"], comment = "One evaluation." },
+  { argv = ["vpt", "write-file", "packages/app/evaluations.txt", ""], snapshot = false },
+  { argv = ["vp", "check", "--fix", "input.js"], cwd = "packages/app", comment = "Oxfmt runs before and after Oxlint." },
+  { argv = ["vpt", "print-file", "packages/app/evaluations.txt"], comment = "Both runs share one evaluation." },
+]
+
+[[case]]
+name = "check_in_package_isolates_root_environment"
+vp = "local"
+comment = "Each config loads the .env file next to it. Oxfmt and Oxlint do not get the variables of the root config."
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{ \"private\": true, \"type\": \"module\", \"workspaces\": [\"packages/*\"] }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\", \"type\": \"module\" }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/input.js", "console.log(1);\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env", "REVIEW_NO_CONSOLE=off\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/.env", "REVIEW_NO_CONSOLE=error\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "process.loadEnvFile(import.meta.dirname + '/.env'); export default Object.freeze({ staged: {} });"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/vite.config.mjs", "import { loadEnv } from 'vite-plus'; export default ({ mode }) => ({ fmt: Object.freeze({}), lint: { rules: { 'no-console': loadEnv(mode, import.meta.dirname, 'REVIEW_').REVIEW_NO_CONSOLE } } });"], snapshot = false },
+  { argv = ["vp", "check", "input.js"], cwd = "packages/app", comment = "The package sets no-console to error.", continue-on-failure = true },
+  { argv = ["vp", "lint", "input.js"], cwd = "packages/app", comment = "The same result.", continue-on-failure = true },
+]

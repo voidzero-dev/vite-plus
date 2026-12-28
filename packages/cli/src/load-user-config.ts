@@ -90,7 +90,7 @@ function withVitePlusLintDefaults(result: LoadUserConfigResult): LoadUserConfigR
 /** Read literal fields without evaluating the file. Returns undefined if a field needs it. */
 export function readStaticFields(
   file: string,
-  fields: ReadonlyArray<keyof UserConfig>,
+  fields: ReadonlyArray<string>,
 ): LoadUserConfigResult | undefined {
   if (process.env.VP_SKIP_STATIC_CONFIG === '1') {
     return undefined;
