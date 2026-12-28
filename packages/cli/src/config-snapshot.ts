@@ -11,6 +11,15 @@ import type { LoadUserConfigResult } from './load-user-config.ts';
 import type { JsonObject, JsonValue } from './utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from './utils/json-value.ts';
 
+type ToolField = 'lint' | 'fmt';
+
+/** A config that `vp check` evaluated for its tools. */
+export interface SharedConfig {
+  result: LoadUserConfigResult;
+  /** The fields that were read. The absence of another one in the result is unknown. */
+  fields: ReadonlyArray<ToolField>;
+}
+
 function findTempDir(cwd: string): string | undefined {
   for (let dir = cwd; ; dir = dirname(dir)) {
     const modules = join(dir, 'node_modules');
@@ -26,8 +35,9 @@ function findTempDir(cwd: string): string | undefined {
 // Only share plain data that survives a JSON round trip without invoking user code.
 function isShareable(
   value: unknown,
-  visiting: Set<object>,
-  verified: Set<object>,
+  allowUndefined: boolean,
+  visiting = new Set<object>(),
+  verified = new Set<object>(),
 ): value is JsonValue {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
     return true;
@@ -58,9 +68,12 @@ function isShareable(
       return false;
     }
     const desc = Object.getOwnPropertyDescriptor(value, key);
-    return (
-      desc?.enumerable === true && 'value' in desc && isShareable(desc.value, visiting, verified)
-    );
+    if (desc?.enumerable !== true || !('value' in desc)) {
+      return false;
+    }
+    return !array && desc.value === undefined
+      ? allowUndefined
+      : isShareable(desc.value, allowUndefined, visiting, verified);
   });
   visiting.delete(value);
   if (shareable) {
@@ -69,23 +82,19 @@ function isShareable(
   return shareable;
 }
 
-// Rust calls the fallback before launching either tool, so only the parent
-// writes the file and readers never see a partially published snapshot.
-export function writeCheckSnapshot(
-  result: LoadUserConfigResult,
-  cwd: string,
-  noFmt = false,
-): string | undefined {
+/**
+ * Returns the entry of a config in the snapshot, or nothing if no field can be shared. Call
+ * this right after the evaluation, because other code can still change objects of the config.
+ */
+export function serializeConfig({ result, fields }: SharedConfig): string | undefined {
   const covered = [];
   const config: JsonObject = {};
-  for (const field of ['lint', 'fmt'] as const) {
-    // A skipped field has not been read, so its absence is unknown.
-    if (field === 'fmt' && (noFmt || result.config.check?.fmt === false)) {
-      continue;
-    }
+  for (const field of fields) {
     if (Object.hasOwn(result.config, field)) {
       const value = result.config[field];
-      if (!isShareable(value, new Set(), new Set())) {
+      // Oxfmt ignores an undefined option, and JSON drops it. For Oxlint, an undefined rule
+      // still turns off the default that `vp` adds for it.
+      if (!isShareable(value, field === 'fmt')) {
         continue;
       }
       config[field] = value;
@@ -96,8 +105,21 @@ export function writeCheckSnapshot(
   if (!covered.length) {
     return undefined;
   }
-  const { path, dependencies } = result;
-  const json = JSON.stringify({ path, cwd, dependencies, covered, config });
+  return JSON.stringify({
+    path: result.path,
+    dependencies: result.dependencies,
+    covered,
+    config,
+  });
+}
+
+// Only the parent writes the file, before it starts the tool that reads it, so readers
+// never see a partially published snapshot.
+export function writeCheckSnapshot(
+  entries: ReadonlyArray<string>,
+  cwd: string,
+): string | undefined {
+  const json = `{"cwd":${JSON.stringify(cwd)},"configs":[${entries.join()}]}`;
   for (const getDir of [() => findTempDir(cwd), tmpdir]) {
     try {
       const dir = getDir();
@@ -129,14 +151,16 @@ export function readCheckSnapshot(
   file: string,
   path: string,
   cwd: string,
-  field: 'lint' | 'fmt',
+  field: ToolField,
 ): LoadUserConfigResult | undefined {
   try {
     const data = parseJsonObject(readFileSync(file, 'utf8'));
-    const { config, covered, dependencies } = data;
+    if (data.cwd !== cwd || !Array.isArray(data.configs)) {
+      return undefined;
+    }
+    const entry = data.configs.filter(isObjectValue).find((item) => item.path === path);
+    const { config, covered, dependencies } = entry ?? {};
     if (
-      data.path === path &&
-      data.cwd === cwd &&
       isObjectValue(config) &&
       Array.isArray(covered) &&
       covered.includes(field) &&

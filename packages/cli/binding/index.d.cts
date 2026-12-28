@@ -4325,6 +4325,8 @@ export interface CliOptions {
   vitePlusPackagePath: string;
   /** Read dynamic check settings without running Vite plugin hooks. */
   resolveCheckConfig: (err: Error | null, arg: JsCheckConfigContext) => Promise<string>;
+  /** Evaluate the config that several tool runs of `vp check` read, and share it with them. */
+  shareNearestConfig: (err: Error | null, arg: JsNearestConfigContext) => Promise<undefined>;
   /** Resolve dynamic task settings through Vite. */
   resolveUniversalViteConfig: (err: Error | null, arg: string) => Promise<string>;
 }
@@ -4585,6 +4587,15 @@ export interface JsCommandResolvedResult {
   binPath: string;
   envs: Record<string, string>;
   skipVitestRunPrefix?: boolean;
+}
+
+/** The tool runs of `vp check` that start without `-c` and look up a config from `cwd`. */
+export interface JsNearestConfigContext {
+  cwd: string;
+  /** The config field that each run reads, `fmt` or `lint`, in the order of the runs. */
+  reads: Array<string>;
+  /** The environment that the tools get, without the variables that only one tool gets. */
+  envs: Record<string, string>;
 }
 
 /** Whether a script has a command that `rewrite_prettier` leaves on Prettier. */
