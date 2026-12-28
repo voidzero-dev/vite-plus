@@ -106,7 +106,7 @@ impl NpmConfig {
         config
     }
 
-    pub(crate) fn load_for_cwd(cwd: &AbsolutePath) -> Self {
+    fn load_for_cwd(cwd: &AbsolutePath) -> Self {
         let project_root = find_workspace_root(cwd).map_or_else(
             |_| cwd.as_path().to_path_buf(),
             |(root, _)| root.path.as_path().to_path_buf(),
@@ -124,33 +124,6 @@ impl NpmConfig {
         let mut values = HashMap::new();
         load_npmrc(path, &mut values, ConfigMode::Npm);
         Self { values }
-    }
-
-    /// Every setting that can change the registry of a package, sorted by name. npm uses the
-    /// registry of its own `scope` setting for a package without a scope.
-    pub(crate) fn registry_settings(&self) -> Vec<(&str, &str)> {
-        let mut settings: Vec<_> = self
-            .values
-            .iter()
-            .filter(|(key, _)| {
-                *key == "scope" || (key.contains("registry") && !key.starts_with("//"))
-            })
-            .map(|(key, value)| (key.as_str(), value.trim_end_matches('/')))
-            .collect();
-        settings.sort_unstable();
-        settings
-    }
-
-    /// The global npmrc file that a setting selects. Without one, npm uses a file next to the
-    /// Node.js that runs it.
-    pub(crate) fn selected_global_config(&self, cwd: &AbsolutePath) -> Option<PathBuf> {
-        let setting = |key| self.values.get(key).filter(|value| !value.is_empty()).cloned();
-        if let Some(path) = setting("globalconfig") {
-            return Some(config_path(&path, Some(cwd)));
-        }
-        let prefix = setting("prefix")
-            .or_else(|| env::var("PREFIX").ok().filter(|prefix| !prefix.is_empty()))?;
-        Some(config_path(&prefix, Some(cwd)).join("etc").join("npmrc"))
     }
 
     fn load_files(
@@ -403,7 +376,7 @@ fn normalize_key(key: &str) -> String {
 }
 
 // Config sources expand values once; preserve escaped variables in file paths.
-fn config_path(path: &str, cwd: Option<&AbsolutePath>) -> PathBuf {
+pub(crate) fn config_path(path: &str, cwd: Option<&AbsolutePath>) -> PathBuf {
     let relative = path
         .strip_prefix("~/")
         .or_else(|| if cfg!(windows) { path.strip_prefix("~\\") } else { None });
