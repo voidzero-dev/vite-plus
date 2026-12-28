@@ -71,6 +71,7 @@ const guideSidebar = [
       { text: 'Dev', link: '/guide/dev' },
       { text: 'Build', link: '/guide/build' },
       { text: 'Pack', link: '/guide/pack' },
+      { text: 'Writing Plugins', link: '/guide/writing-plugins' },
       {
         text: 'Run',
         link: '/guide/run',
