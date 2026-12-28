@@ -37,7 +37,7 @@ import {
   createToolRunCheck,
   findKeptOxcTools,
   getWorkspaceProjectPaths,
-  hasOnlyInjectedDefaults,
+  hasMergedConfigMarker,
   matchSubpathMapTargets,
   prepareOxlintConfigs,
   readRequiredPeers,
@@ -235,16 +235,19 @@ export function keepsEslint(
     return true;
   }
   const { rootDir } = workspace;
-  const { viteConfig } = detectConfigs(rootDir);
+  const { eslintConfig, viteConfig } = detectConfigs(rootDir);
   const viteConfigPath = viteConfig && path.join(rootDir, viteConfig);
   if (!viteConfigPath) {
     return false;
   }
   if (hasConfigBlock(viteConfigPath, 'lint')) {
-    if (hasOnlyInjectedDefaults(viteConfigPath, 'lint')) {
+    const source = fs.readFileSync(viteConfigPath, 'utf8');
+    const isConverted =
+      eslintConfig && hasMergedConfigMarker(source, path.join(rootDir, eslintConfig), rootDir);
+    if (!isConverted) {
       return false;
     }
-    // An earlier run already converted the config and kept ESLint for these rules and commands.
+    // An earlier run kept ESLint for these rules and commands.
     const rules = findRulesBeyondOxlint(workspace);
     for (const { name, types } of rules) {
       warnUnsupportedTypes(name, types, report);
@@ -317,6 +320,10 @@ export async function migrateEslintToOxlint(
     spinner.stop('ESLint config migrated to .oxlintrc.json');
     if (migrateResult.skippedRules) {
       warnMigration(migrateResult.skippedRules, options?.report);
+    }
+
+    if (keepEslint && options?.report) {
+      options.report.keptEslintConfig = path.join(projectPath, eslintConfigFile);
     }
 
     // Step 2: Replace eslint-disable comments with oxlint-disable. Oxlint also reads the

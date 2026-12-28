@@ -7,3 +7,23 @@ steps = [
   { argv = ["vpt", "print-file", "pnpm-workspace.yaml"], comment = "check pnpm-workspace.yaml has overrides and catalog", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "eslint.config.mjs", "--assert", "file"], comment = "check eslint config is kept for the unchanged commands", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_eslint_npx_wrapper_custom_lint"
+vp = "global"
+comment = "The Vite config already has a lint block that is not from an earlier migration."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", """
+import { defineConfig } from 'vite';
+
+export default defineConfig({
+  lint: { rules: { 'no-console': 'error' } },
+});
+"""], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "converts the rules for a manual merge and keeps ESLint for npx", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "package.json", '"lint:bare": "vp lint'], comment = "the bare command is rewritten", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "a comment marks the conversion", continue-on-failure = true },
+  { argv = ["vpt", "rm", ".oxlintrc.json"], comment = "the user merged the rules", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "a later run does not convert the rules again", continue-on-failure = true },
+  { argv = ["vpt", "stat-file", ".oxlintrc.json", "--assert", "missing"], continue-on-failure = true },
+]
