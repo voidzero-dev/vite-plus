@@ -171,6 +171,28 @@ mod tests {
         assert_eq!(find_npm_workspace_root(&root.join("examples/demo")).unwrap(), None);
     }
 
+    #[test]
+    fn nested_npm_workspace_is_detected_only_for_members() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let outer = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        for (dir, package_json) in [
+            ("", r#"{"workspaces":["suites/*","group/member"]}"#),
+            ("suites/member", r#"{"workspaces":["packages/*"]}"#),
+            ("group", "{}"),
+            ("group/member", r#"{"workspaces":["packages/*"]}"#),
+            ("examples/standalone", r#"{"workspaces":["packages/*"]}"#),
+        ] {
+            let dir = outer.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("package.json"), package_json).unwrap();
+        }
+
+        assert!(is_npm_workspace_member(&outer.join("suites/member")));
+        assert!(is_npm_workspace_member(&outer.join("group/member")));
+        assert!(!is_npm_workspace_member(&outer.join("examples/standalone")));
+        assert!(!is_npm_workspace_member(&outer));
+    }
+
     #[tokio::test]
     async fn create_dir_is_relative_to_caller_cwd() {
         let temp_dir = tempfile::tempdir().unwrap();
