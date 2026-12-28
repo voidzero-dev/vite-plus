@@ -1,0 +1,105 @@
+import path from 'node:path';
+
+import { shouldPrintVitePlusHeader } from '../binding/index.js';
+import { formatDuration, noteMsg } from './utils/terminal.ts';
+
+const THRESHOLD_MS = 500;
+const DOCS_URL =
+  'https://viteplus.dev/guide/troubleshooting#slow-config-loading-caused-by-heavy-plugins';
+
+/** Asks the tool that a command starts to print the note, because the tool loads the config. */
+export const SLOW_CONFIG_NOTE_ENV = 'VP_SLOW_CONFIG_NOTE';
+
+// Commands that only read settings, by the process that loads the config. `vp dev`,
+// `vp build`, `vp preview` and `vp test` need the plugins, so the advice does not help them.
+const LOADED_BY_CLI = new Set(['check', 'run', 'staged']);
+const LOADED_BY_TOOL = new Set(['fmt', 'format', 'lint', 'pack']);
+
+let enabled = false;
+let activeLoads = 0;
+let startedAt = 0;
+let files: Array<string> = [];
+let slowest: { durationMs: number; files: Array<string> } | undefined;
+
+function canPrint(command: string, args: ReadonlyArray<string>): boolean {
+  // `vp run` can start many commands and replays their output from its cache.
+  const { CI, VP_CLI_TEST, VP_RUN } = process.env;
+  if (CI !== undefined || VP_CLI_TEST !== undefined || VP_RUN !== undefined) {
+    return false;
+  }
+  if (!process.stderr.isTTY || !shouldPrintVitePlusHeader()) {
+    return false;
+  }
+  // `--format` selects the module format in `vp pack`.
+  return !args.some(
+    (arg) =>
+      ['--json', '--quiet', '--silent', '-q'].includes(arg) ||
+      (command === 'lint' && /^(?:-f|--format(?:=|$))/.test(arg)),
+  );
+}
+
+/**
+ * Prepare the note for one `vp` command. Returns the variables for the tool that the
+ * command starts, if that tool loads the config.
+ */
+export function initSlowConfigNote(args: ReadonlyArray<string>): Record<string, string> {
+  // Only the tool of this command reads the variable, not a nested `vp`.
+  delete process.env[SLOW_CONFIG_NOTE_ENV];
+  const [command, ...rest] = args;
+  if (LOADED_BY_CLI.has(command) && canPrint(command, rest)) {
+    enable();
+  } else if (LOADED_BY_TOOL.has(command) && canPrint(command, rest)) {
+    return { [SLOW_CONFIG_NOTE_ENV]: '1' };
+  }
+  return {};
+}
+
+function enable(): void {
+  if (!enabled) {
+    enabled = true;
+    process.once('exit', printSlowConfigNote);
+  }
+}
+
+/**
+ * Measure one evaluation of a config file. Loads that overlap share one measurement,
+ * because each of them also waits for the others.
+ */
+export async function measureConfigLoad<T>(file: string, load: () => Promise<T>): Promise<T> {
+  if (process.env[SLOW_CONFIG_NOTE_ENV] === '1') {
+    // Processes that the config starts must not inherit the request.
+    delete process.env[SLOW_CONFIG_NOTE_ENV];
+    enable();
+  }
+  if (!enabled) {
+    return load();
+  }
+  if (activeLoads === 0) {
+    startedAt = performance.now();
+    files = [];
+  }
+  activeLoads += 1;
+  files.push(file);
+  try {
+    return await load();
+  } finally {
+    activeLoads -= 1;
+    if (activeLoads === 0) {
+      const durationMs = Math.round(performance.now() - startedAt);
+      if (durationMs > (slowest?.durationMs ?? THRESHOLD_MS)) {
+        slowest = { durationMs, files };
+      }
+    }
+  }
+}
+
+function printSlowConfigNote(): void {
+  if (!slowest) {
+    return;
+  }
+  const name =
+    slowest.files.length === 1
+      ? `\`${path.relative(process.cwd(), slowest.files[0])}\``
+      : `${slowest.files.length} Vite config files`;
+  noteMsg(`Loading ${name} took ${formatDuration(slowest.durationMs)}. See ${DOCS_URL}`);
+}
