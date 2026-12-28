@@ -166,7 +166,7 @@ async fn npm_packages_in(install_dir: &AbsolutePath) -> BTreeSet<String> {
             let scoped = directory_names(&modules.join(&name)).await;
             packages.extend(scoped.into_iter().map(|package| format!("{name}/{package}")));
         } else if !name.starts_with('.') && !matches!(name.as_str(), "npm" | "corepack") {
-            // Node.js itself contains npm and Corepack.
+            // Node.js contains npm, and before version 25 also Corepack.
             packages.insert(name);
         }
     }
@@ -283,13 +283,21 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_default_can_select_the_removed_version_again() {
         let vp_home = TempDir::new().unwrap();
+        // A request to this mirror gets no response.
+        let mirror = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mirror_url = format!("http://{}", mirror.local_addr().unwrap());
         let vars = [
             (vp_shared::env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+            (vp_shared::env_vars::VP_NODE_DIST_MIRROR, Some(mirror_url.as_ref())),
             (config::VERSION_ENV_VAR, None),
         ];
         // The default is the latest LTS, and no cached index names its version.
         vp_shared::EnvConfig::with_vars_async(vars, |_| async {
-            assert!(update_can_select("22.23.4").await);
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                update_can_select("22.23.4"),
+            );
+            assert!(result.await.expect("must not wait for the network"));
         })
         .await;
     }
