@@ -251,6 +251,57 @@ mod tests {
         assert!(!is_npm_workspace_member(&outer));
     }
 
+    #[test]
+    fn relative_npm_config_paths_are_resolved_from_the_caller() {
+        let cwd = vt_path::current_dir().unwrap();
+        let path = |name: &str| cwd.join(name).as_path().display().to_string();
+
+        let mut args = [
+            "uninstall",
+            "--userconfig",
+            "dry-run.npmrc",
+            "--cache=.cache",
+            "--globalconfig=~/npmrc",
+            "--tag",
+            "next",
+            "--",
+            "--cafile=ca.pem",
+        ]
+        .map(ToString::to_string);
+        resolve_npm_config_args(&cwd, &mut args);
+        assert_eq!(
+            args,
+            [
+                "uninstall".to_string(),
+                "--userconfig".to_string(),
+                path("dry-run.npmrc"),
+                vt_str::format!("--cache={}", path(".cache")).to_string(),
+                "--globalconfig=~/npmrc".to_string(),
+                "--tag".to_string(),
+                "next".to_string(),
+                "--".to_string(),
+                "--cafile=ca.pem".to_string(),
+            ]
+        );
+
+        let vars = [
+            ("npm_config_userconfig", "dry-run.npmrc"),
+            ("NPM_CONFIG_LOGS_DIR", "logs"),
+            ("npm_config_cache", ""),
+            ("npm_config_tag", "next"),
+            ("PATH", "bin"),
+        ]
+        .map(|(key, value)| (OsString::from(key), OsString::from(value)));
+        assert_eq!(
+            resolve_npm_config_env(&cwd, vars.into_iter()),
+            [
+                ("npm_config_userconfig".to_string(), path("dry-run.npmrc")),
+                ("NPM_CONFIG_LOGS_DIR".to_string(), path("logs")),
+                ("npm_config_cache".to_string(), String::new()),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn create_dir_is_relative_to_caller_cwd() {
         let temp_dir = tempfile::tempdir().unwrap();

@@ -26,3 +26,13 @@ steps = [
   { argv = ["vp", "remove", "-r", "test-vite-plus-install", "--", "--no-audit"], cwd = "packages/app", comment = "Remove test-vite-plus-install from the root and both workspaces." },
   ["vpt", "print-file", "package.json", "packages/app/package.json", "packages/utils/package.json"],
 ]
+
+[[case]]
+name = "npm_remove_with_relative_userconfig"
+vp = "global"
+steps = [
+  { argv = ["vp", "add", "testnpm2", "-w", "--", "--no-audit"], snapshot = false },
+  { argv = ["vp", "remove", "-w", "testnpm2", "--", "--no-audit", "--userconfig", "dry-run.npmrc"], cwd = "packages/app", comment = "Read the config from the current directory, so nothing is removed." },
+  { argv = ["vp", "remove", "-w", "testnpm2", "--", "--no-audit"], cwd = "packages/app", envs = [["npm_config_userconfig", "dry-run.npmrc"]], comment = "The environment variable works the same way." },
+  ["vpt", "print-file", "package.json"],
+]
