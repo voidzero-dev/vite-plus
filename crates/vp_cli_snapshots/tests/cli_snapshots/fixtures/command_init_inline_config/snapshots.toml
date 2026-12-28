@@ -35,3 +35,13 @@ steps = [
   { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
   { argv = ["vpt", "stat-file", ".oxfmtrc.json", "--assert-not", "file"], comment = "check .oxfmtrc.json is removed", continue-on-failure = true },
 ]
+
+[[case]]
+name = "command_init_inline_config_script"
+vp = "local"
+comment = "An init command in a task script merges its config into vite.config.ts like a direct call."
+steps = [
+  { argv = ["vp", "run", "lint:init"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
+  { argv = ["vpt", "stat-file", ".oxlintrc.json", "--assert", "missing"], comment = "check .oxlintrc.json is removed", continue-on-failure = true },
+]
