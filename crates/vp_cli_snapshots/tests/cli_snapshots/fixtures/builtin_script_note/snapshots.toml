@@ -15,6 +15,7 @@ steps = [
   { argv = ["vp", "help", "dev"], comment = "the local path checks the original `help` spelling; the global CLI renders help before local delegation", continue-on-failure = true },
   { argv = ["vp", "preview", "--port", "12312312312"], comment = "no note: this project has no `preview` script", continue-on-failure = true },
   { argv = ["vp", "lint", "src/"], tty = false, comment = "the note still reaches piped output, such as an AI agent capturing the command; it goes to stderr, so parsed stdout stays intact", continue-on-failure = true },
+  { argv = ["vp", "format", "--list-different", "src/", "vite.config.ts"], tty = false, comment = "no note: a script that merges both streams reads only the file names", continue-on-failure = true },
 ]
 
 # Vite Task sets `VP_RUN` for a package script's child process. The nested

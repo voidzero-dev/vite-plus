@@ -421,3 +421,11 @@ pub fn vite_plus_header() -> String {
 pub fn should_print_vite_plus_header() -> bool {
     vp_shared::header::should_print_header()
 }
+
+/// Whether a tip after `vp <command> <args>` can print. The rules for all optional
+/// notes of both CLIs are in `vp_shared::OptionalNote`.
+#[napi]
+#[must_use]
+pub fn should_print_tip(command: String, args: Vec<String>) -> bool {
+    vp_shared::OptionalNote::Tip.should_print(vp_shared::requests_quiet_output(&command, &args))
+}

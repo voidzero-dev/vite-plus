@@ -4990,6 +4990,12 @@ export interface RunResult {
 }
 
 /**
+ * Whether a tip after `vp <command> <args>` can print. The rules for all optional
+ * notes of both CLIs are in `vp_shared::OptionalNote`.
+ */
+export declare function shouldPrintTip(command: string, args: Array<string>): boolean;
+
+/**
  * Whether the Vite+ banner should be emitted in the current environment.
  *
  * Mirrors `vp_shared::header::should_print_header` so both CLIs apply

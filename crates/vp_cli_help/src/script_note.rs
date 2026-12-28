@@ -6,7 +6,7 @@
 //! uses points at `vpr`.
 
 use console::style;
-use vp_shared::output;
+use vp_shared::{OptionalNote, output, requests_quiet_output};
 use vt_path::AbsolutePath;
 
 /// Point a built-in command at `vpr <command>` when a script of that name
@@ -14,10 +14,12 @@ use vt_path::AbsolutePath;
 ///
 /// `command` is the built-in as the user spelled it: the global binary forwards
 /// the invoked subcommand, so `vp format` stays `format` here. A direct local
-/// invocation takes the first argument before help normalization.
-pub fn print(command: Option<&str>, cwd: &AbsolutePath) {
+/// invocation takes the first argument before help normalization. `args` are the
+/// arguments after the command.
+pub fn print(command: Option<&str>, args: &[String], cwd: &AbsolutePath) {
     let Some(command) = command.filter(|command| !command.is_empty()) else { return };
-    let Some((_, manifest)) = package_for_note(cwd) else { return };
+    let quiet = requests_quiet_output(command, args);
+    let Some((_, manifest)) = package_for_note(cwd, quiet) else { return };
     if !manifest["scripts"][command].is_string() {
         return;
     }
@@ -30,10 +32,13 @@ pub fn print(command: Option<&str>, cwd: &AbsolutePath) {
     ));
 }
 
-/// Read the nearest package, where `vp run` would look for a task. A command
-/// spawned by a script or task is already on that path and needs no note.
-pub fn package_for_note(cwd: &AbsolutePath) -> Option<(&AbsolutePath, serde_json::Value)> {
-    if vp_shared::is_running_script() {
+/// Read the nearest package, where `vp run` would look for a task, if a note about
+/// its scripts can print.
+pub fn package_for_note(
+    cwd: &AbsolutePath,
+    quiet: bool,
+) -> Option<(&AbsolutePath, serde_json::Value)> {
+    if !OptionalNote::Correction.should_print(quiet) {
         return None;
     }
     let package = vt_workspace::find_package_root(cwd).ok()?;
