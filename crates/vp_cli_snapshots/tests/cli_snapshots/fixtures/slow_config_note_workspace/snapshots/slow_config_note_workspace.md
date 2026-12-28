@@ -27,3 +27,15 @@ vp staged changes to the root directory for its config. The path in the note sta
 ✔ node --version
 note: Loading `../../vite.config.ts` took <duration>. See https://viteplus.dev/guide/troubleshooting#slow-config-loading-caused-by-heavy-plugins
 ```
+
+## `vp staged -qr --no-stash`
+
+No note in quiet mode, also with grouped flags.
+
+```
+```
+
+## `vp staged -rq --no-stash`
+
+```
+```

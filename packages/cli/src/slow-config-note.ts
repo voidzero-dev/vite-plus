@@ -54,8 +54,7 @@ function canPrint(command: string, args: ReadonlyArray<string>): boolean {
     return false;
   }
   return !args.some(
-    (arg) =>
-      ['--json', '--quiet', '--silent', '-q'].includes(arg) || QUIET_OPTIONS[command]?.test(arg),
+    (arg) => ['--json', '--quiet', '--silent'].includes(arg) || QUIET_OPTIONS[command]?.test(arg),
   );
 }
 
@@ -99,7 +98,10 @@ function enable(onProcessExit: () => void): void {
   process.once('exit', onProcessExit);
 }
 
-/** `vp pack` knows its log level only after it has read the config. */
+/**
+ * For options that a command parses itself: `vp staged` accepts `-qr`, and `vp pack` knows
+ * its log level only after it has read the config.
+ */
 export function muteSlowConfigNote(value: boolean): void {
   muted = value;
 }

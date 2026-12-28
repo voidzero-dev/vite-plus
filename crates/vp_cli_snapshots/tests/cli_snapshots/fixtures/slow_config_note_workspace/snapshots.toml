@@ -8,4 +8,6 @@ steps = [
   { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "--allow-empty", "-m", "init"], snapshot = false },
   { argv = ["git", "add", "packages/app/index.js"], snapshot = false },
   { argv = ["vp", "staged"], cwd = "packages/app", comment = "vp staged changes to the root directory for its config. The path in the note starts from the package." },
+  { argv = ["vp", "staged", "-qr", "--no-stash"], comment = "No note in quiet mode, also with grouped flags." },
+  { argv = ["vp", "staged", "-rq", "--no-stash"] },
 ]
