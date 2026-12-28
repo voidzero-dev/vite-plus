@@ -10,7 +10,7 @@ use super::{
     package_metadata::PackageMetadata,
     spec::{EnvScope, EnvSpecs},
 };
-use crate::{cli::exit_status, commands::global, error::Error};
+use crate::{cli::exit_status, error::Error};
 
 fn is_installable_node_source(source: &str) -> bool {
     matches!(
@@ -183,27 +183,6 @@ async fn directory_names(directory: &AbsolutePath) -> Vec<String> {
     names
 }
 
-/// Whether an update of a global package can select this Node.js version again. This reads only
-/// local data, because a hint must not wait for the network.
-async fn update_can_select(version: &str) -> bool {
-    let default = match config::read_session_override().await {
-        Some(session) => session,
-        None => config::load_config()
-            .await
-            .ok()
-            .and_then(|config| config::default_managed_version(&config).map(str::to_owned))
-            .unwrap_or_else(|| "lts".to_string()),
-    };
-    if let Ok(range) = js_semver::Range::parse(&default) {
-        return js_semver::Version::parse(version).is_ok_and(|version| range.satisfies(&version));
-    }
-    // Without a cached index, an alias can still select this version.
-    vp_js_runtime::NodeProvider::new()
-        .resolve_cached_alias(&default)
-        .await
-        .is_none_or(|resolved| resolved == version)
-}
-
 /// Name the global packages that run on the removed Node.js version, because they
 /// install it again.
 async fn warn_packages_on(version: &str) {
@@ -212,38 +191,17 @@ async fn warn_packages_on(version: &str) {
         .unwrap_or_default()
         .into_iter()
         .filter(|package| package.platform.node == version)
+        .map(|package| format!("  {}@{}\n", package.name, package.version))
         .collect();
-    if packages.is_empty() {
-        return;
+    if !packages.is_empty() {
+        vp_shared::output::warn(&format!(
+            "These global packages still use Node.js v{version} and will install it again when you run them:\n\
+             {}\
+             To use another version, reinstall them with:\n  \
+             vp install -g --node <version> <package or source>",
+            packages.concat()
+        ));
     }
-
-    let mut lines = vec![format!(
-        "These global packages still use Node.js v{version} and will install it again when you run them:"
-    )];
-    lines.extend(packages.iter().map(|package| format!("  {}@{}", package.name, package.version)));
-
-    // An update to the same version would not move them.
-    if !update_can_select(version).await {
-        let mut names = Vec::new();
-        // Each source gets its own command, because one source can have no safe command.
-        let mut updates = Vec::new();
-        for package in &packages {
-            match package.non_registry_spec() {
-                Some(source) => updates.push(vec![source]),
-                None => names.push(package.name.clone()),
-            }
-        }
-        if !names.is_empty() {
-            names.push("--reinstall-node-mismatch".to_string());
-            updates.insert(0, names);
-        }
-        let commands: Vec<_> = updates.into_iter().filter_map(global::update_command).collect();
-        if !commands.is_empty() {
-            lines.push("To move them to your default version, run:".to_string());
-            lines.extend(commands.iter().map(|command| format!("  {command}")));
-        }
-    }
-    vp_shared::output::warn(&lines.join("\n"));
 }
 
 #[cfg(test)]
@@ -264,42 +222,6 @@ mod tests {
             |_| async { uninstall(vec!["pnpm@10.34.7".to_string()]).await },
         )
         .await
-    }
-
-    #[tokio::test]
-    async fn a_session_range_can_select_the_removed_version_again() {
-        let vp_home = TempDir::new().unwrap();
-        let vars = [
-            (vp_shared::env_vars::VP_HOME, vp_home.path().as_os_str()),
-            (config::VERSION_ENV_VAR, "22".as_ref()),
-        ];
-        vp_shared::EnvConfig::with_vars_async(vars, |_| async {
-            assert!(update_can_select("22.23.4").await);
-            assert!(!update_can_select("20.20.2").await);
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn an_unknown_default_can_select_the_removed_version_again() {
-        let vp_home = TempDir::new().unwrap();
-        // A request to this mirror gets no response.
-        let mirror = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mirror_url = format!("http://{}", mirror.local_addr().unwrap());
-        let vars = [
-            (vp_shared::env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
-            (vp_shared::env_vars::VP_NODE_DIST_MIRROR, Some(mirror_url.as_ref())),
-            (config::VERSION_ENV_VAR, None),
-        ];
-        // The default is the latest LTS, and no cached index names its version.
-        vp_shared::EnvConfig::with_vars_async(vars, |_| async {
-            let result = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                update_can_select("22.23.4"),
-            );
-            assert!(result.await.expect("must not wait for the network"));
-        })
-        .await;
     }
 
     #[tokio::test]

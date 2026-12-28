@@ -6,7 +6,6 @@ use flate2::read::GzDecoder;
 use futures::StreamExt;
 use tar::Archive;
 use tokio::process::Command;
-use vp_cli_help::error::format_command_args;
 use vp_shared::{PrependOptions, RedactedUrl, ToolPathEnv, progress::Progress};
 use vt_path::{AbsolutePathBuf, current_dir};
 use vt_str::Str;
@@ -448,14 +447,6 @@ fn registry_query_spec(spec: &str) -> &str {
     spec
 }
 
-/// The command that updates these global packages, or `None` if it would fail as shown, for
-/// example because a credential in it is redacted.
-pub(crate) fn update_command(packages: Vec<String>) -> Option<String> {
-    let mut args = ["vp", "update", "-g"].map(str::to_owned).to_vec();
-    args.extend(packages);
-    format_command_args(None, &args).filter(|command| !command.contains("***"))
-}
-
 /// Real path of the local folder that `spec` names, with or without a package
 /// name. `None` when the path has no symlinks.
 pub(crate) fn real_folder_path(spec: &str) -> Option<AbsolutePathBuf> {
@@ -743,7 +734,6 @@ mod tests {
             non_registry_spec("pkg@https://user:secret@example.org/pkg.tgz").as_deref(),
             Some("pkg@https://***@example.org/pkg.tgz")
         );
-        assert_eq!(update_command(vec!["pkg@https://***@example.org/pkg.tgz".into()]), None);
         for spec in ["pkg@github:user/repo", "pkg@https://example.org/pkg.tgz", "pkg@file:~/pkg"] {
             assert_eq!(non_registry_spec(spec).as_deref(), Some(spec));
         }

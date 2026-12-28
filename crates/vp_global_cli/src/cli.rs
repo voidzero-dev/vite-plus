@@ -9,6 +9,7 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::{ArgValueCandidates, ArgValueCompleter};
 use console::style;
 use dialoguer::{Confirm, theme::ColorfulTheme};
+use vp_cli_help::error::format_command_args;
 use vp_pm_cli::{ManagedGlobalCommand, PackageManagerCommand};
 use vp_shared::output;
 use vt_path::AbsolutePathBuf;
@@ -925,7 +926,10 @@ async fn managed_update(
                 if version_spec.is_none()
                     && let Some(source) = metadata.non_registry_spec()
                 {
-                    let hint = global::update_command(vec![source.clone()]).map_or_else(
+                    let args = ["vp", "update", "-g", &source].map(str::to_owned);
+                    // A command with a redacted credential would fail.
+                    let command = format_command_args(None, &args).filter(|c| !c.contains("***"));
+                    let hint = command.map_or_else(
                         || format!("Its source is {source}."),
                         |command| format!("Run `{command}` to update it."),
                     );
