@@ -171,8 +171,8 @@ catalogs:
       specifier: ^1.5.1
       version: 1.6.0
     '@cloudflare/oxlint-config':
-      specifier: ^0.3.0
-      version: 0.3.0
+      specifier: ^0.4.0
+      version: 0.4.0
     '@e18e/eslint-plugin':
       specifier: ^0.8.1
       version: 0.8.1
@@ -410,7 +410,7 @@ importers:
     devDependencies:
       '@cloudflare/oxlint-config':
         specifier: 'catalog:'
-        version: 0.3.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.99.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)
+        version: 0.4.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.99.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)
       '@e18e/eslint-plugin':
         specifier: 'catalog:'
         version: 0.8.1(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.99.0(vite-plus@packages+cli))
@@ -579,7 +579,7 @@ importers:
     devDependencies:
       '@cloudflare/oxlint-config':
         specifier: 'catalog:'
-        version: 0.3.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.99.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)
+        version: 0.4.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.99.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)
       '@emnapi/core':
         specifier: 'catalog:'
         version: 2.0.0-rc.1
@@ -1448,12 +1448,12 @@ packages:
     resolution: {integrity: sha512-tEj8X2No2A1c9NDnZECxiiJ8TP3vmFlN9tLlLeSaMqVW4tUmVG2R4qpv/eP4zymWxnymYLkLcIYVV0VcWj3RCQ==}
     engines: {node: '>= 20.12.0'}
 
-  '@cloudflare/oxlint-config@0.3.0':
-    resolution: {integrity: sha512-Lvfa85b0LU0RSGxsQRBKRJT4OKsYbpyrvbDjebBRlEzZHzm6BlOnCYplUD9Pj9baA10XhKbrzFCkdJaFK8E3Ww==}
+  '@cloudflare/oxlint-config@0.4.0':
+    resolution: {integrity: sha512-rwL8PcJF0pXlkCiy0j0LTKP08yYzy7npX4wELgRUPLoLjHIOMwCbQVdGfuxZR/5Pz7uXzTxLpmQCbeI5wK1s7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
     peerDependencies:
       oxlint: ^1.94.0
-      tsrs: '>=7.1.0-beta.tsrs2'
+      tsrs: ^7.1.0
       vite-plus: workspace:vite-plus@*
     peerDependenciesMeta:
       oxlint:
@@ -7768,7 +7768,7 @@ snapshots:
       fast-wrap-ansi: 0.2.0
       sisteransi: 2.0.0
 
-  '@cloudflare/oxlint-config@0.3.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.99.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)':
+  '@cloudflare/oxlint-config@0.4.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.99.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)':
     dependencies:
       '@nkzw/oxlint-config': 4.2.1(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.99.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)
     optionalDependencies:

@@ -36,7 +36,7 @@ check package.json
     "prepare": "vp config"
   },
   "devDependencies": {
-    "@cloudflare/oxlint-config": "^0.3.0",
+    "@cloudflare/oxlint-config": "^0.4.0",
     "vite-plus": "catalog:"
   },
   "devEngines": {
@@ -481,7 +481,7 @@ check package.json
     "prepare": "vp config"
   },
   "devDependencies": {
-    "@cloudflare/oxlint-config": "^0.3.0",
+    "@cloudflare/oxlint-config": "^0.4.0",
     "vite-plus": "catalog:"
   },
   "devEngines": {

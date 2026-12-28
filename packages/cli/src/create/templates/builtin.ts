@@ -1,9 +1,6 @@
 import assert from 'node:assert';
 import path from 'node:path';
 
-import { log } from '@voidzero-dev/vite-plus-prompts';
-import colors from 'picocolors';
-
 import type { WorkspaceInfo } from '../../types/index.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { discoverTemplate } from '../discovery.ts';
@@ -56,16 +53,6 @@ export async function executeBuiltinTemplate(
       removeNestedLibraryToolConfig(fullPath);
     }
     return { ...result, projectDir: templateInfo.targetDir };
-  }
-
-  // Unknown vite: template (e.g. vite:test) — application was already rewritten to create-vite@latest
-  if (templateInfo.command.startsWith('vite:')) {
-    if (!options?.silent) {
-      log.error(
-        `Unknown builtin template "${templateInfo.command}". Run ${colors.yellow('vp create --list')} to see available templates.`,
-      );
-    }
-    return { exitCode: 1 };
   }
 
   // Handle remote/external templates with fspy monitoring

@@ -37,6 +37,7 @@ use crate::{
 };
 
 mod reuse;
+pub(crate) use reuse::is_executable_file;
 
 struct Package<'a> {
     target: &'a InstallTarget,
