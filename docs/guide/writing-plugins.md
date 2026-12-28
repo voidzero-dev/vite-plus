@@ -129,7 +129,7 @@ Pin `vitest` to the version that `vp toolchain vitest` shows, in `devDependencie
 {
   "name": "vitest-plugin-hello",
   "peerDependencies": {
-    "vitest": "^4.1.0 || ^5.0.0"
+    "vitest": "^5.0.0"
   },
   "devDependencies": {
     "vite": "catalog:",
@@ -153,7 +153,7 @@ overrides:
 {
   "name": "vitest-plugin-hello",
   "peerDependencies": {
-    "vitest": "^4.1.0 || ^5.0.0"
+    "vitest": "^5.0.0"
   },
   "devDependencies": {
     "vite": "npm:@voidzero-dev/vite-plus-core@<core-version>",
