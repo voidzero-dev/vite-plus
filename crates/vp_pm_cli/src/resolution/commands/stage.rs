@@ -185,7 +185,7 @@ impl Npm {
                     "npm staged publishing cannot combine --recursive or --filter with an explicit tarball or folder other than '.'.".into(),
                 );
             }
-            cmd.npm_workspace_scope(*recursive).arg_if("--workspaces", *recursive);
+            cmd.arg_if("--workspaces", *recursive);
             if let Some(filters) = filter {
                 cmd.repeated("--workspace", filters.iter());
             }

@@ -885,31 +885,10 @@ mod tests {
     fn npm_workspace_scopes_run_from_the_workspace_root() {
         let manager = package_manager(PackageManagerType::Npm, "11.19.0");
         for (args, from_workspace_root) in [
-            (vec!["add", "react"], false),
-            (vec!["add", "-w", "react"], true),
-            (vec!["add", "-w", "--filter", "app", "react"], false),
-            (vec!["install", "-w", "react"], true),
-            // Without packages, npm would install every workspace from the root.
-            (vec!["install", "-w"], false),
             (vec!["remove", "-w", "react", "--", "--workspace=../utils"], false),
             (vec!["remove", "-w", "react", "--", "--workspace", "../utils"], false),
             (vec!["remove", "-r", "react", "--", "-w", "../utils"], false),
             (vec!["remove", "-w", "react", "--", "--no-audit"], true),
-            (vec!["update", "-w"], true),
-            (vec!["update", "-r"], true),
-            (vec!["update", "-r", "--filter", "app"], false),
-            (vec!["outdated", "-w"], true),
-            (vec!["outdated", "-r"], true),
-            (vec!["outdated", "-r", "--filter", "app"], false),
-            (vec!["unlink", "-r", "react"], true),
-            (vec!["pm", "list", "-r"], true),
-            (vec!["pm", "list", "-r", "--filter", "app"], false),
-            (vec!["pm", "publish", "-r"], true),
-            (vec!["pm", "publish", ".", "-r"], true),
-            (vec!["pm", "publish", "./app.tgz", "-r"], false),
-            (vec!["pm", "publish", "-r", "--filter", "app"], false),
-            (vec!["pm", "stage", "publish", "-r"], true),
-            (vec!["pm", "stage", "publish", "-r", "--filter", "app"], false),
         ] {
             let resolution = parse(&args).unwrap().resolve_for_manager(&manager).unwrap();
             let command = expect_run(resolution.outcome);

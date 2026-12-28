@@ -25,8 +25,7 @@ pub struct UnlinkArgs {
 impl Resolve<UnlinkArgs> for Npm {
     fn resolve(&self, args: &UnlinkArgs, _diag: &mut Diagnostics) -> CommandResolution {
         let mut cmd = CommandBuilder::new("npm");
-        cmd.npm_workspace_scope(args.recursive)
-            .arg("unlink")
+        cmd.arg("unlink")
             .arg_if("--workspaces", args.recursive)
             .arg_if("--include-workspace-root", args.recursive);
         push_unlink_package_and_args(&mut cmd, args);
