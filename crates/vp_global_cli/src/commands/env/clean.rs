@@ -31,8 +31,8 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
         // Staging cleanup is lock-guarded and needs no version lookup, so it
         // still runs when resolving the protected versions fails offline.
         let downloads = vp_js_runtime::remove_abandoned_downloads().await;
-        if let Some(protected_versions) = protected_node_versions(&cwd, &node_dir).await? {
-            let removed = clean_node_runtimes(node_dir.as_path(), &protected_versions).await?;
+        if let Some(protected_versions) = protected_node_versions(&cwd).await? {
+            let removed = clean_node_runtimes(&node_dir, &protected_versions).await?;
             output::success(&format!("Removed {removed} Node.js runtime{}", plural(removed)));
         }
         let downloads = downloads?;
@@ -91,10 +91,7 @@ async fn protected_package_manager(
 }
 
 /// Returns `None` when the default version cannot be resolved, so cleanup cannot remove it.
-async fn protected_node_versions(
-    cwd: &AbsolutePath,
-    node_dir: &AbsolutePath,
-) -> Result<Option<Vec<String>>, Error> {
+async fn protected_node_versions(cwd: &AbsolutePath) -> Result<Option<Vec<String>>, Error> {
     let mut versions = Vec::new();
     let config = config::load_config().await?;
     // With a system Node.js, no managed version is current. The cleanup does not
@@ -104,14 +101,6 @@ async fn protected_node_versions(
     }
     for package in PackageMetadata::list_all().await? {
         push_unique_version(&mut versions, package.platform.node);
-    }
-    // The packages from `npm install -g` are inside the directory of their Node.js version.
-    for version in list_installed_versions(node_dir.as_path()) {
-        let packages = npm_packages_in(&node_dir.join(&version)).await;
-        // Keep a version whose packages cannot be read.
-        if !packages.is_ok_and(|packages| packages.is_empty()) {
-            push_unique_version(&mut versions, version);
-        }
     }
     if config::has_system_default(&config) {
         // This default names no version, but the JavaScript of the global CLI runs on a
@@ -136,15 +125,20 @@ async fn protected_node_versions(
 }
 
 async fn clean_node_runtimes(
-    node_dir: &Path,
+    node_dir: &AbsolutePath,
     protected_versions: &[String],
 ) -> Result<usize, Error> {
     let mut removed = 0;
-    for version in list_installed_versions(node_dir) {
+    for version in list_installed_versions(node_dir.as_path()) {
         if protected_versions.iter().any(|protected| protected == &version) {
             continue;
         }
-        if remove_dir_all_if_exists(node_dir.join(&version).as_path()).await? {
+        let dir = node_dir.join(&version);
+        // Keep this directory if it has packages from `npm install -g`, or if they cannot be read.
+        if !npm_packages_in(&dir).await.is_ok_and(|packages| packages.is_empty()) {
+            continue;
+        }
+        if remove_dir_all_if_exists(dir.as_path()).await? {
             removed += 1;
         }
     }
@@ -214,12 +208,10 @@ mod tests {
         tokio::fs::create_dir_all(node_dir.join("22.18.0")).await.unwrap();
         tokio::fs::create_dir_all(node_dir.join("24.11.0")).await.unwrap();
 
-        let removed = clean_node_runtimes(
-            node_dir.as_path(),
-            &["20.18.0".to_string(), "24.11.0".to_string()],
-        )
-        .await
-        .unwrap();
+        let removed =
+            clean_node_runtimes(&node_dir, &["20.18.0".to_string(), "24.11.0".to_string()])
+                .await
+                .unwrap();
 
         assert_eq!(removed, 1);
         assert!(node_dir.join("20.18.0").as_path().exists());
