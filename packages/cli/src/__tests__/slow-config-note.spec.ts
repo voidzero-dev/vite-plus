@@ -82,10 +82,10 @@ it('names the slowest load once, only above the threshold', async () => {
 });
 
 it('includes a load that another process measured', async () => {
-  const quiet = await start();
-  quiet.initSlowConfigNote(['check', '--silent']);
-  quiet.recordConfigLoad([file], 1000);
-  expect(quiet.exit()).toEqual([]);
+  const other = await start();
+  other.initSlowConfigNote(['build']);
+  other.recordConfigLoad([file], 1000);
+  expect(other.exit()).toEqual([]);
 
   vi.resetModules();
   const cli = await start();
