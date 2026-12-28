@@ -6,9 +6,8 @@ import { hasConfigKey, mergeJsonConfig } from '../binding/index.js';
 import { createDefaultVitePlusLintConfig } from './oxlint-plugin-config.ts';
 import { fmt as resolveFmt } from './resolve-fmt.ts';
 import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from './utils/constants.ts';
-import { readJsonFile } from './utils/json.ts';
 import { hasOwnKey } from './utils/object.ts';
-import { hasVitePlusDependency } from './utils/package.ts';
+import { isVitePlusDeclaredInAncestors } from './utils/package.ts';
 import { warnMsg } from './utils/terminal.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
 
@@ -82,16 +81,7 @@ function usesVitePlus(projectPath: string): boolean {
     createRequire(path.join(projectPath, 'package.json')).resolve(`${VITE_PLUS_NAME}/package.json`);
     return true;
   } catch {
-    // Not installed. The project or its workspace root can still declare it.
-  }
-  for (let dir = projectPath; ; dir = path.dirname(dir)) {
-    const packageJsonPath = path.join(dir, 'package.json');
-    if (fs.existsSync(packageJsonPath) && hasVitePlusDependency(readJsonFile(packageJsonPath))) {
-      return true;
-    }
-    if (dir === path.dirname(dir)) {
-      return false;
-    }
+    return isVitePlusDeclaredInAncestors(projectPath);
   }
 }
 
@@ -201,14 +191,14 @@ export async function applyToolInitConfigToViteConfig(
     const initConfig = createDefaultVitePlusLintConfig({
       includeTypeAwareDefaults: !hasBaseUrl,
     });
-    if (!importsVitePlus) {
-      delete initConfig.jsPlugins;
-      delete initConfig.rules;
-    }
     if (hasBaseUrl) {
       warnMsg(BASEURL_TSCONFIG_WARNING);
     }
-    fs.writeFileSync(generatedConfigPath, JSON.stringify(initConfig), { flag: 'wx' });
+    fs.writeFileSync(
+      generatedConfigPath,
+      JSON.stringify(importsVitePlus ? initConfig : { options: initConfig.options }),
+      { flag: 'wx' },
+    );
   }
 
   const mergeResult = mergeJsonConfig(viteConfigPath, generatedConfigPath, configKey);
