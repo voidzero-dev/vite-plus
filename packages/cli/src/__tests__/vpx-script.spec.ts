@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { ResolveFnOutput } from 'node:module';
 import Module, { createRequire } from 'node:module';
@@ -18,12 +19,11 @@ import {
   withRequireAsyncModuleCode,
 } from '../../../../oxc-node/packages/core/loader.mjs';
 import { oxcNode } from '../../binding/index.js';
+import { canRegisterSyncHooks, hooksThreadLoadsSync } from '../script-hooks-support.ts';
 import {
-  canRegisterSyncHooks,
   createGlobMatcher,
   createHelperResolver,
   HELPER_MODULE_NAME,
-  hooksThreadLoadsSync,
   isSupportedNodeVersion,
   loadOxcNode,
   rejectLostFieldName,
@@ -358,6 +358,32 @@ describe('script hooks', () => {
     expect(canRegisterSyncHooks('24.12.0')).toBe(true);
     expect(canRegisterSyncHooks('26.0.0')).toBe(true);
   });
+
+  // Each start of a script pays for what this entry loads.
+  it.runIf(canRegisterSyncHooks(process.versions.node))(
+    'loads no hooks in the `--import` entry where the in-thread hooks work',
+    () => {
+      const entry = new URL('../script-register.ts', import.meta.url).href;
+      const { stdout, stderr } = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '--eval',
+          `import { registerHooks } from 'node:module';
+          const urls = [];
+          registerHooks({ load: (url, context, next) => (urls.push(url), next(url, context)) });
+          await import(${JSON.stringify(entry)});
+          console.log(JSON.stringify(urls));`,
+        ],
+        { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } },
+      );
+      expect(stdout, stderr).not.toBe('');
+      expect(JSON.parse(stdout)).toEqual([
+        entry,
+        new URL('../script-hooks-support.ts', import.meta.url).href,
+      ]);
+    },
+  );
 
   it('knows which releases load without a promise on the thread of module.register()', () => {
     expect(hooksThreadLoadsSync('22.24.0')).toBe(false);

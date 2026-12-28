@@ -192,14 +192,14 @@ An instance field with a quoted name fails, because Oxc 0.164 loses the name
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:1736
+<repo>/packages/cli/dist/script-preload.cjs:1741
         if (typeof source === "string" && source.includes(`${OXC_NODE_HELPERS}decorateElement`) && LOST_FIELD_NAME.test(source)) throw new Error(lostFieldNameMessage(file));
                                                                                                                                        ^
 
 Error: Failed to transform file://<workspace>/plain/quoted-field.ts: vpx does not support a standard decorator on an instance field with a quoted name, such as `@column 'first-name'`. Write the name in brackets: `@column ['first-name']`.
-    at rejectLostFieldName (<repo>/packages/cli/dist/script-preload.cjs:1736:129)
-    at check (<repo>/packages/cli/dist/script-preload.cjs:1817:6)
-    at load (<repo>/packages/cli/dist/script-preload.cjs:1821:52)
+    at rejectLostFieldName (<repo>/packages/cli/dist/script-preload.cjs:1741:129)
+    at check (<repo>/packages/cli/dist/script-preload.cjs:1822:6)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:1826:52)
     at <repo>/packages/cli/dist/script-preload.cjs:1469:50
     at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1444:10)
     at load (<repo>/packages/cli/dist/script-preload.cjs:1469:18)
@@ -237,7 +237,7 @@ A parameter decorator without experimentalDecorators fails with an error that na
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:1820
+<repo>/packages/cli/dist/script-preload.cjs:1825
                                 const result = oxcNode.load(url, context, nextLoad, helperModuleName);
                                                        ^
 
@@ -251,7 +251,7 @@ Error: Failed to transform file://<workspace>/plain/parameter-decorator.ts:
  5 | }
    `----
   help: Parameter decorators require `experimentalDecorators` (legacy decorators).
-    at load (<repo>/packages/cli/dist/script-preload.cjs:1820:28)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:1825:28)
     at <repo>/packages/cli/dist/script-preload.cjs:1469:50
     at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1444:10)
     at load (<repo>/packages/cli/dist/script-preload.cjs:1469:18)
