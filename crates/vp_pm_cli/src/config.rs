@@ -106,7 +106,7 @@ impl NpmConfig {
         config
     }
 
-    fn load_for_cwd(cwd: &AbsolutePath) -> Self {
+    pub(crate) fn load_for_cwd(cwd: &AbsolutePath) -> Self {
         let project_root = find_workspace_root(cwd).map_or_else(
             |_| cwd.as_path().to_path_buf(),
             |(root, _)| root.path.as_path().to_path_buf(),
@@ -120,22 +120,37 @@ impl NpmConfig {
     }
 
     /// Load one npmrc file, without the settings of other files or the environment.
-    pub(crate) fn load_file(path: &AbsolutePath) -> Self {
+    pub(crate) fn load_file(path: PathBuf) -> Self {
         let mut values = HashMap::new();
-        load_npmrc(path.as_path().to_path_buf(), &mut values, ConfigMode::Npm);
+        load_npmrc(path, &mut values, ConfigMode::Npm);
         Self { values }
     }
 
-    /// The settings for the default registry and for the one of `scope`, if they are set.
-    pub(crate) fn own_registries(&self, scope: Option<&str>) -> Vec<(vt_str::Str, &str)> {
-        [Some("registry".into()), scope.map(|scope| vt_str::format!("@{scope}:registry"))]
-            .into_iter()
-            .flatten()
-            .filter_map(|key| {
-                let value = self.values.get(key.as_str())?.trim_end_matches('/');
-                Some((key, value))
+    /// Every setting that can change the registry of a package, sorted by name. npm uses the
+    /// registry of its own `scope` setting for a package without a scope.
+    pub(crate) fn registry_settings(&self) -> Vec<(&str, &str)> {
+        let mut settings: Vec<_> = self
+            .values
+            .iter()
+            .filter(|(key, _)| {
+                *key == "scope" || (key.contains("registry") && !key.starts_with("//"))
             })
-            .collect()
+            .map(|(key, value)| (key.as_str(), value.trim_end_matches('/')))
+            .collect();
+        settings.sort_unstable();
+        settings
+    }
+
+    /// The global npmrc file that a setting selects. Without one, npm uses a file next to the
+    /// Node.js that runs it.
+    pub(crate) fn selected_global_config(&self, cwd: &AbsolutePath) -> Option<PathBuf> {
+        let setting = |key| self.values.get(key).filter(|value| !value.is_empty()).cloned();
+        if let Some(path) = setting("globalconfig") {
+            return Some(config_path(&path, Some(cwd)));
+        }
+        let prefix = setting("prefix")
+            .or_else(|| env::var("PREFIX").ok().filter(|prefix| !prefix.is_empty()))?;
+        Some(config_path(&prefix, Some(cwd)).join("etc").join("npmrc"))
     }
 
     fn load_files(

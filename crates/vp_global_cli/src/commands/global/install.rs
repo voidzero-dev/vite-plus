@@ -1371,7 +1371,7 @@ pub(crate) fn extract_binaries(
 /// - The file has a shebang containing "node"
 ///
 /// Reads only the first 256 bytes, tolerating genuinely missing targets.
-fn is_javascript_binary(path: &AbsolutePath) -> std::io::Result<bool> {
+pub(crate) fn is_javascript_binary(path: &AbsolutePath) -> std::io::Result<bool> {
     // Probe even known extensions so directories and unreadable files fail installation.
     let mut buffer = [0u8; 256];
     let n = match std::fs::File::open(path.as_path()).and_then(|mut file| file.read(&mut buffer)) {

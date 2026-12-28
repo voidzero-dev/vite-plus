@@ -99,9 +99,12 @@ When `vpx` is invoked:
 3. **Check system PATH** (excluding vite-plus bin directory)
    - Filters out `<BIN>/` to avoid finding vite-plus shims
    - Finds commands like `git`, `cargo`, etc. without downloading
-4. **Check installed packages** (walk up from cwd looking for `node_modules/<cmd>/package.json`)
-   - The command can have another name than its package: `typescript` has `tsc`
+4. **Check the project and its installed packages** (walk up from cwd)
+   - First a command that a `package.json` on the way up declares in `bin`, if its file exists
+   - Then `node_modules/<cmd>/package.json`, or the only package in `node_modules` that is an alias of `<cmd>` (`"typescript-next": "npm:typescript@7"`)
+   - The command of a package can have another name: `typescript` has `tsc`
    - Like `npm exec`, runs the binary if there is no choice: the package has one, several names for the same file, or one with the name of the package without its scope
+   - Runs the file that the package declares, not `node_modules/.bin/<binary>`: two packages can have a command with the same name, and `.bin` has only one of them
    - Otherwise fails and lists the binaries, unless `--yes` is used
 5. **Fall back to remote download** via `vp dlx` behavior (remote download via detected package manager), if the user allows it (see [Download Confirmation](#download-confirmation))
 
@@ -188,13 +191,13 @@ On Windows, `vpx.exe` is a trampoline executable (consistent with existing `node
 The answers follow [Nub](https://nubjs.com/docs/nubx):
 
 - `yes` counts for this package from the same registry for one day. A name without a version tracks `latest`, which may be new code after that. `<CACHE>/vpx-download.json` keeps the answers, so a deleted cache only causes a new question.
-- The key of an answer has the name and a digest of the settings that decide the registry: the npmrc files, the config files of the selected package manager, and environment variables. The digest hides credentials in registry URLs. If a config file takes a value from an environment variable, the registry is unknown and `vpx` asks each time.
+- The key of an answer has the name and a digest of the settings that decide the registry: the npmrc files with npm's `scope` setting, the config files of the selected package manager, and environment variables. The digest hides credentials in registry URLs. The registry is unknown, and `vpx` asks each time, if a config file takes a value from an environment variable, or if the global npmrc of a Node.js installation has a registry and no setting selects that file: it depends on the Node.js that runs npm.
 - `never` saves `deny`.
 - No answer allows every package. If `vpx` offered `always`, users would choose it to avoid the next question, and then a mistyped name would run again. Users who want this can write `allow` in the file.
 
 `--yes` skips the question and the setting, like `npx --yes`, and counts as a `yes`. An installed binary still runs first. The error names `vpx -y <pkg>`. A saved `yes` does not count in CI or without a terminal, so the result there does not depend on earlier runs. A background job cannot read an answer from the terminal, so `vpx` fails there too, unless a saved `yes` counts.
 
-A version, `--package`, `--shell-mode`, a path to a package directory (also `.`), and a `file:` spec name what to run, so they go to `vp dlx` without a question. The project-local `vpx` bin never downloads a package by name without `--yes`, so the setting does not apply to it.
+A version, `--package`, `--shell-mode`, a path to a package directory (also `.`), and a `file:` spec name what to run, so they go to `vp dlx` without a question. The project-local `vpx` bin never downloads a package by name without `--yes`, so the setting does not apply to it. It looks for installed packages in the same way as step 4 of the global `vpx`, so `vpx -y <pkg>` in a script does not download another version of an installed package.
 
 ## Design Decisions
 

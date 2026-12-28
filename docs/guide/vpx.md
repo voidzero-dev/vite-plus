@@ -22,7 +22,7 @@ The other commands give stricter control over where a binary comes from:
 vpx [options] <pkg[@version]> [args...]
 ```
 
-`vpx` looks for the binary in local `node_modules/.bin` directories, Vite+-managed global packages, and the system `PATH`, in that order. If none has it, but the package is installed and has a single command, `vpx` runs that command: `vpx typescript` runs `tsc`. If the package is not installed, `vpx` [asks before it downloads the package](#download-confirmation) and runs it via `vp dlx`. With `pkg@version`, `--package/-p`, or `--shell-mode`, it runs via `vp dlx` directly.
+`vpx` looks for the binary in local `node_modules/.bin` directories, Vite+-managed global packages, and the system `PATH`, in that order. If none has it, `vpx` runs a command that the project itself declares in `bin`, or the single command of an installed package: `vpx typescript` runs `tsc`. The package can also be installed under an alias, such as `"typescript-next": "npm:typescript@7"`. If the package is not installed, `vpx` [asks before it downloads the package](#download-confirmation) and runs it via `vp dlx`. With `pkg@version`, `--package/-p`, or `--shell-mode`, it runs via `vp dlx` directly.
 
 ### Options
 
@@ -40,7 +40,7 @@ vpx oxlint@1.85.0 --version
 vpx -p cowsay -c 'echo "hi" | cowsay'
 ```
 
-Package managers and `vp run` put `node_modules/.bin` first on `PATH`, so `package.json` scripts run the `vpx` bin of the project's `vite-plus` package. That bin does not need the global CLI, and it looks only in local `node_modules/.bin` directories. It runs an installed binary directly, as the global `vpx` does, and `pkg@version`, `--package/-p`, or `--shell-mode` via `vp dlx`. Without `--yes`, a binary that is not installed is an error, so a script never downloads a package by accident:
+Package managers and `vp run` put `node_modules/.bin` first on `PATH`, so `package.json` scripts run the `vpx` bin of the project's `vite-plus` package. That bin does not need the global CLI, and it looks only in the project: in local `node_modules/.bin` directories, then for a command of the project or the single command of an installed package. It runs an installed binary directly, as the global `vpx` does, and `pkg@version`, `--package/-p`, or `--shell-mode` via `vp dlx`. Without `--yes`, a binary that is not installed is an error, so a script never downloads a package by accident:
 
 ```
 error: vpx: 'eslint' is not installed in node_modules

@@ -1,0 +1,8 @@
+{
+  "name": "fake-tools",
+  "version": "1.0.0",
+  "bin": {
+    "fake-a": "a.js",
+    "fake-b": "b.js"
+  }
+}

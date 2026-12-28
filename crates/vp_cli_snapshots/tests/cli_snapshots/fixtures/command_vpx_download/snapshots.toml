@@ -68,17 +68,17 @@ steps = [
 [[case]]
 name = "vpx_runs_installed_package_offline"
 vp = "global"
-skip-platforms = ["windows"]
-comment = "A package can have a command with another name, as typescript has tsc. In CI and offline, vpx runs it if the package is installed."
+skip-platforms = [{ os = "linux", libc = "musl" }]
+comment = "The command of a package can have another name, as typescript has tsc. In CI and offline, vpx runs what the project already has."
 env = { CI = "true", npm_config_offline = "true" }
 steps = [
-  { argv = ["vpt", "mkdir", "-p", "node_modules/.bin", "node_modules/fake-typescript", "node_modules/fake-tools", "src"], snapshot = false },
-  { argv = ["vpt", "write-file", "node_modules/fake-typescript/package.json", '{ "name": "fake-typescript", "bin": { "fake-tsc": "tsc.sh" } }'], snapshot = false },
-  { argv = ["vpt", "write-file", "node_modules/fake-tools/package.json", '{ "name": "fake-tools", "bin": { "fake-a": "a.sh", "fake-b": "b.sh" } }'], snapshot = false },
-  { argv = ["vpt", "write-file", "node_modules/.bin/fake-tsc", "#!/bin/sh\necho \"fake-tsc: $*\"\nexit 3\n"], snapshot = false },
-  { argv = ["vpt", "chmod", "+x", "node_modules/.bin/fake-tsc"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "installed", "node_modules"], snapshot = false },
+  { argv = ["vpt", "mkdir", "src"], snapshot = false },
   { argv = ["vpx", "fake-typescript", "a", "--help"], comment = "Arguments belong to the binary; exit code 3 propagates", continue-on-failure = true },
   { argv = ["vpx", "fake-typescript", "b"], cwd = "src", comment = "The package is found from a subdirectory", continue-on-failure = true },
+  { argv = ["vpx", "fake-typescript-next", "c"], comment = "An alias of version 7 has the same command, and node_modules/.bin has the one of version 6" },
+  { argv = ["vpx", "fake-cowsay", "d"], comment = "This package is only installed under an alias" },
+  { argv = ["vpx", "npm-project", "e"], cwd = "npm-project", comment = "A command of the project itself" },
   { argv = ["vpx", "fake-tools"], comment = "With several binaries, the user has to choose", continue-on-failure = true },
   { argv = ["vpx", "vp-test-echo"], comment = "A package that is not installed is still refused", continue-on-failure = true },
 ]
@@ -106,4 +106,14 @@ comment = "The project-local vpx never asks. It downloads a package by name only
 steps = [
   { argv = ["vpx", "vp-test-echo", "hello"], continue-on-failure = true },
   { argv = ["vpx", "-y", "-s", "vp-test-echo", "hello"] },
+]
+
+[[case]]
+name = "local_vpx_runs_installed_package"
+vp = "local"
+local-registry = true
+comment = "In a package.json script, --yes does not download version 1.0.0 if 0.9.0 is installed, also when its command has another name."
+steps = [
+  { argv = ["vpt", "cp", "-r", "installed-old", "node_modules"], snapshot = false },
+  ["vp", "run", "echo"],
 ]

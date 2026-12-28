@@ -4,8 +4,20 @@
  */
 
 import type { Stats } from 'node:fs';
-import { accessSync, closeSync, constants, openSync, readSync, statSync } from 'node:fs';
+import {
+  accessSync,
+  closeSync,
+  constants,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from 'node:fs';
 import path from 'node:path';
+
+import type { JsonObject } from './utils/json-value.ts';
+import { isObjectValue, parseJsonObject } from './utils/json-value.ts';
 
 export const SCRIPT_EXTENSIONS = ['.ts', '.mts', '.cts', '.tsx', '.js', '.mjs', '.cjs', '.jsx'];
 const TS_EXTENSIONS = new Set(['.ts', '.mts', '.cts', '.tsx']);
@@ -504,6 +516,102 @@ function findLocalBin(name: string, cwd: string): { file: string; stats: Stats }
   return undefined;
 }
 
+const PACKAGE_NAME = /^(?:@[\w\-!~*'()][\w\-.!~*'()]*\/)?[\w\-!~*'()][\w\-.!~*'()]*$/;
+const BINARY_NAME = /^(?:\$|[\w\-.!~*'()]*[\w\-!~*'()])$/;
+
+/** What the package that `vpx <name>` names can run: its file, or its binaries if there is a choice. */
+export type InstalledPackage = { file: string } | { binaries: Array<string> };
+
+/**
+ * Find what `name` runs without a download, from `cwd` up: a command of the project itself,
+ * then an installed package of that name or an alias of it. The result is the file that the
+ * package declares, because `node_modules/.bin` can have a command of another package with
+ * the same name. Mirrors `find_installed_package` in the global CLI.
+ */
+export function findInstalledPackage(name: string, cwd: string): InstalledPackage | undefined {
+  if (!PACKAGE_NAME.test(name)) {
+    return undefined;
+  }
+  for (const bin of nodeModulesBinPaths(cwd)) {
+    const nodeModules = path.dirname(bin);
+    const projectDir = path.dirname(nodeModules);
+    const command = packageBinaries(readManifest(projectDir), projectDir).get(name);
+    if (command && isFile(command)) {
+      return { file: command };
+    }
+
+    const directory = path.join(nodeModules, name);
+    const packageDir = readManifest(directory) ? directory : findAlias(nodeModules, name);
+    if (packageDir) {
+      const binaries = packageBinaries(readManifest(packageDir), packageDir);
+      const files = new Set(binaries.values());
+      const file = files.size === 1 ? [...files][0] : binaries.get(name.split('/').at(-1) ?? name);
+      if (!file) {
+        return { binaries: [...binaries.keys()] };
+      }
+      return isFile(file) ? { file } : undefined;
+    }
+  }
+  return undefined;
+}
+
+function readManifest(packageDir: string): JsonObject | undefined {
+  try {
+    return parseJsonObject(readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Each binary of a package with its file, which can be missing. */
+function packageBinaries(manifest: JsonObject | undefined, packageDir: string) {
+  const { name, bin } = manifest ?? {};
+  const binaries = new Map<string, string>();
+  const entries =
+    typeof bin === 'string' ? [[name, bin]] : isObjectValue(bin) ? Object.entries(bin) : [];
+  for (const [key, target] of entries) {
+    if (typeof key !== 'string' || typeof target !== 'string' || !target) {
+      continue;
+    }
+    const binary = key.replace(/^@[^/]*\//, '');
+    const file = path.resolve(packageDir, target);
+    if (BINARY_NAME.test(binary) && file.startsWith(path.join(packageDir, path.sep))) {
+      binaries.set(binary, file);
+    }
+  }
+  return binaries;
+}
+
+/**
+ * The directory of the package `name` in `nodeModules` under another name. With several
+ * aliases, such as one for each major version, none of them is the right one.
+ */
+function findAlias(nodeModules: string, name: string): string | undefined {
+  const aliases = listDirectory(nodeModules)
+    .filter((dir) => !path.basename(dir).startsWith('.'))
+    .flatMap((dir) => (path.basename(dir).startsWith('@') ? listDirectory(dir) : [dir]))
+    .filter((dir) => readManifest(dir)?.name === name);
+  return aliases.length === 1 ? aliases[0] : undefined;
+}
+
+function listDirectory(dir: string): Array<string> {
+  try {
+    return readdirSync(dir).map((entry) => path.join(dir, entry));
+  } catch {
+    return [];
+  }
+}
+
+/** Run the file that a package declares as its binary, without a launcher. */
+function runPackageFile(file: string, args: Array<string>): PackageInvocation {
+  // A `#!` line can have Node.js options, so let the system read it if it can.
+  const isJavaScript =
+    /\.[cm]?js$/i.test(file) || /^#!.*node/.test(readHead(file, 256).toString('utf8'));
+  return isJavaScript && !canExecDirectly(file)
+    ? { command: 'run', file: process.execPath, args: [file, ...args] }
+    : { command: 'run', file, args };
+}
+
 /** An executable mode bit, as the global CLI checks; always true on Windows. */
 function isExecutable(stats: Stats): boolean {
   return process.platform === 'win32' || (stats.mode & 0o111) !== 0;
@@ -546,8 +654,9 @@ export type PackageInvocation =
  * How the project-local bin runs `vpx <pkg> [args...]`. The nearest binary in
  * `node_modules/.bin`, or an existing executable file, runs directly, as the global CLI
  * execs the path it finds. A versioned package, `--package`, `--shell-mode`, or a local
- * package directory runs with this package's `vp dlx`. Global packages and `PATH` are
- * not searched. A binary that is not installed is an error, and a download only with
+ * package directory runs with this package's `vp dlx`. A name can also be a command of the
+ * project or an installed package; see `findInstalledPackage`. Global packages and `PATH`
+ * are not searched. A binary that is not installed is an error, and a download only with
  * `--yes`.
  */
 export function packageInvocation(
@@ -590,8 +699,21 @@ export function packageInvocation(
     }
     return { command: 'run', file: bin.file, args: rest };
   }
+  const installed = findInstalledPackage(spec, cwd);
+  if (installed && 'file' in installed) {
+    return runPackageFile(installed.file, rest);
+  }
   if (flags.yes) {
     return { command: 'dlx', args: [...silent, spec, ...rest] };
+  }
+  if (installed) {
+    return {
+      error: `'${spec}' is installed, but it has no binary with that name`,
+      note:
+        installed.binaries.length > 0
+          ? `Run one of its binaries: ${installed.binaries.join(', ')}`
+          : undefined,
+    };
   }
   return {
     error: `'${name}' is not installed in node_modules`,

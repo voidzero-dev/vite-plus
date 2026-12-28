@@ -81,7 +81,7 @@ pub async fn allow(cwd: &AbsolutePath, spec: &str, yes: bool) -> Result<bool, Er
 /// A yes for one registry says nothing about the package of that name in another one.
 /// Without a key, `vpx` asks each time.
 fn answer_key(cwd: &AbsolutePath, spec: &str) -> Option<String> {
-    let registry = vp_pm_cli::dlx_registry_fingerprint(cwd, spec)?;
+    let registry = vp_pm_cli::dlx_registry_fingerprint(cwd)?;
     Some(format!("{spec} {registry}"))
 }
 

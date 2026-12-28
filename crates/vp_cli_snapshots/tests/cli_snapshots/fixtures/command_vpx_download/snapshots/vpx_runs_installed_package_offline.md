@@ -1,23 +1,11 @@
 # vpx_runs_installed_package_offline
 
-A package can have a command with another name, as typescript has tsc. In CI and offline, vpx runs it if the package is installed.
+The command of a package can have another name, as typescript has tsc. In CI and offline, vpx runs what the project already has.
 
-## `vpt mkdir -p node_modules/.bin node_modules/fake-typescript node_modules/fake-tools src`
-
-
-## `vpt write-file node_modules/fake-typescript/package.json '{ "name": "fake-typescript", "bin": { "fake-tsc": "tsc.sh" } }'`
+## `vpt cp -r installed node_modules`
 
 
-## `vpt write-file node_modules/fake-tools/package.json '{ "name": "fake-tools", "bin": { "fake-a": "a.sh", "fake-b": "b.sh" } }'`
-
-
-## `vpt write-file node_modules/.bin/fake-tsc '#'\!'/bin/sh
-echo "fake-tsc: $*"
-exit 3
-'`
-
-
-## `vpt chmod +x node_modules/.bin/fake-tsc`
+## `vpt mkdir src`
 
 
 ## `vpx fake-typescript a --help`
@@ -27,7 +15,7 @@ Arguments belong to the binary; exit code 3 propagates
 **Exit code:** 3
 
 ```
-fake-tsc: a --help
+fake-typescript@6.0.0: a --help
 ```
 
 ## `cd src && vpx fake-typescript b`
@@ -37,7 +25,31 @@ The package is found from a subdirectory
 **Exit code:** 3
 
 ```
-fake-tsc: b
+fake-typescript@6.0.0: b
+```
+
+## `vpx fake-typescript-next c`
+
+An alias of version 7 has the same command, and node_modules/.bin has the one of version 6
+
+```
+fake-typescript@7.0.0: c
+```
+
+## `vpx fake-cowsay d`
+
+This package is only installed under an alias
+
+```
+fake-cowsay@1.0.0: d
+```
+
+## `cd npm-project && vpx npm-project e`
+
+A command of the project itself
+
+```
+npm-project: e
 ```
 
 ## `vpx fake-tools`
