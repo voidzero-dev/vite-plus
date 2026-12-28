@@ -1,15 +1,5 @@
 # slow_config_note_workspace
 
-## `cd packages/app && vp check index.js`
-
-The root config has no fmt or lint block, so each tool loads the config of the package. vp check prints one note for both.
-
-```
-pass: All 1 file are correctly formatted (<duration>, <n> threads)
-pass: Found no warnings or lint errors in 1 file (<duration>, <n> threads)
-note: Loading `vite.config.ts` took <duration>. See https://viteplus.dev/guide/troubleshooting#slow-config-loading-caused-by-heavy-plugins
-```
-
 ## `git init`
 
 

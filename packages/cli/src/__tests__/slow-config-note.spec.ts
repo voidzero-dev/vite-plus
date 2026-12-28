@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -122,28 +121,6 @@ it('hands the request to the tool that loads the config, but not to its child pr
   vi.stubEnv(SLOW_CONFIG_NOTE_ENV, '1');
   cli.initSlowConfigNote(['build']);
   expect(process.env[SLOW_CONFIG_NOTE_ENV]).toBeUndefined();
-});
-
-it('prints one note in vp check for the loads of its tools', async () => {
-  const cli = await start();
-  const envs = cli.initSlowConfigNote(['check']);
-  await cli.load(file, 600);
-
-  for (const [name, durationMs] of [
-    ['app/vite.config.ts', 900],
-    ['app/vite.config.ts', 800],
-    ['lib/vite.config.ts', 100],
-  ] as const) {
-    vi.resetModules();
-    vi.stubEnv(SLOW_CONFIG_NOTE_ENV, envs[SLOW_CONFIG_NOTE_ENV]);
-    const tool = await start();
-    await tool.load(path.resolve(name), durationMs);
-    expect(tool.exit()).toEqual([]);
-  }
-  expect(existsSync(envs[SLOW_CONFIG_NOTE_ENV])).toBe(true);
-  expect(cli.exit()).toEqual([
-    expect.stringContaining(`Loading \`${path.join('app', 'vite.config.ts')}\` took 900ms.`),
-  ]);
 });
 
 it('names the config relative to the directory where the command started', async () => {

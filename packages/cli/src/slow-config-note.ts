@@ -1,24 +1,14 @@
-import { randomUUID } from 'node:crypto';
-import { appendFileSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { isatty } from 'node:tty';
 
-import { onExit } from 'signal-exit';
-
 import { shouldPrintVitePlusHeader } from '../binding/index.js';
-import { parseJsonObject } from './utils/json-value.ts';
 import { formatDuration, noteMsg } from './utils/terminal.ts';
 
 const THRESHOLD_MS = 500;
 const DOCS_URL =
   'https://viteplus.dev/guide/troubleshooting#slow-config-loading-caused-by-heavy-plugins';
 
-/**
- * Set for the tool that a command starts, because the tool loads the config. With `1` the
- * tool prints the note. A path is the file that receives the time instead: `vp check`
- * parses the output of its tools, and prints one note for all of them.
- */
+/** Set for the tool that a command starts, if the tool loads the config and prints the note. */
 export const SLOW_CONFIG_NOTE_ENV = 'VP_SLOW_CONFIG_NOTE';
 
 // Commands that only read settings, by the process that loads the config. `vp dev`,
@@ -67,24 +57,8 @@ export function initSlowConfigNote(args: ReadonlyArray<string>): Record<string, 
   delete process.env[SLOW_CONFIG_NOTE_ENV];
   const [command, ...rest] = args;
   if (LOADED_BY_CLI.has(command) && canPrint(command, rest)) {
-    if (command !== 'check') {
-      enable(printSlowConfigNote);
-      return {};
-    }
-    const reportFile = path.join(tmpdir(), `vp-config-load-${randomUUID()}.jsonl`);
-    enable(() => {
-      readReports(reportFile);
-      printSlowConfigNote();
-    });
-    // Also after a signal, which skips the listener above.
-    onExit(() => {
-      try {
-        rmSync(reportFile, { force: true });
-      } catch {
-        // Cleanup is best effort.
-      }
-    });
-    return { [SLOW_CONFIG_NOTE_ENV]: reportFile };
+    enable();
+    return {};
   }
   if (LOADED_BY_TOOL.has(command) && canPrint(command, rest)) {
     return { [SLOW_CONFIG_NOTE_ENV]: '1' };
@@ -92,10 +66,10 @@ export function initSlowConfigNote(args: ReadonlyArray<string>): Record<string, 
   return {};
 }
 
-function enable(onProcessExit: () => void): void {
+function enable(): void {
   enabled = true;
   startDir = process.cwd();
-  process.once('exit', onProcessExit);
+  process.once('exit', printSlowConfigNote);
 }
 
 /**
@@ -111,11 +85,10 @@ export function muteSlowConfigNote(value: boolean): void {
  * because each of them also waits for the others.
  */
 export async function measureConfigLoad<T>(file: string, load: () => Promise<T>): Promise<T> {
-  const request = process.env[SLOW_CONFIG_NOTE_ENV];
-  if (request) {
+  if (process.env[SLOW_CONFIG_NOTE_ENV]) {
     // Processes that the config starts must not inherit the request.
     delete process.env[SLOW_CONFIG_NOTE_ENV];
-    enable(request === '1' ? printSlowConfigNote : () => writeReport(request));
+    enable();
   }
   if (!enabled) {
     return load();
@@ -136,34 +109,6 @@ export async function measureConfigLoad<T>(file: string, load: () => Promise<T>)
         slowest = { durationMs, files };
       }
     }
-  }
-}
-
-function writeReport(file: string): void {
-  if (slowest) {
-    try {
-      appendFileSync(file, `${JSON.stringify(slowest)}\n`, { mode: 0o600 });
-    } catch {
-      // The command works without the note.
-    }
-  }
-}
-
-function readReports(file: string): void {
-  try {
-    for (const line of readFileSync(file, 'utf8').trim().split('\n')) {
-      const load = parseJsonObject(line);
-      if (
-        typeof load.durationMs === 'number' &&
-        load.durationMs > (slowest?.durationMs ?? THRESHOLD_MS) &&
-        Array.isArray(load.files) &&
-        load.files.every((name) => typeof name === 'string')
-      ) {
-        slowest = { durationMs: load.durationMs, files: load.files };
-      }
-    }
-  } catch {
-    // No file: no tool had a slow load.
   }
 }
 

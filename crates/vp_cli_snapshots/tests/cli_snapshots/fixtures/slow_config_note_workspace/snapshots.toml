@@ -3,7 +3,6 @@ name = "slow_config_note_workspace"
 vp = "local"
 unset-env = ["VP_CLI_TEST"]
 steps = [
-  { argv = ["vp", "check", "index.js"], cwd = "packages/app", comment = "The root config has no fmt or lint block, so each tool loads the config of the package. vp check prints one note for both." },
   { argv = ["git", "init"], snapshot = false },
   { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "--allow-empty", "-m", "init"], snapshot = false },
   { argv = ["git", "add", "packages/app/index.js"], snapshot = false },
