@@ -8,12 +8,15 @@ import { loadUserConfig } from './load-user-config.ts';
 
 const [configFile, ...args] = process.argv.slice(2);
 const fields = (['lint', 'fmt'] as const).filter((field) => args.includes(field));
+// The tool loads the config again and reports the error.
+const fail = () => process.exit(1);
+process.on('unhandledRejection', fail);
 try {
   const result = await loadUserConfig({ configFile, fields, skipStaticExtraction: true });
   const entry = result && serializeConfig({ result, fields });
-  // The config can have left a timer or a server open.
-  process.send?.({ entry }, undefined, undefined, () => process.exit());
+  // The config can have left a timer or a server open. Node.js reports an unhandled rejection
+  // only after the callback, so exit a moment later.
+  process.send?.({ entry }, undefined, undefined, () => setImmediate(() => process.exit()));
 } catch {
-  // The tool loads the config again and reports the error.
-  process.exit(1);
+  fail();
 }

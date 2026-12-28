@@ -49,5 +49,7 @@ export async function evaluateNearestConfig(
   } catch {
     // The process could not start.
   }
-  return entry;
+  // The config can return its settings and still report a failure through the exit code. Only
+  // the process of a tool can pass that on, so the tools must load the config themselves.
+  return child.exitCode === 0 ? entry : undefined;
 }

@@ -172,3 +172,17 @@ steps = [
   { argv = ["vpt", "write-file", "packages/app/vite.config.mjs", "import { lint } from 'preset'; export default { fmt: Object.freeze({}), lint: { extends: [lint] } };"], snapshot = false },
   { argv = ["vp", "check", "input.js"], cwd = "packages/app", comment = "The root turns eqeqeq off, but the lint block of the package applies.", continue-on-failure = true },
 ]
+
+[[case]]
+name = "check_in_package_keeps_exit_code"
+vp = "local"
+comment = "The config of the package needs a variable. Without it, the config sets the exit code, but still returns its settings."
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{ \"private\": true, \"type\": \"module\", \"workspaces\": [\"packages/*\"] }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\", \"type\": \"module\" }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/input.js", "console.log(1);\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "export default {};"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/vite.config.mjs", "if (!process.env.REVIEW_TOKEN) process.exitCode = 1; export default { fmt: Object.freeze({}), lint: Object.freeze({}) };"], snapshot = false },
+  { argv = ["vp", "check", "input.js"], cwd = "packages/app", comment = "Oxlint loads the config itself and exits with the code.", continue-on-failure = true },
+  { argv = ["vp", "check", "input.js"], cwd = "packages/app", envs = [["REVIEW_TOKEN", "1"]], comment = "With the variable, the check passes." },
+]

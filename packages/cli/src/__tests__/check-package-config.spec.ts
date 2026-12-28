@@ -50,14 +50,20 @@ it('evaluates the config with the environment and the directory of the tools', a
   });
 });
 
-it('leaves the config to the tools if it fails', async () => {
-  const reads = ['fmt', 'lint'];
-  for (const statement of ["throw Error('failed')", 'process.exit(0)']) {
-    writeFileSync(file, `${statement}; export default { fmt: Object.freeze({}) };`);
-    expect(await evaluateNearestConfig({ cwd, reads, envs: toolEnvs({}) }, undefined)).toBe(
-      undefined,
-    );
-  }
+it.each([
+  { statement: "throw Error('failed')", shared: false },
+  { statement: "Promise.reject(Error('failed'))", shared: false },
+  { statement: 'process.exit(0)', shared: false },
+  { statement: 'process.exitCode = 1', shared: false },
+  { statement: "process.on('exit', () => { process.exitCode = 1; })", shared: false },
+  { statement: 'process.exitCode = 0', shared: true },
+])('shares a config with `$statement`: $shared', async ({ statement, shared }) => {
+  writeFileSync(
+    file,
+    `${statement}; export default { fmt: Object.freeze({}), lint: Object.freeze({}) };`,
+  );
+  const context = { cwd, reads: ['fmt', 'lint'], envs: toolEnvs({}) };
+  expect((await evaluateNearestConfig(context, undefined)) !== undefined).toBe(shared);
 });
 
 it.each([
