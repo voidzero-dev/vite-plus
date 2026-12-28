@@ -45,3 +45,18 @@ steps = [
   { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
   { argv = ["vpt", "stat-file", ".oxlintrc.json", "--assert", "missing"], comment = "check .oxlintrc.json is removed", continue-on-failure = true },
 ]
+
+[[case]]
+name = "command_init_inline_config_global_cli_only"
+vp = "global"
+comment = "A project without vite-plus gets a config that does not import it, so lint and build still work."
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/vite-plus/package.json", '{ "name": "vite-plus", "exports": {} }'], comment = "hides the vite-plus that the test runner links", snapshot = false },
+  { argv = ["vpt", "write-file", "index.html", '<script type="module" src="/index.js"></script>'], snapshot = false },
+  { argv = ["vpt", "write-file", "index.js", "console.log(1);\n"], snapshot = false },
+  { argv = ["vp", "run", "lint:init"], continue-on-failure = true },
+  { argv = ["vp", "fmt", "--init"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
+  { argv = ["vp", "lint", "index.js"], continue-on-failure = true },
+  { argv = ["vp", "build", "--logLevel", "error"], continue-on-failure = true },
+]
