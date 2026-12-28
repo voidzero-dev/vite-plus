@@ -222,7 +222,8 @@ steps = [
 
 [[case]]
 name = "env_forbidden_rejects_managed_commands"
-env = { VP_PM_REGISTRY = "http://127.0.0.1:1" }
+# On Windows, `vp env use` needs the PowerShell wrapper or CI.
+env = { VP_PM_REGISTRY = "http://127.0.0.1:1", CI = "true" }
 vp = "global"
 # The case runs `uninstall` and `clean`. The seeded js_runtime links a shared directory,
 # by default the developer's own, so fake installs in the case's home replace it.
