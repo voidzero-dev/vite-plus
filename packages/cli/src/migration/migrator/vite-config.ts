@@ -102,19 +102,17 @@ import type {
   PreparedOxlintConfigs,
 } from './shared.ts';
 import {
+  DISABLED_IMPORT_RULE_CONFIG,
   getCommandStartIndex,
+  infoMigration,
+  LINT_STAGED_ALL_CONFIG_FILES,
+  LINT_STAGED_JSON_CONFIG_FILES,
+  LINT_STAGED_OTHER_CONFIG_FILES,
+  OXLINT_OWNER_CONFIG_KEYS,
   packageDeclaresRuntimeDependency,
   readPackageJsonIfExists,
   rewriteScriptMap,
   SHELL_STATE_COMMANDS,
-} from './shared.ts';
-import {
-  DISABLED_IMPORT_RULE_CONFIG,
-  LINT_STAGED_ALL_CONFIG_FILES,
-  OXLINT_OWNER_CONFIG_KEYS,
-  LINT_STAGED_JSON_CONFIG_FILES,
-  LINT_STAGED_OTHER_CONFIG_FILES,
-  infoMigration,
   warnMigration,
   safeRealpath,
   isExistingDirectory,
