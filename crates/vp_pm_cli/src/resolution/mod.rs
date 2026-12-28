@@ -11,7 +11,8 @@
 //!
 //! Resolution only builds a command. It never performs pre-run actions or
 //! spawns a process. Pass the complete result to [`run_resolution`] to render
-//! diagnostics and execute it from the caller's working directory.
+//! diagnostics and execute it from the caller's working directory, or from the
+//! npm workspace root when the command asks for it.
 //!
 //! # Caller flow
 //!

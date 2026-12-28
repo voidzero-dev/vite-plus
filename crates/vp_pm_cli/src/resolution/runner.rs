@@ -1,6 +1,6 @@
 use std::{collections::HashMap, process::ExitStatus};
 
-use vt_path::AbsolutePath;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_workspace::{WorkspaceFile, find_workspace_root};
 
 use crate::{
@@ -28,18 +28,26 @@ pub(crate) async fn run_resolution(
 }
 
 async fn run_command(cwd: &AbsolutePath, command: ResolvedCommand) -> Result<ExitStatus, Error> {
-    let ResolvedCommand { program, mut args, env, pre_run } = command;
-    run_pre_run_actions(cwd, pre_run, &mut args).await?;
+    let ResolvedCommand { program, args, env, pre_run, from_npm_workspace_root } = command;
+    run_pre_run_actions(cwd, pre_run).await?;
 
     let env = env.into_iter().collect::<HashMap<_, _>>();
+    let workspace_root = if from_npm_workspace_root { find_npm_workspace_root(cwd)? } else { None };
+    let cwd = workspace_root.as_deref().unwrap_or(cwd);
     Ok(vp_command::run_command(&program, args, &env, cwd).await?)
 }
 
-async fn run_pre_run_actions(
-    cwd: &AbsolutePath,
-    actions: Vec<PreRunAction>,
-    args: &mut Vec<String>,
-) -> Result<(), Error> {
+fn find_npm_workspace_root(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf>, Error> {
+    match find_workspace_root(cwd) {
+        Ok((root, _)) if matches!(root.workspace_file, WorkspaceFile::NpmWorkspaceJson(_)) => {
+            Ok(Some(root.path.to_absolute_path_buf()))
+        }
+        Ok(_) | Err(vt_workspace::Error::PackageJsonNotFound(_)) => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+async fn run_pre_run_actions(cwd: &AbsolutePath, actions: Vec<PreRunAction>) -> Result<(), Error> {
     for action in actions {
         match action {
             PreRunAction::CreateDir { path } => {
@@ -47,19 +55,6 @@ async fn run_pre_run_actions(
                 tokio::fs::create_dir_all(&path).await.map_err(|err| {
                     Error::Install(vp_error::Error::IoWithPath { path: path.into(), err })
                 })?;
-            }
-            PreRunAction::SetNpmWorkspacePrefix => {
-                let (root, _) = match find_workspace_root(cwd) {
-                    Ok(result) => result,
-                    Err(vt_workspace::Error::PackageJsonNotFound(_)) => continue,
-                    Err(err) => return Err(err.into()),
-                };
-                if matches!(root.workspace_file, WorkspaceFile::NpmWorkspaceJson(_))
-                    && root.path.as_ref() != cwd
-                {
-                    // Keep relative native options anchored to the caller's directory.
-                    args.insert(0, vt_str::format!("--prefix={}", root.path).to_string());
-                }
             }
         }
     }
@@ -126,13 +121,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn npm_workspace_root_is_found_only_for_members() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        for (dir, package_json) in [
+            ("", r#"{"workspaces":["packages/*"]}"#),
+            ("packages/app", "{}"),
+            ("examples/demo", "{}"),
+        ] {
+            let dir = root.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("package.json"), package_json).unwrap();
+        }
+
+        for dir in ["", "packages/app"] {
+            assert_eq!(find_npm_workspace_root(&root.join(dir)).unwrap(), Some(root.clone()));
+        }
+        // This package isn't a member, so npm must not edit the workspace root.
+        assert_eq!(find_npm_workspace_root(&root.join("examples/demo")).unwrap(), None);
+    }
+
     #[tokio::test]
     async fn create_dir_is_relative_to_caller_cwd() {
         let temp_dir = tempfile::tempdir().unwrap();
         let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
         let action = PreRunAction::CreateDir { path: "output/nested".to_string() };
 
-        run_pre_run_actions(&cwd, vec![action], &mut Vec::new()).await.unwrap();
+        run_pre_run_actions(&cwd, vec![action]).await.unwrap();
 
         assert!(cwd.join("output/nested").as_path().is_dir());
     }

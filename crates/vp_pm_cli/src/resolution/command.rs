@@ -13,6 +13,8 @@ pub(crate) struct ResolvedCommand {
     pub(crate) args: Vec<String>,
     pub(crate) env: BTreeMap<String, String>,
     pub(crate) pre_run: Vec<PreRunAction>,
+    /// Run from the npm workspace root instead of the caller's directory.
+    pub(crate) from_npm_workspace_root: bool,
 }
 
 impl ResolvedCommand {
@@ -26,7 +28,7 @@ impl ResolvedCommand {
             // `npm exec -- <spec>` runs `<spec>` as a bin of that package instead.
             env.insert("npm_config_package".to_string(), String::new());
         }
-        Self { program, args: Vec::new(), env, pre_run: Vec::new() }
+        Self { program, args: Vec::new(), env, pre_run: Vec::new(), from_npm_workspace_root: false }
     }
 }
 
@@ -39,7 +41,6 @@ impl From<CommandBuilder> for CommandResolution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PreRunAction {
     CreateDir { path: String },
-    SetNpmWorkspacePrefix,
 }
 
 #[derive(Debug, Clone)]
@@ -103,8 +104,17 @@ impl CommandBuilder {
         self
     }
 
-    pub(crate) fn set_npm_workspace_prefix(&mut self) -> &mut Self {
-        self.command.pre_run.push(PreRunAction::SetNpmWorkspacePrefix);
+    /// Runs npm from the workspace root when `-w` or `-r` selects the packages.
+    ///
+    /// In a workspace member, npm selects that member by default. `--include-workspace-root` only
+    /// adds the root to it, and `--workspaces` doesn't widen it. An explicit `--workspace`
+    /// replaces the default selection, so a filtered command stays in the caller's directory.
+    pub(crate) fn npm_workspace_scope(
+        &mut self,
+        root_or_recursive: bool,
+        filter: &[String],
+    ) -> &mut Self {
+        self.command.from_npm_workspace_root = root_or_recursive && filter.is_empty();
         self
     }
 
