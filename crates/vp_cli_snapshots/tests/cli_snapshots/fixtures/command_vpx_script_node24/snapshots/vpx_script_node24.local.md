@@ -40,17 +40,17 @@ ES module syntax compiled to CommonJS: a decorated field with a quoted name fail
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:1687
+<repo>/packages/cli/dist/script-preload.cjs:1736
         if (typeof source === "string" && source.includes(`${OXC_NODE_HELPERS}decorateElement`) && LOST_FIELD_NAME.test(source)) throw new Error(lostFieldNameMessage(file));
                                                                                                                                        ^
 
 Error: Failed to transform file://<workspace>/commonjs/quoted-field.ts: vpx does not support a standard decorator on an instance field with a quoted name, such as `@column 'first-name'`. Write the name in brackets: `@column ['first-name']`.
-    at rejectLostFieldName (<repo>/packages/cli/dist/script-preload.cjs:1687:129)
-    at check (<repo>/packages/cli/dist/script-preload.cjs:1774:6)
-    at load (<repo>/packages/cli/dist/script-preload.cjs:1778:52)
-    at <repo>/packages/cli/dist/script-preload.cjs:1426:50
-    at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1403:10)
-    at load (<repo>/packages/cli/dist/script-preload.cjs:1426:18)
+    at rejectLostFieldName (<repo>/packages/cli/dist/script-preload.cjs:1736:129)
+    at check (<repo>/packages/cli/dist/script-preload.cjs:1817:6)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:1821:52)
+    at <repo>/packages/cli/dist/script-preload.cjs:1469:50
+    at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1444:10)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:1469:18)
     at nextStep (node:internal/modules/customization_hooks:189:26)
     at loadWithHooks (node:internal/modules/customization_hooks:374:18)
     at #loadSync (node:internal/modules/esm/loader:829:16)
