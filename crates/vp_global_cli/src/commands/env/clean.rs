@@ -107,7 +107,9 @@ async fn protected_node_versions(
     }
     // The packages from `npm install -g` are inside the directory of their Node.js version.
     for version in list_installed_versions(node_dir.as_path()) {
-        if !npm_packages_in(&node_dir.join(&version)).await.is_empty() {
+        let packages = npm_packages_in(&node_dir.join(&version)).await;
+        // Keep a version whose packages cannot be read.
+        if !packages.is_ok_and(|packages| packages.is_empty()) {
             push_unique_version(&mut versions, version);
         }
     }
@@ -331,12 +333,15 @@ mod tests {
                     ] {
                         tokio::fs::create_dir_all(node_dir.join(path)).await.unwrap();
                     }
+                    // The packages of this version cannot be read.
+                    tokio::fs::create_dir_all(node_dir.join("22.18.0/lib")).await.unwrap();
+                    tokio::fs::write(node_dir.join("22.18.0/lib/node_modules"), "").await.unwrap();
 
                     execute(root.join("system"), Some("node".into())).await.unwrap();
 
                     assert_eq!(
                         list_installed_versions(node_dir.as_path()),
-                        ["20.18.0", "24.11.0", "26.13.0"],
+                        ["20.18.0", "22.18.0", "24.11.0", "26.13.0"],
                         "{default}"
                     );
                 }
