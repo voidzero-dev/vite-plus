@@ -116,15 +116,13 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
     let home = vp_shared::EnvConfig::get().dirs.data.clone();
     // One package-manager version can have several registry, pinned and legacy installs.
     let mut targets: Vec<(String, Vec<PathBuf>)> = Vec::new();
+    let mut npm_packages = BTreeSet::new();
     if let Some(version) = &node {
-        targets.push((
-            format!("Node.js v{version}"),
-            vec![
-                vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version)
-                    .install_dir
-                    .into_path_buf(),
-            ],
-        ));
+        let install_dir =
+            vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version)
+                .install_dir;
+        npm_packages = npm_packages_in(&install_dir).await;
+        targets.push((format!("Node.js v{version}"), vec![install_dir.into_path_buf()]));
     }
     if let Some((kind, version)) = package_manager {
         let family = home.join("package_manager").join(kind.to_string());
@@ -138,11 +136,6 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
             return Err(Error::Other(format!("{label} is not installed").into()));
         }
     }
-    // The packages from `npm install -g` are inside the directory of the Node.js version.
-    let npm_packages = match &node {
-        Some(version) => npm_packages_on(version).await,
-        None => BTreeSet::new(),
-    };
     for (label, dirs) in targets {
         for dir in dirs {
             if dir.exists() {
@@ -163,12 +156,10 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
     Ok(ExitStatus::default())
 }
 
-/// The packages that `npm install -g` installed on this Node.js version. This reads the
-/// directory, because Vite+ has no record of a package without a linked binary.
-async fn npm_packages_on(version: &str) -> BTreeSet<String> {
-    let install_dir =
-        vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version).install_dir;
-    let modules = config::get_node_modules_dir(&install_dir, "");
+/// The packages that `npm install -g` installed in the directory of a Node.js version. This
+/// reads the directory, because Vite+ has no record of a package without a linked binary.
+async fn npm_packages_in(install_dir: &AbsolutePath) -> BTreeSet<String> {
+    let modules = config::get_node_modules_dir(install_dir, "");
     let mut packages = BTreeSet::new();
     for name in directory_names(&modules).await {
         if name.starts_with('@') {
@@ -192,9 +183,9 @@ async fn directory_names(directory: &AbsolutePath) -> Vec<String> {
     names
 }
 
-/// Whether global packages use this Node.js version by default. This reads only local data,
-/// because a hint must not wait for the network.
-async fn is_global_default(version: &str) -> bool {
+/// Whether an update of a global package can select this Node.js version again. This reads only
+/// local data, because a hint must not wait for the network.
+async fn update_can_select(version: &str) -> bool {
     let default = match config::read_session_override().await {
         Some(session) => session,
         None => config::load_config()
@@ -231,7 +222,7 @@ async fn warn_packages_on(version: &str) {
     lines.extend(packages.iter().map(|package| format!("  {}@{}", package.name, package.version)));
 
     // An update to the same version would not move them.
-    if !is_global_default(version).await {
+    if !update_can_select(version).await {
         let mut names = Vec::new();
         // Each source gets its own command, because one source can have no safe command.
         let mut updates = Vec::new();
@@ -282,8 +273,8 @@ mod tests {
             (config::VERSION_ENV_VAR, "22".as_ref()),
         ];
         vp_shared::EnvConfig::with_vars_async(vars, |_| async {
-            assert!(is_global_default("22.23.4").await);
-            assert!(!is_global_default("20.20.2").await);
+            assert!(update_can_select("22.23.4").await);
+            assert!(!update_can_select("20.20.2").await);
         })
         .await;
     }

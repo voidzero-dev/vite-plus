@@ -743,6 +743,7 @@ mod tests {
             non_registry_spec("pkg@https://user:secret@example.org/pkg.tgz").as_deref(),
             Some("pkg@https://***@example.org/pkg.tgz")
         );
+        assert_eq!(update_command(vec!["pkg@https://***@example.org/pkg.tgz".into()]), None);
         for spec in ["pkg@github:user/repo", "pkg@https://example.org/pkg.tgz", "pkg@file:~/pkg"] {
             assert_eq!(non_registry_spec(spec).as_deref(), Some(spec));
         }
