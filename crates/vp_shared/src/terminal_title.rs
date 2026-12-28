@@ -74,8 +74,11 @@ mod interrupt {
         );
         // SAFETY: the handler only calls async-signal-safe functions.
         if let Ok(previous) = unsafe { sigaction(Signal::SIGINT, &action) } {
+            // The handler of Node.js sends the signal again and relies on this flag to
+            // not receive it. macOS does not report the flag.
+            let flags = previous.flags() | SaFlags::SA_RESETHAND;
             // Only the first call stores it. Later, it can be this handler.
-            let _ = PREVIOUS.set(previous);
+            let _ = PREVIOUS.set(SigAction::new(previous.handler(), flags, previous.mask()));
         }
     }
 
@@ -114,13 +117,27 @@ mod tests {
     fn an_interrupt_restores_the_title_and_still_ends_the_process() {
         use std::{fs::File, io::Read, os::unix::process::ExitStatusExt, process::Command};
 
-        use nix::libc;
+        use nix::{
+            libc,
+            sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction},
+        };
 
         const CHILD: &str = "VP_SHARED_TERMINAL_TITLE_CHILD";
         if std::env::var_os(CHILD).is_some() {
-            super::set("app - vp dev");
-            // SAFETY: the signal is expected to end this process.
-            unsafe { libc::raise(libc::SIGINT) };
+            // Node.js has such a handler too.
+            extern "C" fn interrupt_again(signal: libc::c_int) {
+                // SAFETY: `raise` is async-signal-safe.
+                unsafe { libc::raise(signal) };
+            }
+            let handler = SigHandler::Handler(interrupt_again);
+            let action = SigAction::new(handler, SaFlags::SA_RESETHAND, SigSet::empty());
+            // SAFETY: the handler is async-signal-safe, and the signal is expected to
+            // end this process.
+            unsafe {
+                sigaction(Signal::SIGINT, &action).unwrap();
+                super::set("app - vp dev");
+                libc::raise(libc::SIGINT);
+            }
             unreachable!("the signal did not end the process");
         }
 
