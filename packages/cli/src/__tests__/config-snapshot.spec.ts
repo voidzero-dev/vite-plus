@@ -46,7 +46,7 @@ async function publish(source: string) {
   if (!result) {
     throw new Error('Missing test config');
   }
-  const snapshot = writeCheckSnapshot(result, cwd);
+  const snapshot = writeCheckSnapshot([result], cwd);
   expect(process.env.VP_CONFIG_SNAPSHOT_FILE).toBeUndefined();
   vi.stubEnv('VP_CONFIG_SNAPSHOT_FILE', snapshot);
   return snapshot;
@@ -136,7 +136,7 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM'] as const)(
       import { existsSync } from 'node:fs';
       import { writeCheckSnapshot } from ${JSON.stringify(entry.href)};
       const path = ${JSON.stringify(file)};
-      const snapshot = writeCheckSnapshot({ path, dependencies: [path], config: {} }, process.cwd());
+      const snapshot = writeCheckSnapshot([{ path, dependencies: [path], config: {} }], process.cwd());
       if (!existsSync(snapshot)) throw new Error('Missing snapshot');
       process.stdin.resume();
       process.stdout.write('ready');

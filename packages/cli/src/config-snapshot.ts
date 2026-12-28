@@ -69,13 +69,7 @@ function isShareable(
   return shareable;
 }
 
-// Rust calls the fallback before launching either tool, so only the parent
-// writes the file and readers never see a partially published snapshot.
-export function writeCheckSnapshot(
-  result: LoadUserConfigResult,
-  cwd: string,
-  noFmt = false,
-): string | undefined {
+function snapshotEntry(result: LoadUserConfigResult, noFmt: boolean): JsonObject | undefined {
   const covered = [];
   const config: JsonObject = {};
   for (const field of ['lint', 'fmt'] as const) {
@@ -96,8 +90,21 @@ export function writeCheckSnapshot(
   if (!covered.length) {
     return undefined;
   }
-  const { path, dependencies } = result;
-  const json = JSON.stringify({ path, cwd, dependencies, covered, config });
+  return { path: result.path, dependencies: result.dependencies, covered, config };
+}
+
+// Only the parent writes the file, before it starts the tool that reads it, so readers
+// never see a partially published snapshot.
+export function writeCheckSnapshot(
+  results: ReadonlyArray<LoadUserConfigResult>,
+  cwd: string,
+  noFmt = false,
+): string | undefined {
+  const configs = results.flatMap((result) => snapshotEntry(result, noFmt) ?? []);
+  if (!configs.length) {
+    return undefined;
+  }
+  const json = JSON.stringify({ cwd, configs });
   for (const getDir of [() => findTempDir(cwd), tmpdir]) {
     try {
       const dir = getDir();
@@ -133,10 +140,12 @@ export function readCheckSnapshot(
 ): LoadUserConfigResult | undefined {
   try {
     const data = parseJsonObject(readFileSync(file, 'utf8'));
-    const { config, covered, dependencies } = data;
+    if (data.cwd !== cwd || !Array.isArray(data.configs)) {
+      return undefined;
+    }
+    const entry = data.configs.filter(isObjectValue).find((item) => item.path === path);
+    const { config, covered, dependencies } = entry ?? {};
     if (
-      data.path === path &&
-      data.cwd === cwd &&
       isObjectValue(config) &&
       Array.isArray(covered) &&
       covered.includes(field) &&

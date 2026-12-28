@@ -79,3 +79,21 @@ steps = [
   { argv = ["vp", "check", "--fix", "input.js"], cwd = "packages/app" },
   { argv = ["vpt", "print-file", "packages/app/evaluations.txt"], comment = "Both tools reuse the root config that check evaluated in the package directory." },
 ]
+
+[[case]]
+name = "check_in_package_with_own_config"
+vp = "local"
+comment = "The root config has no fmt or lint block, so the config of the package applies."
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{ \"private\": true, \"type\": \"module\", \"workspaces\": [\"packages/*\"] }"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "import { appendFileSync } from 'node:fs'; appendFileSync('evaluations.txt', 'root\\n'); export default Object.freeze({ staged: {} });"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\", \"type\": \"module\" }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/vite.config.mjs", "import { appendFileSync } from 'node:fs'; appendFileSync('evaluations.txt', 'app\\n'); export default { fmt: Object.freeze({ semi: false }), lint: Object.freeze({ rules: { 'no-console': 'error' } }) };"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/input.js", "console.log(1)\n"], snapshot = false },
+  { argv = ["vp", "check", "input.js"], cwd = "packages/app", comment = "Both blocks of the package apply.", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "packages/app/evaluations.txt"], comment = "Check evaluates each config once, and both tools reuse it." },
+  { argv = ["vpt", "write-file", "packages/app/evaluations.txt", ""], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/vite.config.mjs", "import { appendFileSync } from 'node:fs'; appendFileSync('evaluations.txt', 'app\\n'); export default { fmt: Object.freeze({ semi: false }) };"], snapshot = false },
+  { argv = ["vp", "check", "input.js"], cwd = "packages/app", comment = "Without a lint block in the package, Oxlint continues with the root config and finds none there either." },
+  { argv = ["vpt", "print-file", "packages/app/evaluations.txt"], comment = "Still one evaluation of each config." },
+]

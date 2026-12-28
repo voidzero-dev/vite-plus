@@ -15,8 +15,9 @@ import { isMainThread } from 'node:worker_threads';
 
 import { getEnv } from '@voidzero-dev/vite-task-client';
 
-import type { InProcessCommand } from '../binding/index.js';
+import type { InProcessCommand, JsCommandContext } from '../binding/index.js';
 import { ensureBlockingStdio, run } from '../binding/index.js';
+import type { CheckRootConfig } from './check-package-config.ts';
 import { maybePrintCommandHelp } from './help.ts';
 import { applyToolInitConfigToViteConfig, inspectInitCommand } from './init-config.ts';
 import { doc } from './resolve-doc.ts';
@@ -35,13 +36,23 @@ setUserAgent();
 
 // A nested vp command starts its own invocation.
 delete process.env.VP_CONFIG_SNAPSHOT_FILE;
-let checkSnapshotFile: string | undefined;
+let checkRootConfig: CheckRootConfig | undefined;
 
-function checkTool(resolve: typeof lint) {
-  return async () => {
+function checkTool(resolve: typeof lint, field: 'lint' | 'fmt') {
+  return async (err: Error | null, { args: toolArgs, cwd }: JsCommandContext) => {
+    if (err) {
+      throw err;
+    }
     const tool = await resolve();
-    if (checkSnapshotFile) {
-      tool.envs.VP_CONFIG_SNAPSHOT_FILE = checkSnapshotFile;
+    let snapshot = checkRootConfig?.snapshot;
+    // `-c` selects the root config or a file of the user, so the tool looks for no other.
+    if (command === 'check' && !toolArgs.some((arg) => /^(?:-c|--config(?:=|$))/.test(arg))) {
+      const { snapshotNearestConfig } = await import('./check-package-config.ts');
+      snapshot = await snapshotNearestConfig(field, cwd, checkRootConfig);
+      restoreBlockingStdin();
+    }
+    if (snapshot) {
+      tool.envs.VP_CONFIG_SNAPSHOT_FILE = snapshot;
     }
     return tool;
   };
@@ -67,7 +78,8 @@ async function loadCliConfig(
   const config = JSON.stringify({ configFile: result?.path, ...result?.config });
   if (command === 'check' && result) {
     const { writeCheckSnapshot } = await import('./config-snapshot.ts');
-    checkSnapshotFile = writeCheckSnapshot(result, process.cwd(), noFmt);
+    const snapshot = writeCheckSnapshot([result], process.cwd(), noFmt);
+    checkRootConfig = { result, noFmt, snapshot };
   }
   // Rust can spawn tasks as soon as this promise settles.
   restoreBlockingStdin();
@@ -220,9 +232,9 @@ if (maybePrintCommandHelp(args)) {
 
     const result = await run({
       nodeExecPath: process.execPath,
-      lint: checkTool(lint),
+      lint: checkTool(lint, 'lint'),
       pack,
-      fmt: checkTool(fmt),
+      fmt: checkTool(fmt, 'fmt'),
       vite,
       test,
       doc,
