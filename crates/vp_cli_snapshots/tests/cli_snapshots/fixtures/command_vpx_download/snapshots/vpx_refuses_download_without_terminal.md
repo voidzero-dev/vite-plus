@@ -8,7 +8,7 @@ Nobody can answer without a terminal
 
 ```
 error: vpx: 'vp-test-echo' is not installed
-note: Add it to devDependencies, or run `vp dlx vp-test-echo` to download and run it.
+note: Add it to devDependencies, or run `vpx -y vp-test-echo` to download and run it.
 ```
 
 ## `CI=true vpx vp-test-echo hello`
@@ -19,5 +19,5 @@ CI can have a terminal, but nobody answers there either
 
 ```
 error: vpx: 'vp-test-echo' is not installed
-note: Add it to devDependencies, or run `vp dlx vp-test-echo` to download and run it.
+note: Add it to devDependencies, or run `vpx -y vp-test-echo` to download and run it.
 ```

@@ -165,7 +165,7 @@ On Windows, `vpx.exe` is a trampoline executable (consistent with existing `node
 | Global lookup       | Checks npm global installs                 | Checks vp global packages (`vp install -g`) |
 | PATH lookup         | Checks system PATH                         | Checks system PATH (excluding `<BIN>/`)     |
 | Remote fallback     | Download to npm cache                      | Delegate to `vp dlx` (uses detected PM)     |
-| Confirmation prompt | Prompts before installing unknown packages | Same, and the answer can be saved           |
+| Confirmation prompt | Prompts before installing unknown packages | Same, and a yes counts for one day          |
 | `--package` flag    | Specifies additional packages              | Same                                        |
 | Shell mode (`-c`)   | Runs in shell with packages in PATH        | Same                                        |
 | Cache               | npm cache                                  | Package manager's cache (via `vp dlx`)      |
@@ -174,15 +174,19 @@ On Windows, `vpx.exe` is a trampoline executable (consistent with existing `node
 
 `npx` prompts the user before downloading unknown packages, but it downloads them without a prompt in CI or without a terminal. A mistyped name can be the name of a malicious package, so `vpx` downloads a package that is not installed only if the user allows it. The `vpxDownload` setting in `<CONFIG>/config.json` controls this:
 
-| Value           | In a terminal                                      | In CI or without a terminal |
-| --------------- | -------------------------------------------------- | --------------------------- |
-| `ask` (default) | Asks with `yes`, `no` (default), `always`, `never` | Fails                       |
-| `allow`         | Downloads                                          | Downloads                   |
-| `deny`          | Fails                                              | Fails                       |
+| Value           | In a terminal                            | In CI or without a terminal |
+| --------------- | ---------------------------------------- | --------------------------- |
+| `ask` (default) | Asks with `yes` (default), `no`, `never` | Fails                       |
+| `allow`         | Downloads                                | Downloads                   |
+| `deny`          | Fails                                    | Fails                       |
 
-`always` saves `allow` and `never` saves `deny`. The error names `vp dlx <pkg>`, which always downloads.
+The answers follow [Nub](https://nubjs.com/docs/nubx):
 
-`--yes` skips the question and the setting, like `npx --yes`. An installed binary still runs first.
+- `yes` counts for this package for one day. A name without a version tracks `latest`, which may be new code after that. `<CACHE>/vpx-download.json` keeps the answers, so a deleted cache only causes a new question.
+- `never` saves `deny`.
+- No answer allows every package. If `vpx` offered `always`, users would choose it to avoid the next question, and then a mistyped name would run again. Users who want this can write `allow` in the file.
+
+`--yes` skips the question and the setting, like `npx --yes`, and counts as a `yes`. An installed binary still runs first. The error names `vpx -y <pkg>`. A saved `yes` does not count in CI or without a terminal, so the result there does not depend on earlier runs.
 
 A version, `--package`, `--shell-mode`, and a path to a package directory name what to run, so they go to `vp dlx` without a question. The project-local `vpx` bin never downloads a package by name without `--yes`, so the setting does not apply to it.
 
@@ -388,7 +392,7 @@ Examples:
 ```bash
 $ vpx some-tool --version
 # Not found in node_modules/.bin, global packages, or PATH
-`some-tool` is not installed. Download it from npm and run it? (yes/No/always/never): yes
+`some-tool` is not installed. Download it from npm and run it? (Yes/no/never): yes
 # Falls back to remote download via vp dlx
 some-tool v1.2.3
 ```
@@ -398,7 +402,7 @@ Without a terminal, or with `"vpxDownload": "deny"`:
 ```bash
 $ vpx some-tool --version
 error: vpx: 'some-tool' is not installed
-note: Add it to devDependencies, or run `vp dlx some-tool` to download and run it.
+note: Add it to devDependencies, or run `vpx -y some-tool` to download and run it.
 ```
 
 ### No package.json

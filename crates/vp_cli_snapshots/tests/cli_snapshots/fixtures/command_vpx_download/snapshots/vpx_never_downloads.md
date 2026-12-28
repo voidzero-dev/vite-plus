@@ -9,13 +9,13 @@ never saves the answer
 **→ expect-milestone:** `text:vpx-download:ready`
 
 ```
-`vp-test-echo` is not installed. Download it from npm and run it? (yes/No/always/never):
+`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never):
 ```
 
 **← write-line:** `never`
 
 ```
-`vp-test-echo` is not installed. Download it from npm and run it? (yes/No/always/never): never
+`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never): never
 note: Saved "vpxDownload": "deny" in ~/.vite-plus/config.json.
 ```
 
@@ -28,7 +28,7 @@ The next run fails without a question
 ```
 error: vpx: 'vp-test-echo' is not installed
 note: "vpxDownload" is "deny" in ~/.vite-plus/config.json.
-note: Add it to devDependencies, or run `vp dlx vp-test-echo` to download and run it.
+note: Add it to devDependencies, or run `vpx -y vp-test-echo` to download and run it.
 ```
 
 ## `vpx -s vp-test-echo@1.0.0 hello`
@@ -49,7 +49,7 @@ hello
 
 ## `vpx -y -s vp-test-echo hello`
 
---yes needs no terminal and overrides the saved answer
+--yes overrides the saved answer
 
 ```
 hello

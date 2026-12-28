@@ -259,6 +259,7 @@ pub mod shell;
 // Standalone binary commands
 pub mod vpr;
 pub mod vpx;
+pub mod vpx_download;
 pub mod vpx_script;
 
 // Self-Management

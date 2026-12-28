@@ -53,10 +53,22 @@ A mistyped name can be the name of another package on npm. So the global `vpx` a
 
 ```
 $ vpx cowsay hello
-`cowsay` is not installed. Download it from npm and run it? (yes/No/always/never):
+`cowsay` is not installed. Download it from npm and run it? (Yes/no/never):
 ```
 
-`yes` and `no` apply to this run. `always` and `never` also save the answer as `vpxDownload` in `config.json`, in the [config directory of Vite+](/guide/global-cli#vp-home):
+- `yes`, or Return alone, downloads the package. `vpx` does not ask for that package again for one day. After that it asks again, because the latest version may contain new code.
+- `no` stops this run.
+- `never` stops this run and saves `"vpxDownload": "deny"`, so that `vpx` does not ask again for any package.
+
+In CI, or without a terminal, `vpx` fails instead of asking. To download there, use `--yes`. It also works with `"vpxDownload": "deny"`:
+
+```bash
+vpx -y cowsay hello
+```
+
+`vp dlx`, `pkg@version`, `--package/-p`, and `--shell-mode` do not need a confirmation.
+
+To change the default, set `vpxDownload` in `config.json`, in the [config directory of Vite+](/guide/global-cli#vp-home):
 
 ```json [config.json]
 {
@@ -64,16 +76,9 @@ $ vpx cowsay hello
 }
 ```
 
-- `"ask"` (default) asks in a terminal. In CI, or without a terminal, `vpx` fails instead of downloading.
-- `"allow"` downloads without asking.
+- `"ask"` (default) asks in a terminal and fails elsewhere.
+- `"allow"` downloads any package without asking, also in CI.
 - `"deny"` fails without asking.
-
-With `--yes`, `vpx` never asks, and it downloads the package even with `"deny"`. `vp dlx`, `pkg@version`, `--package/-p`, and `--shell-mode` do not need a confirmation either. Use one of them in CI:
-
-```bash
-vpx -y cowsay hello
-vp dlx cowsay hello
-```
 
 ## Running Scripts
 

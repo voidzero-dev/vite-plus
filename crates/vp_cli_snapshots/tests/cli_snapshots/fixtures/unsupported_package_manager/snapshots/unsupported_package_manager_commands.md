@@ -35,13 +35,13 @@ error: packageManager "vlt@1.0.0" in <workspace>/package.json is not supported (
 **→ expect-milestone:** `text:vpx-download:ready`
 
 ```
-`example` is not installed. Download it from npm and run it? (yes/No/always/never):
+`example` is not installed. Download it from npm and run it? (Yes/no/never):
 ```
 
 **← write-line:** `y`
 
 ```
-`example` is not installed. Download it from npm and run it? (yes/No/always/never): y
+`example` is not installed. Download it from npm and run it? (Yes/no/never): y
 error: vpx: packageManager "vlt@1.0.0" in <workspace>/package.json is not supported (supported: pnpm, yarn, npm, bun). Run that package manager directly.
 ```
 

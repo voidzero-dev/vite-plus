@@ -3,19 +3,29 @@ name = "vpx_asks_before_download"
 vp = "global"
 local-registry = true
 steps = [
-  { argv = ["vpx", "vp-test-echo", "hello"], comment = "Return alone declines", continue-on-failure = true, interactions = [
+  { argv = ["vpx", "vp-test-echo", "hello"], comment = "no applies to this run only", continue-on-failure = true, interactions = [
+    { expect-milestone = "text:vpx-download:ready" },
+    { write-line = "no" },
+  ] },
+  { argv = ["vpx", "-s", "vp-test-echo", "hello"], comment = "Return alone is a yes", interactions = [
     { expect-milestone = "text:vpx-download:ready" },
     { write-line = "" },
   ] },
-  { argv = ["vpx", "-s", "vp-test-echo", "hello"], comment = "yes covers this run only", interactions = [
+  { argv = ["vpx", "-s", "vp-test-echo", "hello"], comment = "The yes counts for the next runs of this package" },
+  { argv = ["vpx", "vp-test-echo", "hello"], tty = false, comment = "It does not count without a terminal", continue-on-failure = true },
+  { argv = ["vpx", "vp-test-other", "hello"], comment = "Or for another package", continue-on-failure = true, interactions = [
     { expect-milestone = "text:vpx-download:ready" },
-    { write-line = "yes" },
+    { write-line = "no" },
   ] },
-  { argv = ["vpx", "-s", "vp-test-echo", "hello"], comment = "always runs the package and saves the answer", interactions = [
-    { expect-milestone = "text:vpx-download:ready" },
-    { write-line = "always" },
-  ] },
-  { argv = ["vpx", "-s", "vp-test-echo", "hello"], comment = "No question after always" },
+]
+
+[[case]]
+name = "vpx_yes_answers_in_advance"
+vp = "global"
+local-registry = true
+steps = [
+  { argv = ["vpx", "-y", "-s", "vp-test-echo", "hello"], tty = false, comment = "--yes needs no terminal" },
+  { argv = ["vpx", "-s", "vp-test-echo", "hello"], comment = "It counts as a yes, so the next run does not ask" },
 ]
 
 [[case]]
@@ -30,7 +40,7 @@ steps = [
   { argv = ["vpx", "vp-test-echo", "hello"], comment = "The next run fails without a question", continue-on-failure = true },
   { argv = ["vpx", "-s", "vp-test-echo@1.0.0", "hello"], comment = "A version asks for a download" },
   { argv = ["vp", "dlx", "-s", "vp-test-echo", "hello"], comment = "So does vp dlx" },
-  { argv = ["vpx", "-y", "-s", "vp-test-echo", "hello"], tty = false, comment = "--yes needs no terminal and overrides the saved answer" },
+  { argv = ["vpx", "-y", "-s", "vp-test-echo", "hello"], tty = false, comment = "--yes overrides the saved answer" },
 ]
 
 [[case]]

@@ -2,61 +2,72 @@
 
 ## `vpx vp-test-echo hello`
 
-Return alone declines
+no applies to this run only
 
 **Exit code:** 1
 
 **→ expect-milestone:** `text:vpx-download:ready`
 
 ```
-`vp-test-echo` is not installed. Download it from npm and run it? (yes/No/always/never):
+`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never):
+```
+
+**← write-line:** `no`
+
+```
+`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never): no
+```
+
+## `vpx -s vp-test-echo hello`
+
+Return alone is a yes
+
+**→ expect-milestone:** `text:vpx-download:ready`
+
+```
+`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never):
 ```
 
 **← write-line:** ``
 
 ```
-`vp-test-echo` is not installed. Download it from npm and run it? (yes/No/always/never):
+`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never):
+hello
 ```
 
 ## `vpx -s vp-test-echo hello`
 
-yes covers this run only
+The yes counts for the next runs of this package
+
+```
+hello
+```
+
+## `vpx vp-test-echo hello`
+
+It does not count without a terminal
+
+**Exit code:** 1
+
+```
+error: vpx: 'vp-test-echo' is not installed
+note: Add it to devDependencies, or run `vpx -y vp-test-echo` to download and run it.
+```
+
+## `vpx vp-test-other hello`
+
+Or for another package
+
+**Exit code:** 1
 
 **→ expect-milestone:** `text:vpx-download:ready`
 
 ```
-`vp-test-echo` is not installed. Download it from npm and run it? (yes/No/always/never):
+`vp-test-other` is not installed. Download it from npm and run it? (Yes/no/never):
 ```
 
-**← write-line:** `yes`
+**← write-line:** `no`
 
 ```
-`vp-test-echo` is not installed. Download it from npm and run it? (yes/No/always/never): yes
-hello
-```
-
-## `vpx -s vp-test-echo hello`
-
-always runs the package and saves the answer
-
-**→ expect-milestone:** `text:vpx-download:ready`
-
-```
-`vp-test-echo` is not installed. Download it from npm and run it? (yes/No/always/never):
-```
-
-**← write-line:** `always`
-
-```
-`vp-test-echo` is not installed. Download it from npm and run it? (yes/No/always/never): always
-note: Saved "vpxDownload": "allow" in ~/.vite-plus/config.json.
-hello
-```
-
-## `vpx -s vp-test-echo hello`
-
-No question after always
-
-```
-hello
+`vp-test-other` is not installed. Download it from npm and run it? (Yes/no/never): no
 ```
