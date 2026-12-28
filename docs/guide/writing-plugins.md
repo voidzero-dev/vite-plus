@@ -118,6 +118,8 @@ test('loads .hello files', async () => {
 });
 ```
 
+Here, `tests/fixture/main.js` imports a `.hello` file that contains `Hello from the fixture`.
+
 ## Vitest Plugins
 
 These steps apply to plugins with a [`configureVitest`](https://vitest.dev/api/advanced/plugin) hook, custom matchers, reporters, and other packages that import `vitest`.
@@ -193,7 +195,7 @@ expect.extend({
 });
 ```
 
-In this package, also import the test API from `vitest` in your tests. `vp test` still runs them with the Vitest that Vite+ ships. With `vite-plus/test`, your types can be missing if pnpm installs [two copies of Vitest](./migrate-rules.md#declarations-that-tests-still-use), for example because the package also has `jsdom`.
+In this package, also import the test API from `vitest` in your tests. `vp test` still runs them with the Vitest that Vite+ ships. With `vite-plus/test`, your types can be missing if pnpm installs [two copies of Vitest](./migrate-rules.md#declarations-that-tests-still-use).
 
 ## Rolldown Plugins
 
@@ -233,7 +235,7 @@ export function hello(): Plugin {
 }
 ```
 
-Users can add this plugin to `plugins` in Rolldown, Vite, and Vite+, and to [`pack.plugins`](./pack.md#plugins). The optional peer fits a plugin that imports only types from `rolldown`. It saves Vite+ users a second copy of Rolldown. Remove `peerDependenciesMeta` if your code imports values from `rolldown`.
+Users can add this plugin to `plugins` in Rolldown, Vite, and Vite+, and to [`pack.plugins`](./pack.md#plugins). The optional peer fits a plugin that imports only types from `rolldown`. It saves Vite+ users a second copy of Rolldown. Without `rolldown`, these users get no types for your plugin, and TypeScript reports TS2307 if `skipLibCheck` is off. Remove `peerDependenciesMeta` if your code imports values from `rolldown`.
 
 ## tsdown Plugins
 
@@ -272,7 +274,7 @@ export function hello(): TsdownPlugin {
 }
 ```
 
-The peer is optional for the same reason as in a Rolldown plugin: Vite+ users do not need a second copy of tsdown. The range `^0.23.0` covers only the 0.23 releases, so extend it when you support the next minor version.
+The peer is optional for the same reason as in a Rolldown plugin: Vite+ users do not need a second copy of tsdown. The effect on types is also the same. The range `^0.23.0` covers only the 0.23 releases, so extend it when you support the next minor version.
 
 Users add this plugin to `plugins` in `tsdown.config.ts`, or to [`pack.plugins`](./pack.md#plugins) in Vite+. In the top-level `plugins` array of `vite.config.ts`, `tsdownConfig` does not run, even with `vp pack --from-vite`.
 
@@ -296,6 +298,8 @@ test('defines __HELLO__', async () => {
   expect(JSON.stringify(bundles[0]?.chunks)).toContain('Hello from the plugin');
 });
 ```
+
+Here, `tests/fixture/index.js` contains `export const message = __HELLO__;`.
 
 ## Oxlint Plugins
 
@@ -367,5 +371,7 @@ Then install the tarball in a project outside the repository that does not use V
 npm install -D vite ../vite-plugin-hello/vite-plugin-hello-0.0.0.tgz
 npx vite build
 ```
+
+With Yarn, use the file name that `vp pm pack` prints, because it is different.
 
 Test the oldest and the newest version in your peer range. If the install brings in `@voidzero-dev/vite-plus-core`, or a file in `dist` imports `vite-plus`, check the peer range and the imports again.
