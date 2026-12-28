@@ -45,6 +45,18 @@ VITE+ - The Unified Toolchain for the Web
 error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env list-remote` is not available
 ```
 
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env on`
+
+Managed mode would put the shims first, where VP_ENV_FORBIDDEN=1 makes them fail.
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env on` is not available
+```
+
 ## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env default 22.0.0`
 
 **Exit code:** 1
@@ -113,7 +125,7 @@ error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so
 
 ## `vpt print-file $VP_HOME/config.json`
 
-`default` did not write config.json.
+`on` and `default` did not write config.json.
 
 ```
 {"nodeShimMode":"system_first"}
