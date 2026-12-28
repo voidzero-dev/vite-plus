@@ -374,6 +374,27 @@ describe('script hooks', () => {
     expect(runsCommonJsSource('26.2.0')).toBe(true);
   });
 
+  it('asks Node.js for a file that oxc-node found only when another hook can see it', () => {
+    const root = project({ 'package.json': '{ "type": "module" }', 'value.ts': 'export {};\n' });
+    // The temporary directory can be behind a symbolic link.
+    const found = { url: expect.stringMatching(/\/vpx-script-[^/]+\/value\.ts$/) };
+    const context = {
+      conditions: ['node', 'import'],
+      importAttributes: {},
+      parentURL: pathToFileURL(path.join(root, 'main.ts')).href,
+    };
+    for (const [name, calls] of [
+      ['createResolve', 1],
+      ['createLastResolve', 0],
+    ] as const) {
+      const nextResolve = vi.fn<(specifier: string) => { url: string }>((specifier) => ({
+        url: specifier,
+      }));
+      expect(loadOxcNode()[name]('./value', context, nextResolve)).toMatchObject(found);
+      expect(nextResolve).toHaveBeenCalledTimes(calls);
+    }
+  });
+
   it('maps oxc-node runtime helpers to @oxc-project/runtime', () => {
     expect(runtimeHelperSpecifier(`${HELPER_MODULE_NAME}/helpers/defineProperty`)).toBe(
       '@oxc-project/runtime/helpers/defineProperty',
@@ -388,12 +409,12 @@ describe('script hooks', () => {
     // `detect_runtime_syntax` runs from the binding's `module_exports` hook; without it,
     // `using` would be lowered to a helper on every version.
     const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
-    const { source } = transformer.transform(
+    const { code } = transformer.transformForRequire(
       path.join(tmpdir(), 'using.ts'),
       '{ using x = { [Symbol.dispose]() {} }; }',
     );
     const major = Number(process.versions.node.split('.')[0]);
-    expect(source.includes(`${HELPER_MODULE_NAME}/helpers/usingCtx`)).toBe(major < 24);
+    expect(code.includes(`${HELPER_MODULE_NAME}/helpers/usingCtx`)).toBe(major < 24);
   });
 
   it('resolves helper requires from this package and leaves other requests alone', () => {
@@ -478,10 +499,10 @@ describe('script hooks', () => {
   it('rejects a decorated field whose name the transform loses', () => {
     const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
     const compile = (element: string) =>
-      transformer.transform(
+      transformer.transformForRequire(
         '/project/user.ts',
         `const column: any = () => {}; const key = 'id'; class User { ${element} }`,
-      ).source;
+      ).code;
     const file = 'file:///project/user.ts';
 
     for (const field of ["@column 'first-name' = 1;", '@column "name";', "@column 'null' = 1;"]) {
@@ -632,10 +653,10 @@ const GLOB_PROJECT = {
 };
 function transformServer(dir: string): string {
   const file = path.join(dir, 'src/server.ts');
-  return new oxcNode.OxcTransformer(dir, HELPER_MODULE_NAME).transform(
+  return new oxcNode.OxcTransformer(dir, HELPER_MODULE_NAME).transformForRequire(
     file,
     readFileSync(file, 'utf8'),
-  ).source;
+  ).code;
 }
 
 describe('glob imports', () => {

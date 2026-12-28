@@ -25,8 +25,7 @@ import {
 } from '../../utils/constants.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
 import type { JsonObject, JsonValue } from '../../utils/json.ts';
-import { isJsonObject } from '../../utils/json.ts';
-import { editJsonFile, readJsonFile } from '../../utils/json.ts';
+import { editJsonFile, isJsonObject, readJsonFile } from '../../utils/json.ts';
 import type { NpmWorkspaces } from '../../utils/workspace.ts';
 import type { YamlMapping } from '../../utils/yaml-value.ts';
 import { isYamlMapping } from '../../utils/yaml-value.ts';
@@ -58,7 +57,6 @@ import type {
   PackageJsonDependencyField,
   PnpmPackageJsonSettings,
 } from './shared.ts';
-import { lookupSetting } from './shared.ts';
 import {
   LEGACY_WRAPPER_FALLBACK_VERSIONS,
   PROVIDER_OVERRIDE_DROP_NAMES,
@@ -67,6 +65,7 @@ import {
   findDeclaredSpec,
   VITEST_IS_MANAGED_OVERRIDE,
   isPlainRecord,
+  lookupSetting,
   pinnedPackageManagerVersion,
   pnpmOverrideKey,
   readPackageJsonIfExists,

@@ -8,6 +8,7 @@ import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { followsSpread } from '../config-spread.ts';
 import {
+  detectConfigs,
   OXFMT_JSON_CONFIG_FILES,
   OXFMT_MODULE_CONFIG_FILES,
   OXLINT_JSON_CONFIG_FILES,
@@ -447,6 +448,18 @@ export function cleanUpMergedOxcConfigs(
       source = prependConfigLines(viteConfig, source, [marker]);
     }
     fs.writeFileSync(viteConfig, source);
+  }
+  // The same for an ESLint config, which `keepsEslint` reads.
+  const { viteConfig } = detectConfigs(rootDir);
+  if (report?.keptEslintConfig && viteConfig) {
+    const file = path.join(rootDir, viteConfig);
+    const source = removeMergedConfigMarker(
+      fs.readFileSync(file, 'utf8'),
+      report.keptEslintConfig,
+      rootDir,
+    );
+    const marker = mergedConfigMarker(report.keptEslintConfig, rootDir);
+    fs.writeFileSync(file, prependConfigLines(file, source, [marker]));
   }
 
   const display = (files: Iterable<string>) =>

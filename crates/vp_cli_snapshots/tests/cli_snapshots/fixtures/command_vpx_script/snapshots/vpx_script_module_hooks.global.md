@@ -35,6 +35,7 @@ mock.module() for a TypeScript file and a built-in module
 ```
 from the mock
 mock-host
+from the file
 ```
 
 ## `VP_NODE_VERSION=24.11.0 vpx --no-warnings --experimental-test-module-mocks ./mock.ts`
@@ -42,6 +43,7 @@ mock-host
 ```
 from the mock
 mock-host
+from the file
 ```
 
 ## `VP_NODE_VERSION=24.22.1 vpx --no-warnings --experimental-test-module-mocks ./mock.ts`
@@ -49,6 +51,7 @@ mock-host
 ```
 from the mock
 mock-host
+from the file
 ```
 
 ## `VP_NODE_VERSION=26.12.1 vpx --no-warnings --experimental-test-module-mocks ./mock.ts`
@@ -56,6 +59,7 @@ mock-host
 ```
 from the mock
 mock-host
+from the file
 ```
 
 ## `vpx --no-warnings --experimental-loader ./hooks.mjs ./errors.ts`
@@ -86,4 +90,20 @@ blocked.ts: ERR_BLOCKED: blocked by the hook
 ```
 missing.ts: ERR_MODULE_NOT_FOUND: Cannot find module
 blocked.ts: ERR_BLOCKED: blocked by the hook
+```
+
+## `NODE_OPTIONS=--require ./older-hook.cjs vpx ./import-message.ts`
+
+A hook that is older than the hooks of the loader gets the file that the loader found
+
+```
+the older hook gets message.ts
+from the file
+```
+
+## `NODE_OPTIONS=--require ./older-hook.cjs VP_NODE_VERSION=26.12.1 vpx ./import-message.ts`
+
+```
+the older hook gets message.ts
+from the file
 ```

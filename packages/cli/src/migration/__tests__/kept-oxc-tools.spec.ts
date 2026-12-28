@@ -904,16 +904,37 @@ export default defineConfig({ run: { tasks: { format: { command } } } });
     expect(keepsEslint(workspace())).toBe(false);
   });
 
-  it('keeps ESLint again for a staged rule that an earlier run kept', () => {
-    const config = `{ lint: { rules: {} }, staged: { '*.json': 'eslint --fix' } }`;
-    write('vite.config.ts', EDITABLE.replace('{}', config));
+  it.each([
+    ['*.json', 'eslint --fix', 'does not support *.json files'],
+    ['*.ts', 'npx eslint --fix', 'does not automatically replace eslint in this command'],
+  ])('keeps ESLint again for the staged rule %j: %j', (pattern, command, reason) => {
+    const config = `{ lint: { rules: {} }, staged: { '${pattern}': '${command}' } }`;
+    write('eslint.config.js', 'export default [];\n');
+    write(
+      'vite.config.ts',
+      `// vp migrate: merged eslint.config.js.\n${EDITABLE.replace('{}', config)}`,
+    );
     const report = createMigrationReport();
 
     expect(keepsEslint(workspace(), report)).toBe(true);
 
     expect(report.warnings).toEqual([
-      'Kept eslint and its config for vite.config.ts staged "*.json", because vp lint does not support *.json files.',
+      `Kept eslint and its config for vite.config.ts staged "${pattern}", because vp lint ${reason}.`,
     ]);
+  });
+
+  it('converts ESLint if the lint block is not from an earlier run', () => {
+    writeManifest('.', { scripts: { lint: 'eslint src', 'lint:test': 'npx eslint test' } });
+    write('eslint.config.js', 'export default [];\n');
+    write(
+      'vite.config.ts',
+      EDITABLE.replace('{}', `{ lint: { rules: { 'no-console': 'error' } } }`),
+    );
+    const report = createMigrationReport();
+
+    expect(keepsEslint(workspace(), report)).toBe(false);
+
+    expect(report.warnings).toEqual([]);
   });
 
   it.each([

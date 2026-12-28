@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { globSync } from 'tinyglobby';
 import { coerce } from 'verkit';
 
@@ -45,7 +45,6 @@ import {
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, KeptOxcTools } from './shared.ts';
-import { rewriteScriptMap } from './shared.ts';
 import {
   getCommandStartIndex,
   infoMigration,
@@ -53,6 +52,7 @@ import {
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
   removeReplacedDevDependency,
+  rewriteScriptMap,
   SHELL_STATE_COMMANDS,
   warnMigration,
 } from './shared.ts';
@@ -450,7 +450,7 @@ function findConfiguredHookTool(projectPath: string): string | null {
 /** Find the hook files that Git runs now, from `core.hooksPath` or its own hooks directory. */
 export function findActiveGitHooks(projectPath: string): Array<string> {
   // Linked worktrees use the hooks directory of the main repository.
-  const result = spawn.sync('git', ['rev-parse', '--git-path', 'hooks'], {
+  const result = spawnSync('git', ['rev-parse', '--git-path', 'hooks'], {
     cwd: projectPath,
     stdio: 'pipe',
   });
@@ -518,7 +518,7 @@ function gitHookToolsUrl(): string {
 }
 
 function getConfiguredHooksPath(projectPath: string): string {
-  const result = spawn.sync('git', ['config', '--get', 'core.hooksPath'], {
+  const result = spawnSync('git', ['config', '--get', 'core.hooksPath'], {
     cwd: projectPath,
     stdio: 'pipe',
   });
@@ -800,7 +800,7 @@ function installDispatcher(
 ): boolean {
   // --no-agent skips the agent setup, which migration handles.
   const { command, args } = getVpCommand(['config', '--no-agent', '--hooks-dir', hooksDir]);
-  const configResult = spawn.sync(command, args, {
+  const configResult = spawnSync(command, args, {
     cwd: projectPath,
     stdio: 'pipe',
   });
@@ -921,7 +921,7 @@ export function listProjectFiles(
       },
     );
   }
-  const listed = spawn.sync(
+  const listed = spawnSync(
     'git',
     [
       'ls-files',
