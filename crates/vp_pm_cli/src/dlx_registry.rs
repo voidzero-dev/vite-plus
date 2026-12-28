@@ -36,11 +36,20 @@ pub fn dlx_registry_fingerprint(cwd: &AbsolutePath, package: &str) -> Option<Str
         settings.add_npmrc(&dir.join(".npmrc"), scope);
     }
     let mut variables: Vec<_> = env::vars_os()
-        .filter(|(name, _)| name.to_string_lossy().cow_to_ascii_lowercase().contains("registry"))
+        .filter_map(|(name, value)| {
+            let name = name.to_string_lossy().into_owned();
+            let lower = name.cow_to_ascii_lowercase();
+            if !lower.contains("registry") {
+                return None;
+            }
+            // Windows ignores the case of a name, and the parent process decides which one it has.
+            let name = if cfg!(windows) { lower.into_owned() } else { name };
+            Some((name, value))
+        })
         .collect();
     variables.sort();
     for (name, value) in variables {
-        settings.add(&name.to_string_lossy());
+        settings.add(&name);
         settings.add(&value.to_string_lossy());
     }
 
