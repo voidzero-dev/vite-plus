@@ -149,3 +149,27 @@ warn: varlock does not take VITE_API_URL from .env.production, as Vite does in t
 pass: Found no errors in 3 config items (2 have a value), loaded from .env.schema, .env
 Review .env.schema. Items without a value there are optional. Mark those that the app needs `@required`, so that `vp dotenv check` finds a missing value.
 ```
+
+## `vpt rm .env.schema`
+
+
+## `vpt write-file .env 'APP_NOTE=costs$word
+VITE_API_URL=https://api.example.com
+'`
+
+
+## `vp dotenv init`
+
+each environment has the error of `.env`, so one warning names it
+
+```
+pass: Created .env.schema with 3 items from .env, .env.production, and the source code
+  public           VITE_API_URL, NODE_ENV
+  unclear          APP_NOTE
+  changed          env.varlock.d.ts
+Unclear items are sensitive, as each item without the `VITE_` prefix. Mark those that are no secret `@public`.
+Kept your env.d.ts: varlock writes the types to env.varlock.d.ts.
+The Vite commands load .env.production in the Vite mode of the same name. The `vp dotenv` commands load it with `--env`, as in `vp dotenv check --env production`.
+warn: varlock reports errors for APP_NOTE. Run `vp dotenv check` to see them. Put a value with a plain `$` in single quotes. For a reference, such as `$NAME`, add `# @public` and `NAME=` to .env.schema, also for a variable of the shell.
+Review .env.schema. Items without a value there are optional. Mark those that the app needs `@required`, so that `vp dotenv check` finds a missing value.
+```

@@ -26,6 +26,7 @@ import {
   withoutSourceLines,
 } from './env-files.ts';
 import { parseEnvGraph } from './env-graph.ts';
+import { environmentErrors } from './environment-errors.ts';
 import {
   availableTypesFile,
   isUserFile,
@@ -830,7 +831,7 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
     return 1;
   }
   for (const { name, graph: loaded } of ofEnvironments) {
-    report.warnings.push(...loadErrorWarning(loaded, name));
+    report.warnings.push(...loadErrorWarning(environmentErrors(loaded, graph), name));
   }
   report.warnings.push(
     ...loadErrorWarning(graph),

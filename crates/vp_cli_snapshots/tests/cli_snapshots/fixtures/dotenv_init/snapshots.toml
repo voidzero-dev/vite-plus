@@ -232,6 +232,9 @@ steps = [
   { argv = ["vp", "dotenv", "init"], comment = "`.env` selects the environment, so no note says that the Vite mode does" },
   { argv = ["vpt", "rm", ".env.schema"], snapshot = false },
   { argv = ["vp", "dotenv", "init"], comment = "also for a new schema" },
+  { argv = ["vpt", "rm", ".env.schema"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env", "APP_NOTE=costs$word\nVITE_API_URL=https://api.example.com\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "each environment has the error of `.env`, so one warning names it" },
 ]
 
 [[case]]

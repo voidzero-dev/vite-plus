@@ -64,7 +64,7 @@ function pathInDirectory(file: string): string {
 }
 
 /** The text behind the `=` of each variable in `file`. A read of a named pipe asks the user. */
-function textsIn(file: string): ReadonlyMap<string, string> {
+export function textsIn(file: string): ReadonlyMap<string, string> {
   const isFile = statIfExists(file)?.isFile() === true;
   return itemValues(isFile ? fs.readFileSync(file, 'utf8') : '');
 }
