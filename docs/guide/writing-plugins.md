@@ -103,7 +103,15 @@ test('loads .hello files', async () => {
 });
 ```
 
-Here, `tests/fixture/main.js` imports a `.hello` file that contains `Hello from the fixture`.
+The fixture must use the imported string, because Vite removes unused values from the output:
+
+```js [tests/fixture/main.js]
+import message from './message.hello';
+
+console.log(message);
+```
+
+Here, `tests/fixture/message.hello` contains `Hello from the fixture`.
 
 ## Vitest Plugins
 
@@ -137,7 +145,7 @@ overrides:
 
 Import from `vitest` in the source, and declare your types for `vitest`:
 
-```ts [src/matchers.ts]
+```ts [src/index.ts]
 import { expect } from 'vitest';
 
 declare module 'vitest' {
@@ -150,13 +158,29 @@ expect.extend({
   toBeHello(received: unknown) {
     return {
       pass: received === 'hello',
-      message: () => `expected ${String(received)} to be "hello"`,
+      message: () => `expected ${String(received)} ${this.isNot ? 'not ' : ''}to be "hello"`,
     };
   },
 });
 ```
 
 In this package, also import the test API from `vitest` in your tests. `vp test` still runs them with the Vitest that Vite+ ships. With `vite-plus/test`, your types can be missing if pnpm installs [two copies of Vitest](./migrate-rules.md#declarations-that-tests-still-use).
+
+Users import the package in a [setup file](https://vitest.dev/config/setupfiles), which registers the matcher and its types for all tests:
+
+```ts [vitest.setup.ts]
+import 'vitest-plugin-hello';
+```
+
+```ts [vitest.config.ts]
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  test: {
+    setupFiles: ['./vitest.setup.ts'],
+  },
+});
+```
 
 ## Rolldown Plugins
 
@@ -253,6 +277,7 @@ test('defines __HELLO__', async () => {
     entry: 'tests/fixture/index.js',
     logLevel: 'silent',
     write: false,
+    clean: false, // Keep the files that `vp pack` wrote to `dist`.
     plugins: [hello()],
   });
 
@@ -326,11 +351,29 @@ vp pack
 vp pm pack
 ```
 
-Then install the tarball in a project outside the repository that does not use Vite+:
+Then install the tarball in an app outside the repository that does not use Vite+:
 
 ```bash
 npm install -D vite ../vite-plugin-hello/vite-plugin-hello-0.0.0.tgz
-npx vite build
 ```
+
+Add the plugin to the config of the app, and use the value of a `.hello` file. Otherwise, the build can pass even if your plugin is broken:
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite';
+import { hello } from 'vite-plugin-hello';
+
+export default defineConfig({
+  plugins: [hello()],
+});
+```
+
+```js [src/main.js]
+import message from './message.hello';
+
+document.body.textContent = message;
+```
+
+After `npx vite build`, the text of `message.hello` must be in `dist`.
 
 Test the oldest and the newest version in your peer range. If the install brings in `@voidzero-dev/vite-plus-core`, or a file in `dist` imports `vite-plus`, check the peer range and the imports again.
