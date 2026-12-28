@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { RunCommandResult } from '../utils/command.ts';
-import { displayRelative, realPath } from '../utils/path.ts';
+import { displayRelative, isSamePath, realPath } from '../utils/path.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import { replacedFiles } from './generated-files.ts';
 import { ignoredFiles } from './git-ignore.ts';
@@ -19,7 +19,7 @@ import {
 import { itemValues, readValue } from './schema-items.ts';
 import { withTemporaryDirectory } from './temporary-directory.ts';
 import type { SchemaEntry, SchemaText } from './varlock.ts';
-import { DOTENV_SCHEMA_FILE, importedEntry, loadGraphArgs } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE, importedEntry, loadGraphArgs, schemaEntries } from './varlock.ts';
 
 export const ENV_FILE = /^\.env(?:\.|$)/;
 /** Notes and types, which are no env files. varlock loads such a file only for an environment `md`. */
@@ -313,6 +313,8 @@ function loadableEntries(
 export interface PossibleFile extends LoadableFile {
   /** Whether only an `@import` brings it. */
   isImport: boolean;
+  /** Whether another file imports it. An env file next to the schema can have an import too. */
+  isImported: boolean;
 }
 
 /**
@@ -327,11 +329,73 @@ export function possibleFiles(
   // `entries` are first in the result. For a file that varlock also imports, those count.
   for (const { entry, files } of loadableEntries(entries, newSchema)) {
     for (const file of files) {
-      const known = possible.get(file.file);
-      possible.set(file.file, known ?? { ...file, isImport: entry.isImport ?? false });
+      const { isImport = false } = entry;
+      const isImported = isImport && !file.isUncertain;
+      const known = possible.get(file.file) ?? { ...file, isImport, isImported };
+      possible.set(file.file, { ...known, isImported: known.isImported || isImported });
     }
   }
   return [...possible.values()];
+}
+
+/** An example file that varlock can load as an env file too, such as `.env.default`. */
+export interface ExampleInUse {
+  name: string;
+  /** The environment whose env file has this name, such as `default`. */
+  environment: string;
+  /**
+   * What loads the file: a `@currentEnv` that selects its environment now, an `@import`, or an
+   * env file that is a link to it. `uncertain` for a `@currentEnv` that can select it with another
+   * value, as from the shell.
+   */
+  use: 'selected' | 'import' | 'link' | 'uncertain';
+  /** The variables that have a value in the file. */
+  variables: ReadonlySet<string>;
+}
+
+/**
+ * Those of `examples` that varlock can load with the schema in `directory`. `loaded` are the
+ * files of the last load.
+ */
+export function examplesInUse(
+  directory: string,
+  { examples }: EnvFiles,
+  loaded: ReadonlyArray<string>,
+): Array<ExampleInUse> {
+  const files = possibleFiles(schemaEntries(directory));
+  const canSelect = files.some(({ schema }) => setsCurrentEnv(schema));
+  const useOf = (name: string): ExampleInUse['use'] | undefined => {
+    const target = path.join(directory, name);
+    const isExample = (file: string) =>
+      isSamePath(file, target) && path.basename(file).toLowerCase() === name.toLowerCase();
+    const example = files.find(({ file }) => isExample(file));
+    if (example !== undefined && !example.isImport) {
+      const { isImported, isUncertain } = example;
+      if (!isUncertain || (!isImported && loaded.some(isExample))) {
+        return 'selected';
+      }
+    }
+    if (example?.isImported === true) {
+      return 'import';
+    }
+    const isTarget = !fs.lstatSync(target).isSymbolicLink();
+    if (isTarget && files.some(({ file }) => !isExample(file) && isSamePath(file, target))) {
+      return 'link';
+    }
+    return canSelect && SELECTABLE.test(name) ? 'uncertain' : undefined;
+  };
+  return examples.flatMap((name) => {
+    const use = useOf(name);
+    if (use === undefined) {
+      return [];
+    }
+    const values = itemValues(readText(path.join(directory, name)));
+    const variables = Array.from(values).flatMap(([key, raw]) =>
+      readValue(raw).text === '' ? [] : [key],
+    );
+    const environment = name.replace(/^\.env\.(.+?)(?:\.local)?$/, '$1');
+    return [{ name, environment, use, variables: new Set(variables) }];
+  });
 }
 
 /**

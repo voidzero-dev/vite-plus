@@ -18,6 +18,7 @@ import { namesInCode } from './code-names.ts';
 import type { EnvFiles, EnvFileValues, RunVarlock } from './env-files.ts';
 import {
   environmentsOf,
+  examplesInUse,
   findEnvFiles,
   possibleFiles,
   readEnvFiles,
@@ -42,6 +43,7 @@ import {
   defaultsNotes,
   describeExposures,
   environmentNote,
+  exampleFileNote,
   exampleValuesNote,
   listed,
   listsWarning,
@@ -52,6 +54,7 @@ import {
   unloadableWarning,
 } from './init-report.ts';
 import type { LoadedEnvGraph } from './integration.ts';
+import { loadedPaths } from './integration.ts';
 import { hasOwnValue, newSchema } from './new-schema.ts';
 import type { TsconfigIncludeResult } from './project-setup.ts';
 import {
@@ -839,15 +842,15 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
     exposures.flatMap(([key, exposure]) => (exposure === 'sensitive' ? [key] : [])),
     env,
   );
+  const inUse = examplesInUse(cwd, files, loadedPaths(graph));
   report.notes.push(
     ...copiedValuesNote(created.copied),
     ...exampleValuesNote(created.moved.filter(isItem), created.removed.filter(isItem)),
-    ...defaultsNotes(created.defaults.filter(isItem), env, environmentsOf(files)),
+    ...defaultsNotes(created.defaults.filter(isItem), env, environmentsOf(files), inUse),
   );
   if (exampleFile !== undefined) {
-    report.notes.push(
-      `${DOTENV_SCHEMA_FILE} takes the place of ${exampleFile}, which you can delete.`,
-    );
+    const example = inUse.find(({ name }) => name === exampleFile);
+    report.notes.push(exampleFileNote(exampleFile, example));
   }
   report.notes.push(...selectionNote(files, schema, clientApp));
   if (inCode !== undefined && keys.length === 0) {

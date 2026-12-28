@@ -430,6 +430,8 @@ The prefix rule uses `VITE_`, the first `envPrefix` of `vite.config.ts`, or the 
 
 The values in `.env` files stay out of the schema. A value in `.env.example` becomes the default in each environment. The output names the variables that had no value until now, in all environments or in one, such as production. When Git ignores `.env.example`, the schema gets only the names of its variables. A placeholder, such as `<your key>` or `https://api.example.com`, becomes `@example`, and so does the example value of a secret. A type, such as `url` or `port`, fits all values that `init` finds. The digits of an ID, a phone number, or a ZIP code get `@type=string`, because a number loses a zero at its start.
 
+The output also says whether you can delete the example file. varlock can still load it as an env file, for example `.env.default` when `@currentEnv` selects the environment `default`. Then its secrets have their values only there.
+
 `init` stops when varlock cannot read an env file, and names the position. Before it creates a schema, it also stops when a decorator in an env file, such as `@generatePythonEnv(path=env.py)`, would replace a file of yours. It warns when Git does not ignore a file with a secret, when a public variable has the name of a secret, and when varlock reads a value in another way than Vite did.
 
 Next.js, Nuxt, and Astro do not read `vite.config.ts`, so they do not load the schema. Start such a framework with [`vp dotenv exec`](#vp-dotenv-exec), or add the varlock integration that `init` names.

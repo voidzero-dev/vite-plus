@@ -6,7 +6,7 @@ import path from 'node:path';
 import { log, warnMsg } from '../utils/terminal.ts';
 import type { Exposure } from './classify.ts';
 import { hasPublicPrefix, hasSecretName, isShortValue } from './classify.ts';
-import type { EnvFiles, EnvFileValues } from './env-files.ts';
+import type { EnvFiles, EnvFileValues, ExampleInUse } from './env-files.ts';
 import { environmentOf } from './env-files.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
@@ -135,17 +135,25 @@ export function exampleValuesNote(
 /**
  * The notes about `keys`, the items with a default in the schema: where no env
  * file sets them, the app had no value until now. `environments` are those with
- * env files of their own.
+ * env files of their own, and `examples` the example files that varlock can load too.
  */
 export function defaultsNotes(
   keys: ReadonlyArray<string>,
   { texts }: Pick<EnvFileValues, 'texts'>,
   environments: ReadonlyArray<string>,
+  examples: ReadonlyArray<ExampleInUse> = [],
 ): Array<string> {
+  // An import can be for one environment or for some of the items.
+  const selected = examples.filter(({ use }) => use === 'selected');
   const names = [...new Set(['development', 'production', ...environments])].toSorted();
   const groups = new Map<string, Array<string>>();
   for (const key of keys) {
-    const sources = new Set(Array.from(texts.get(key)?.keys() ?? [], environmentOf));
+    const sources = new Set([
+      ...Array.from(texts.get(key)?.keys() ?? [], environmentOf),
+      ...selected.flatMap(({ environment, variables }) =>
+        variables.has(key) ? [environment] : [],
+      ),
+    ]);
     const missing = names.filter((name) => !sources.has(name));
     // Each environment loads `.env` and `.env.local`.
     if (sources.has(undefined) || missing.length === 0) {
@@ -159,6 +167,27 @@ export function defaultsNotes(
     ([place, group]) =>
       `${place} sets ${listed(shortened(group))}, so the app now gets ${group.length === 1 ? 'its value' : 'their values'} in ${DOTENV_SCHEMA_FILE}.`,
   );
+}
+
+const KEEP_REASONS = {
+  selected: 'varlock loads it as an env file too, because `@currentEnv` can select it',
+  import: 'another file imports it',
+  link: 'an env file here is a link to it',
+};
+
+/**
+ * Whether the user can delete `name`, the example file whose text the new schema has. The schema
+ * does not have the values of its secrets, which varlock can still read from `example`.
+ */
+export function exampleFileNote(name: string, example: ExampleInUse | undefined): string {
+  const replaced = `${DOTENV_SCHEMA_FILE} takes the place of ${name}`;
+  if (example === undefined) {
+    return `${replaced}, which you can delete.`;
+  }
+  const { environment, use } = example;
+  return use === 'uncertain'
+    ? `${replaced}. Delete that file only if no environment has the name \`${environment}\`: varlock would load it there.`
+    : `Keep ${name}: ${KEEP_REASONS[use]}.`;
 }
 
 /** The note about the items that are public because of another one, in `copied` by key. */

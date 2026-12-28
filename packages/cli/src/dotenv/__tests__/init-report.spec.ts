@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Exposure } from '../classify.ts';
-import type { EnvFiles, EnvFileValues } from '../env-files.ts';
+import type { EnvFiles, EnvFileValues, ExampleInUse } from '../env-files.ts';
 import {
   changedValuesWarning,
   copiedValuesNote,
@@ -9,6 +9,7 @@ import {
   defaultsNotes,
   describeExposures,
   environmentNote,
+  exampleFileNote,
   exampleValuesNote,
   listsWarning,
   loadErrorWarning,
@@ -156,6 +157,56 @@ describe('defaultsNotes', () => {
       'In production and staging, no env file sets C and D, so the app now gets their values in .env.schema.',
       'No env file here sets E, so the app now gets its value in .env.schema.',
     ]);
+  });
+});
+
+const EXAMPLE_IN_USE: ExampleInUse = {
+  name: '.env.default',
+  environment: 'default',
+  use: 'selected',
+  variables: new Set(['A']),
+};
+
+describe('defaultsNotes with an example file that varlock loads too', () => {
+  it('counts the values of the file in its environment', () => {
+    expect(defaultsNotes(['A', 'B'], NO_VALUES, [], [EXAMPLE_IN_USE])).toEqual([
+      'In development and production, no env file sets A, so the app now gets its value in .env.schema.',
+      'No env file here sets B, so the app now gets its value in .env.schema.',
+    ]);
+  });
+
+  // An import can be for one environment or for some of the items.
+  it.each(['import', 'link', 'uncertain'] as const)(
+    'does not count a file with the use %s',
+    (use) => {
+      expect(defaultsNotes(['A'], NO_VALUES, [], [{ ...EXAMPLE_IN_USE, use }])).toEqual([
+        'No env file here sets A, so the app now gets its value in .env.schema.',
+      ]);
+    },
+  );
+});
+
+describe('exampleFileNote', () => {
+  it('says that the user can delete a file that varlock does not load', () => {
+    expect(exampleFileNote('.env.example', undefined)).toBe(
+      '.env.schema takes the place of .env.example, which you can delete.',
+    );
+  });
+
+  it.each([
+    ['selected', 'varlock loads it as an env file too, because `@currentEnv` can select it'],
+    ['import', 'another file imports it'],
+    ['link', 'an env file here is a link to it'],
+  ] as const)('says to keep a file with the use %s', (use, reason) => {
+    expect(exampleFileNote('.env.default', { ...EXAMPLE_IN_USE, use })).toBe(
+      `Keep .env.default: ${reason}.`,
+    );
+  });
+
+  it('names the environment when the shell can select it', () => {
+    expect(exampleFileNote('.env.default', { ...EXAMPLE_IN_USE, use: 'uncertain' })).toBe(
+      '.env.schema takes the place of .env.default. Delete that file only if no environment has the name `default`: varlock would load it there.',
+    );
   });
 });
 

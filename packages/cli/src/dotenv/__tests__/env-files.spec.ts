@@ -6,9 +6,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RunCommandResult } from '../../utils/command.ts';
-import type { EnvFiles, RunVarlock } from '../env-files.ts';
+import type { EnvFiles, ExampleInUse, RunVarlock } from '../env-files.ts';
 import {
   environmentsOf,
+  examplesInUse,
   findEnvFiles,
   localEnvFiles,
   possibleEnvironmentFiles,
@@ -447,6 +448,84 @@ describe('readEnvFiles', () => {
       varlock({ '.env.example': 'EACCES: permission denied' }),
     );
     expect(problems).toEqual(['.env.example: varlock cannot read this file.']);
+  });
+});
+
+/** The example files in use, after a load of the files `loaded`. */
+function inUse(...loaded: Array<string>) {
+  const paths = loaded.map((name) => path.join(dir, name));
+  return examplesInUse(dir, findEnvFiles(dir), paths);
+}
+
+describe('examplesInUse', () => {
+  const DEFAULT = '# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=default\nVITE_NAME=Demo\nTOKEN=\n';
+  const COMPUTED = '# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=fallback($STAGE, development)\n';
+  const example: ExampleInUse = {
+    name: '.env.default',
+    environment: 'default',
+    use: 'selected',
+    variables: new Set(['APP_ENV', 'VITE_NAME']),
+  };
+
+  beforeEach(() => {
+    vi.stubEnv('APP_ENV', undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('finds no example file without a `@currentEnv` and without an import', () => {
+    write({ '.env.example': 'APP_ENV=dev\n', '.env.default': '', '.env': '' });
+    write({ '.env.schema': 'APP_ENV=default\n' });
+    expect(inUse('.env.schema', '.env')).toEqual([]);
+  });
+
+  it('finds the file of an environment that `@currentEnv` selects', () => {
+    write({ '.env.schema': DEFAULT, '.env.default': DEFAULT });
+    expect(inUse('.env.schema', '.env.default')).toEqual([example]);
+    // Without this file, as in a new clone, the environment is `default`.
+    write({ '.env.local': 'APP_ENV=dev\n' });
+    expect(inUse('.env.schema', '.env.local')).toEqual([example]);
+    fs.renameSync(path.join(dir, '.env.default'), path.join(dir, '.env.default.local'));
+    expect(inUse()).toEqual([{ ...example, name: '.env.default.local' }]);
+  });
+
+  it.each([
+    ['a value that varlock computes', COMPUTED],
+    ['no value, which the shell of a deployment has', COMPUTED.replace(/fallback.*/, '')],
+    ['another value, over which the shell wins', COMPUTED.replace(/fallback.*/, 'development')],
+  ])('is not certain about an environment with %s', (_name, schema) => {
+    write({ '.env.schema': schema, '.env.default': DEFAULT, '.env.default.docker': '' });
+    expect(inUse('.env.schema')).toEqual([{ ...example, use: 'uncertain' }]);
+  });
+
+  it('is certain after a load of the file', () => {
+    write({ '.env.schema': COMPUTED, '.env.default': DEFAULT });
+    expect(inUse('.env.schema', '.env.default')).toEqual([example]);
+  });
+
+  it.each([
+    ['without a `@currentEnv`', ''],
+    ['with an environment that only varlock knows', COMPUTED],
+  ])('finds the file that an env file imports, %s', (_name, schema) => {
+    write({ '.env.schema': schema, '.env.default': 'APP_ENV=a\nVITE_NAME=b\n' });
+    write({ '.env.production': '# @import(./.env.default)\n# ---\n' });
+    expect(inUse('.env.schema')).toEqual([{ ...example, use: 'import' }]);
+    write({ '.env': '# @import(./.env.default)\n# ---\n' });
+    expect(inUse('.env.schema', '.env.default', '.env')).toEqual([{ ...example, use: 'import' }]);
+  });
+
+  it.skipIf(process.platform === 'win32')('finds the file that an env file links to', () => {
+    write({ '.env.schema': '', '.env.default': 'APP_ENV=a\nVITE_NAME=b\n' });
+    fs.symlinkSync('.env.default', path.join(dir, '.env'));
+    expect(inUse('.env.schema', '.env')).toEqual([{ ...example, use: 'link' }]);
+  });
+
+  it.skipIf(process.platform === 'win32')('does not count an example file that is the link', () => {
+    write({ '.env.schema': '', '.env': 'APP_ENV=a\n' });
+    fs.symlinkSync('.env', path.join(dir, '.env.default'));
+    expect(inUse('.env.schema', '.env')).toEqual([]);
   });
 });
 
