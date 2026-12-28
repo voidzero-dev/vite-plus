@@ -1,13 +1,14 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>Boshen/renovate"],
-  "description": "Skip lockfile artifact updates (npm and cargo): they fail in Renovate's clone because vite/ and rolldown/ are gitignored. The renovate-lockfiles workflow regenerates lockfiles on renovate/** pushes; gitIgnoredAuthors keeps Renovate managing branches with its commits. ignorePaths excludes test fixtures: their deps are test data, and the migration_monorepo_pnpm_overrides_dependency_selector fixture's multi-level pnpm override selector aborts the whole Renovate scan with ERR_PNPM_INVALID_SELECTOR. updatePinnedDependencies overrides the shared preset, which sets it to false and makes Renovate skip each exact version before lookup. Package rules disable the exact pins that maintainers update by hand.",
+  "description": "Skip lockfile artifact updates (npm and cargo): they fail in Renovate's clone because vite/ and rolldown/ are gitignored. The renovate-lockfiles workflow regenerates lockfiles on renovate/** pushes; gitIgnoredAuthors keeps Renovate managing branches with its commits. ignorePaths excludes test fixtures and eval cases: their deps are test data, and the migration_monorepo_pnpm_overrides_dependency_selector fixture's multi-level pnpm override selector aborts the whole Renovate scan with ERR_PNPM_INVALID_SELECTOR. updatePinnedDependencies overrides the shared preset, which sets it to false and makes Renovate skip each exact version before lookup. Package rules disable the exact pins that maintainers update by hand.",
   "gitIgnoredAuthors": ["278573678+voidzero-guard[bot]@users.noreply.github.com"],
   "skipArtifactsUpdate": true,
   "updatePinnedDependencies": true,
   "ignorePaths": [
     "bench/fixtures/**",
     "crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/**",
+    "evals/cases/**",
     "packages/cli/src/__tests__/fixtures/**",
     "oxc-node/**",
     "rolldown/**",
@@ -166,23 +167,6 @@
         "valibot",
         "yaml"
       ],
-      "enabled": false
-    },
-    {
-      "description": "Keep TypeScript 6 in the eval fixtures whose tools need its compiler API: typescript-eslint and tsup.",
-      "matchManagers": ["npm"],
-      "matchFileNames": [
-        "evals/cases/migrate-eslint-prettier/fixture/package.json",
-        "evals/cases/migrate-tsup-tsx-library/fixture/package.json"
-      ],
-      "matchPackageNames": ["typescript"],
-      "allowedVersions": "<7"
-    },
-    {
-      "description": "Keep @testing-library/jest-dom 6.9.1 in the migrate-vitest-v5 eval fixture: the case starts from Vitest 4, which version 8 does not support, and tests the type conflict of version 6 with Vitest 5.",
-      "matchManagers": ["npm"],
-      "matchFileNames": ["evals/cases/migrate-vitest-v5/fixture/package.json"],
-      "matchPackageNames": ["@testing-library/jest-dom"],
       "enabled": false
     },
     {
