@@ -152,7 +152,7 @@ async fn is_intact(metadata: &PackageMetadata, name: &str) -> bool {
     true
 }
 
-fn is_executable_file(path: &AbsolutePath) -> bool {
+pub(crate) fn is_executable_file(path: &AbsolutePath) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else { return false };
     #[cfg(unix)]
     {
