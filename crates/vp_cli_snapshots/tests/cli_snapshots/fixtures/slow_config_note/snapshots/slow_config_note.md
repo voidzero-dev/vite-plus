@@ -75,7 +75,7 @@ No note with the log level silent.
 ℹ Cleaning <n> files
 ```
 
-## `vpt pipe-stdin x -- vp lint src`
+## `vpt pipe-stdin x -- node ../node_modules/vite-plus/bin/vp lint src`
 
 No note if only stdin is piped, as in a pre-push hook.
 
