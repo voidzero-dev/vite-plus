@@ -7,9 +7,10 @@ use std::{
 };
 
 use cow_utils::CowUtils;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use vp_shared::EnvConfig;
-use vt_path::{AbsolutePath, AbsolutePathBuf};
+use vt_path::AbsolutePath;
 use vt_str::Str;
 
 use crate::{
@@ -21,66 +22,79 @@ use crate::{
         global_config_dir,
     },
     spec::package_manager_override,
+    yarn_path::project_may_delegate,
 };
 
 /// The variables that the package managers read their settings from, in lower case.
 const VARIABLE_PREFIXES: [&str; 4] = ["npm_config_", "pnpm_config_", "yarn_", "bun_config_"];
 
-/// The settings that select an npmrc file.
-const NPMRC_SELECTORS: [&str; 4] = ["userconfig", "globalconfig", "npmrc-auth-file", "prefix"];
+/// The settings that select another file with settings.
+const FILE_SELECTORS: [&str; 6] =
+    ["userconfig", "globalconfig", "npmrc-auth-file", "prefix", "pnpmfile", "global-pnpmfile"];
+
+/// More files that decide which directory is the project, or whose settings apply in it.
+const OTHER_PROJECT_FILES: [&str; 4] = ["yarn.lock", ".yarnrc.yml", "bunfig.toml", ".npmrc"];
 
 /// Identify the registry that `vp dlx` uses in `cwd`.
 ///
 /// Each package manager and each version finds its registry in another way. So this does not
 /// resolve the registry, but covers everything that it can depend on: the package manager, the
-/// variables with its settings, and each file that a setting or a default selects. Equal
-/// results mean the same registry, but different results can too. The settings can contain
-/// credentials, so the result is a digest.
+/// variables with its settings, each file that a setting or a default selects, and the layout
+/// of a project that has such a file. Equal results mean the same registry, but different
+/// results can too. The settings can contain credentials, so the result is a digest.
 ///
 /// Return `None` if the registry also depends on something that is not covered.
 #[must_use]
 pub fn dlx_registry_fingerprint(cwd: &AbsolutePath) -> Option<String> {
     let (kind, version) = selected_package_manager(cwd)?;
+    if kind == PackageManagerType::Yarn && project_may_delegate(cwd) {
+        // Only the release in `yarnPath` knows its version. Yarn Classic uses npx, which reads
+        // other files than `yarn dlx`.
+        return None;
+    }
     let config = EnvConfig::get();
     let home = &config.user_home;
 
-    let mut defaults = Settings::new(cwd, home);
+    let mut defaults = Settings::new(cwd);
     default_global_npmrcs().into_iter().try_for_each(|path| defaults.add_npmrc(path))?;
     if defaults.has_registry {
         // Only npm knows which of them it reads.
         return None;
     }
 
-    let mut settings = Settings::new(cwd, home);
+    let mut settings = Settings::new(cwd);
     settings.add(&kind.to_string());
     settings.add(&version);
     settings.add_variables()?;
     settings.add_npmrc(home.join(".npmrc").into_path_buf())?;
-    settings.add_project_npmrcs()?;
-    match kind {
-        PackageManagerType::Npm => {}
+    // The file with other settings in a project, and the start of a reference to an environment
+    // variable in it
+    let project_file = match kind {
+        PackageManagerType::Npm => None,
         PackageManagerType::Pnpm => {
-            settings.add_project_files(WORKSPACE_MANIFEST, "${")?;
+            if has_config_hook(cwd) {
+                return None;
+            }
             for dir in [global_config_dir(), default_global_config_dir()].into_iter().flatten() {
                 settings.add_npmrc(dir.join("rc").into_path_buf())?;
                 settings.add_npmrc(dir.join("auth.ini").into_path_buf())?;
-                settings.add_file(&dir.join("config.yaml"), "${")?;
+                settings.add_file(dir.join("config.yaml").into_path_buf(), "${")?;
             }
+            Some((WORKSPACE_MANIFEST, "${"))
         }
         PackageManagerType::Yarn => {
-            settings.add_project_files(".yarnrc.yml", "${")?;
-            settings.add_file(&home.join(".yarnrc.yml"), "${")?;
+            settings.add_file(home.join(".yarnrc.yml").into_path_buf(), "${")?;
+            Some((".yarnrc.yml", "${"))
         }
         PackageManagerType::Bun => {
-            settings.add_project_files("bunfig.toml", "$")?;
-            settings.add_file(&home.join(".bunfig.toml"), "$")?;
-            if let Some(dir) = env::var_os(vp_shared::env_vars::XDG_CONFIG_HOME)
-                .and_then(|dir| AbsolutePathBuf::new(dir.into()))
-            {
-                settings.add_file(&dir.join(".bunfig.toml"), "$")?;
+            settings.add_file(home.join(".bunfig.toml").into_path_buf(), "$")?;
+            if let Some(dir) = env::var_os(vp_shared::env_vars::XDG_CONFIG_HOME) {
+                settings.add_file(PathBuf::from(dir).join(".bunfig.toml"), "$")?;
             }
+            Some(("bunfig.toml", "$"))
         }
-    }
+    };
+    settings.add_project(project_file)?;
     Some(hex::encode(settings.digest.finalize()))
 }
 
@@ -93,6 +107,25 @@ fn selected_package_manager(cwd: &AbsolutePath) -> Option<(PackageManagerType, S
     Some(selected.map_or((PackageManagerType::Pnpm, Str::default()), |selected| {
         (selected.package_manager_type, selected.version)
     }))
+}
+
+/// Whether code of the project can change the settings of pnpm: the hook `updateConfig`, which a
+/// pnpmfile can also take from another file, or a config dependency.
+fn has_config_hook(cwd: &AbsolutePath) -> bool {
+    const HOOKS: &[&str] = &["updateConfig", "require", "import", "from"];
+    let files: [(&str, &[&str]); 3] = [
+        (".pnpmfile.cjs", HOOKS),
+        (".pnpmfile.mjs", HOOKS),
+        ("package.json", &["configDependencies"]),
+    ];
+    cwd.as_path().ancestors().any(|dir| {
+        files.iter().any(|(name, words)| {
+            fs::read(dir.join(name)).is_ok_and(|content| {
+                let content = String::from_utf8_lossy(&content);
+                words.iter().any(|word| content.contains(word))
+            })
+        })
+    })
 }
 
 /// Each global npmrc that npm can use if no setting selects one, and the npmrc of npm itself.
@@ -129,16 +162,23 @@ fn global_npmrc(prefix: &Path) -> PathBuf {
 /// Everything that the registry depends on.
 struct Settings<'a> {
     cwd: &'a AbsolutePath,
-    home: &'a AbsolutePath,
     digest: Sha256,
     has_registry: bool,
     /// The files that are covered. Each one can select others.
-    npmrcs: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    /// How many of them have a setting that the registry depends on.
+    relevant_files: usize,
 }
 
 impl<'a> Settings<'a> {
-    fn new(cwd: &'a AbsolutePath, home: &'a AbsolutePath) -> Self {
-        Self { cwd, home, digest: Sha256::new(), has_registry: false, npmrcs: Vec::new() }
+    fn new(cwd: &'a AbsolutePath) -> Self {
+        Self {
+            cwd,
+            digest: Sha256::new(),
+            has_registry: false,
+            files: Vec::new(),
+            relevant_files: 0,
+        }
     }
 
     fn add(&mut self, value: &str) {
@@ -147,15 +187,10 @@ impl<'a> Settings<'a> {
     }
 
     /// Add which file the next settings are from, because a package manager can ignore one of
-    /// them. Projects with equal settings use the same registry, so their directory does not
-    /// count.
+    /// them.
     fn add_source(&mut self, path: &Path) {
-        let in_project = path
-            .parent()
-            .is_some_and(|dir| self.cwd.as_path().starts_with(dir) && dir != self.home.as_path());
-        let source =
-            if in_project { path.file_name().unwrap_or_default() } else { path.as_os_str() };
-        self.add(&source.to_string_lossy());
+        self.relevant_files += 1;
+        self.add(&path.to_string_lossy());
     }
 
     /// Add every setting in the environment, also one that is not about a registry:
@@ -193,24 +228,41 @@ impl<'a> Settings<'a> {
         Some(())
     }
 
-    /// Add the npmrc in `cwd` and in each directory above it. The project directory decides
-    /// which of them applies, so what makes a directory a project counts too.
-    fn add_project_npmrcs(&mut self) -> Option<()> {
-        let mut projects = Vec::new();
+    /// Add the npmrc and the file `other` of `cwd` and of each directory above it.
+    ///
+    /// Which of them apply depends on the layout: the nearest project, the workspace that
+    /// includes it, a lockfile. Each package manager has its own rules for that. So if one of
+    /// the files has a registry, the result is only for `cwd` and for its current layout.
+    fn add_project(&mut self, other: Option<(&str, &str)>) -> Option<()> {
+        let user_files = self.relevant_files;
         for dir in self.cwd.as_path().ancestors() {
-            let markers: Vec<_> = PROJECT_MANIFESTS
+            self.add_npmrc(dir.join(".npmrc"))?;
+            if let Some((name, variable)) = other {
+                self.add_file(dir.join(name), variable)?;
+            }
+        }
+        if self.relevant_files == user_files {
+            return Some(());
+        }
+        self.add(&self.cwd.as_path().to_string_lossy());
+        for dir in self.cwd.as_path().ancestors() {
+            for name in PROJECT_MANIFESTS
                 .into_iter()
                 .chain(OTHER_PROJECT_MARKERS)
-                .filter(|name| dir.join(name).exists())
-                .collect();
-            if !markers.is_empty() {
-                projects.push(markers);
-            }
-            // The npmrc of the user is already covered. It applies to every project.
-            self.has_registry = false;
-            self.add_npmrc(dir.join(".npmrc"))?;
-            if self.has_registry {
-                self.add(&vt_str::format!("{projects:?}"));
+                .chain(OTHER_PROJECT_FILES)
+            {
+                let path = dir.join(name);
+                if !path.exists() {
+                    continue;
+                }
+                self.add(&path.to_string_lossy());
+                // The packages of a workspace
+                if name == WORKSPACE_MANIFEST {
+                    self.add(&fs::read_to_string(&path).ok()?);
+                } else if name == "package.json" {
+                    let manifest: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+                    self.add(&manifest["workspaces"].to_string());
+                }
             }
         }
         Some(())
@@ -218,15 +270,15 @@ impl<'a> Settings<'a> {
 
     /// Add the settings of an npmrc that the registry depends on.
     fn add_npmrc(&mut self, path: PathBuf) -> Option<()> {
-        if self.npmrcs.contains(&path) {
+        if self.files.contains(&path) {
             return Some(());
         }
         if fs::read_to_string(&path).is_err_and(|error| error.kind() == ErrorKind::InvalidData) {
             return None;
         }
         let config = NpmConfig::load_file(path.clone());
-        self.npmrcs.push(path.clone());
-        let selects_file = |name: &str| NPMRC_SELECTORS.contains(&name);
+        self.files.push(path.clone());
+        let selects_file = |name: &str| FILE_SELECTORS.contains(&name);
         // npm uses the registry of its own `scope` setting for a package without a scope.
         let is_registry = |name: &str| name == "scope" || name.contains("registry");
         let mut settings: Vec<_> = config
@@ -264,33 +316,32 @@ impl<'a> Settings<'a> {
         match setting {
             "userconfig" | "globalconfig" | "npmrc-auth-file" => self.add_npmrc(path()),
             "prefix" => self.add_npmrc(global_npmrc(&path())),
-            // Another project directory, another name for `.yarnrc.yml`, and a directory that
-            // npm puts before its own
-            "workspace-dir" | "workspace-prefix" | "rc-filename" | "destdir" => None,
+            // Another project directory, another name for `.yarnrc.yml`, a directory that npm
+            // puts before its own, and code that can change the settings
+            "workspace-dir" | "workspace-prefix" | "rc-filename" | "destdir" | "pnpmfile"
+            | "global-pnpmfile" => None,
             _ => Some(()),
         }
     }
 
-    /// Add `name` from `cwd` and each directory above it.
-    fn add_project_files(&mut self, name: &str, variable: &str) -> Option<()> {
-        self.cwd
-            .as_path()
-            .ancestors()
-            .filter_map(AbsolutePath::new)
-            .try_for_each(|dir| self.add_file(&dir.join(name), variable))
-    }
-
     /// Add a YAML or TOML file if it configures a registry. Return `None` if it cannot be
     /// read, or if `variable`, the start of a reference to an environment variable, is in it.
-    fn add_file(&mut self, path: &AbsolutePath, variable: &str) -> Option<()> {
-        let content = match fs::read_to_string(path.as_path()) {
+    fn add_file(&mut self, path: PathBuf, variable: &str) -> Option<()> {
+        if self.files.contains(&path) {
+            return Some(());
+        }
+        let content = match fs::read_to_string(&path) {
             Ok(content) => content,
             Err(error) if error.kind() == ErrorKind::NotFound => return Some(()),
             Err(_) => return None,
         };
         let lower = content.cow_to_ascii_lowercase();
-        // It selects an npmrc file.
-        if lower.cow_replace('-', "").contains("npmrcauthfile") {
+        // It selects an npmrc file, or code that can change the settings.
+        let compact = lower.cow_replace('-', "");
+        if ["npmrcauthfile", "pnpmfile", "configdependencies"]
+            .iter()
+            .any(|setting| compact.contains(setting))
+        {
             return None;
         }
         // Such as `registries`, `npmRegistryServer`, `npmScopes`, `[install.scopes]`, and
@@ -299,9 +350,10 @@ impl<'a> Settings<'a> {
             if content.contains(variable) {
                 return None;
             }
-            self.add_source(path.as_path());
+            self.add_source(&path);
             self.add(&content);
         }
+        self.files.push(path);
         Some(())
     }
 }
@@ -325,9 +377,15 @@ mod tests {
             let fixture = Self(TempDir::new().unwrap());
             fs::create_dir_all(fixture.path("project/src")).unwrap();
             fs::create_dir_all(fixture.path("home")).unwrap();
-            let manifest = vt_str::format!(r#"{{ "packageManager": "{package_manager}" }}"#);
-            fixture.write("project/package.json", &manifest);
+            fixture.write_manifest("project", package_manager, "[]");
             fixture
+        }
+
+        fn write_manifest(&self, dir: &str, package_manager: &str, workspaces: &str) {
+            let manifest = vt_str::format!(
+                r#"{{ "packageManager": "{package_manager}", "workspaces": {workspaces} }}"#
+            );
+            self.write(&vt_str::format!("{dir}/package.json"), &manifest);
         }
 
         fn path(&self, name: &str) -> PathBuf {
@@ -341,10 +399,18 @@ mod tests {
         }
 
         fn fingerprint(&self) -> Option<String> {
-            self.fingerprint_with("NPM_CONFIG_FUND", "")
+            self.fingerprint_in("project/src")
+        }
+
+        fn fingerprint_in(&self, cwd: &str) -> Option<String> {
+            self.fingerprint_for(cwd, "NPM_CONFIG_FUND", "")
         }
 
         fn fingerprint_with(&self, name: &'static str, value: &str) -> Option<String> {
+            self.fingerprint_for("project/src", name, value)
+        }
+
+        fn fingerprint_for(&self, cwd: &str, name: &'static str, value: &str) -> Option<String> {
             let home = self.path("home");
             let bin = self.path("system/bin");
             let vars = [
@@ -370,7 +436,7 @@ mod tests {
                 });
                 let tested = (name, Some(value));
                 EnvConfig::with_vars(developer.chain([tested]), |_| {
-                    dlx_registry_fingerprint(AbsolutePath::new(&self.path("project/src")).unwrap())
+                    dlx_registry_fingerprint(AbsolutePath::new(&self.path(cwd)).unwrap())
                 })
             })
         }
@@ -396,7 +462,6 @@ mod tests {
 
         let project = Fixture::new("npm@11.0.0");
         let mut fingerprints = vec![default];
-        let other_project = Fixture::new("npm@11.0.0");
         for npmrc in [
             A,
             B,
@@ -407,11 +472,83 @@ mod tests {
         ] {
             project.write("project/.npmrc", npmrc);
             fingerprints.push(project.fingerprint());
-            // Another project with the same registry
-            other_project.write("project/.npmrc", npmrc);
-            assert_eq!(other_project.fingerprint(), project.fingerprint(), "{npmrc}");
         }
         assert_all_differ(&fingerprints, "project npmrc");
+    }
+
+    #[test]
+    fn projects_share_the_registry_of_the_user() {
+        for (package_manager, path, content) in [
+            ("npm@11.0.0", "home/.npmrc", A),
+            ("pnpm@11.0.0", "home/pnpm/config.yaml", "registry: https://a.example/\n"),
+            ("yarn@4.9.0", "home/.yarnrc.yml", "npmRegistryServer: https://a.example/\n"),
+            ("bun@1.3.0", "home/.bunfig.toml", "[install]\nregistry = \"https://a.example/\"\n"),
+        ] {
+            // The files of the user are also in a directory above the projects.
+            let user = Fixture::new(package_manager);
+            for project in ["home/first", "home/second"] {
+                user.write_manifest(project, package_manager, "[]");
+            }
+            let default = user.fingerprint_in("home/first");
+            user.write(path, content);
+            let first = user.fingerprint_in("home/first");
+            assert_eq!(user.fingerprint_in("home/second"), first, "{path}");
+            assert_all_differ(&[default, first], path);
+        }
+    }
+
+    #[test]
+    fn workspaces_decide_which_project_file_applies() {
+        let npm = "npm@11.0.0";
+        let project = Fixture::new(npm);
+        project.write("project/.npmrc", A);
+        project.write_manifest("project", npm, r#"["packages/*"]"#);
+        project.write_manifest("project/packages/app", npm, "[]");
+        project.write_manifest("project/examples/demo", npm, "[]");
+        let mut fingerprints = vec![
+            project.fingerprint_in("project/packages/app"),
+            project.fingerprint_in("project/examples/demo"),
+        ];
+        project.write_manifest("project", npm, r#"["packages/*", "examples/*"]"#);
+        fingerprints.push(project.fingerprint_in("project/examples/demo"));
+        assert_all_differ(&fingerprints, "npm");
+
+        for (package_manager, file, registry, nested_file, nested) in [
+            (
+                "pnpm@11.0.0",
+                "pnpm-workspace.yaml",
+                "registries:\n  default: https://a.example/\n",
+                "pnpm-workspace.yaml",
+                ["packages: []\n", "packages:\n  - lib\n"],
+            ),
+            (
+                "yarn@4.9.0",
+                ".yarnrc.yml",
+                "npmRegistryServer: https://a.example/\n",
+                "yarn.lock",
+                ["", ""],
+            ),
+            (
+                "bun@1.3.0",
+                "bunfig.toml",
+                "[install]\nregistry = \"https://a.example/\"\n",
+                "bunfig.toml",
+                ["[test]\n", ""],
+            ),
+        ] {
+            let project = Fixture::new(package_manager);
+            project.write_manifest("project/src", package_manager, "[]");
+            project.write(&vt_str::format!("project/{file}"), registry);
+            let mut fingerprints = vec![project.fingerprint()];
+            for content in nested {
+                project.write(&vt_str::format!("project/src/{nested_file}"), content);
+                fingerprints.push(project.fingerprint());
+            }
+            fingerprints.dedup();
+            // The content counts only if it has the packages of the workspace.
+            assert_eq!(fingerprints.len(), if file == WORKSPACE_MANIFEST { 3 } else { 2 });
+            assert_all_differ(&fingerprints, file);
+        }
     }
 
     #[test]
@@ -580,6 +717,21 @@ mod tests {
             ("bun@1.3.0", "project/bunfig.toml", "[install]\nregistry = \"$SERVER\"\n"),
             // Another file that can have a registry
             ("pnpm@11.0.0", "home/pnpm/config.yaml", "npmrcAuthFile: ~/work.npmrc\n"),
+            // Another version of Yarn
+            ("yarn@1.22.22", "project/.yarnrc.yml", "yarnPath: yarn-4.9.0.cjs\n"),
+            ("yarn@1.22.22", "project/.yarnrc", "yarn-path \"yarn-4.9.0.cjs\"\n"),
+            ("yarn@4.9.0", "home/.yarnrc.yml", "yarnPath: yarn-1.22.22.cjs\n"),
+            // Code that can change the settings of pnpm
+            ("pnpm@11.0.0", "project/.pnpmfile.cjs", "module.exports.hooks = { updateConfig };"),
+            ("pnpm@11.0.0", "project/.pnpmfile.mjs", "export { hooks } from './hooks.mjs';"),
+            ("pnpm@11.0.0", "project/pnpm-workspace.yaml", "configDependencies: {}\n"),
+            (
+                "pnpm@10.0.0",
+                "project/package.json",
+                r#"{ "packageManager": "pnpm@10.0.0", "pnpm": { "configDependencies": {} } }"#,
+            ),
+            ("pnpm@11.0.0", "home/pnpm/config.yaml", "globalPnpmfile: ~/hooks.cjs\n"),
+            ("pnpm@10.0.0", "project/.npmrc", "pnpmfile=hooks.cjs\n"),
             ("npm@11.0.0", "project/package.json", "{"),
         ] {
             let project = Fixture::new(package_manager);
@@ -593,6 +745,7 @@ mod tests {
             ("PNPM_CONFIG_WORKSPACE_DIR", "/other"),
             ("YARN_RC_FILENAME", ".other.yml"),
             ("DESTDIR", "/other"),
+            ("PNPM_CONFIG_PNPMFILE", "hooks.cjs"),
         ] {
             let project = Fixture::new("pnpm@11.0.0");
             assert_eq!(project.fingerprint_with(name, value), None, "{name}");
@@ -602,6 +755,8 @@ mod tests {
         let project = Fixture::new("pnpm@11.0.0");
         let workspace = "registry: https://a.example/\noverrides:\n  react: $react\n";
         project.write("project/pnpm-workspace.yaml", workspace);
+        assert!(project.fingerprint().is_some());
+        project.write("project/.pnpmfile.cjs", "module.exports.hooks = { readPackage };");
         assert!(project.fingerprint().is_some());
     }
 }

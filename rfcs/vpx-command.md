@@ -191,7 +191,13 @@ On Windows, `vpx.exe` is a trampoline executable (consistent with existing `node
 The answers follow [Nub](https://nubjs.com/docs/nubx):
 
 - `yes` counts for this package from the same registry for one day. A name without a version tracks `latest`, which may be new code after that. `<CACHE>/vpx-download.json` keeps the answers, so a deleted cache only causes a new question.
-- The key of an answer has the name and a digest of everything that can decide the registry: the package manager with its version, all its environment variables (such as `NPM_CONFIG_*` and `PNPM_CONFIG_*`), and the registry settings in its config files, also in the files that a variable or another file selects. The digest hides credentials. Another digest can still mean the same registry, and then `vpx` asks once more. If the registry depends on something else, `vpx` asks each time: a config file uses an environment variable that `vpx` cannot resolve, or the global npmrc of a Node.js installation has a registry, and only that npm knows if it applies.
+- The key of an answer has the name and a digest of everything that can decide the registry: the package manager with its version, all its environment variables (such as `NPM_CONFIG_*` and `PNPM_CONFIG_*`), and the registry settings in its config files, also in the files that a variable or another file selects. The digest hides credentials. Another digest can still mean the same registry, and then `vpx` asks once more.
+- Which file of a project applies depends on its workspaces and nested projects, and each package manager has its own rules for that. So if a project sets a registry, the digest also has the current directory and what these rules use, such as the `workspaces` of each `package.json` and each `pnpm-workspace.yaml` above it. The answer then counts only in this directory, until the workspace changes.
+- If the registry depends on something else, `vpx` asks each time:
+  - A config file uses an environment variable that `vpx` cannot resolve.
+  - The global npmrc of a Node.js installation has a registry, and only that npm knows if it applies.
+  - `yarnPath` can select another Yarn release. Yarn Classic downloads with `npx`, which reads other files than `yarn dlx`.
+  - A pnpmfile or a config dependency can change the settings of pnpm.
 - `never` saves `deny`.
 - No answer allows every package. If `vpx` offered `always`, users would choose it to avoid the next question, and then a mistyped name would run again. Users who want this can write `allow` in the file.
 
