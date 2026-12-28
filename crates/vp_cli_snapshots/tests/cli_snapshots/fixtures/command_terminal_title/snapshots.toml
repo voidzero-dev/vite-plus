@@ -34,3 +34,10 @@ requires = ["bash"]
 skip-platforms = ["windows"]
 comment = "A background job leaves the title to the command in the foreground."
 steps = [["vpt", "print-titles", "--", "bash", "-c", "set -m; vp build apps/web & wait $!"]]
+
+[[case]]
+name = "print_titles_hangup"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "A step that takes too long stops `vpt print-titles`. Its command then ends too and keeps no port."
+steps = [["node", "hangup.mjs"]]

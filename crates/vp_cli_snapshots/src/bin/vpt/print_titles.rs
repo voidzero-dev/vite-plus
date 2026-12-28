@@ -6,6 +6,7 @@ use std::{
 };
 
 use nix::{
+    fcntl::{FcntlArg, FdFlag, fcntl},
     libc,
     pty::openpty,
     sys::signal::{Signal, kill},
@@ -37,6 +38,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let [program, args @ ..] = command else { return Err("missing command".into()) };
 
     let pty = openpty(None, None)?;
+    // The terminal hangs up, and the command ends, only when no process has the master open.
+    // The command must not inherit it, because the runner can stop this helper at any time.
+    fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
     let mut command = Command::new(program);
     command
         .args(args)
