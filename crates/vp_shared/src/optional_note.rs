@@ -80,13 +80,23 @@ impl Surroundings {
 }
 
 /// Whether the arguments of a tool ask for less output, or for output that a program reads.
-/// For commands whose arguments the tool parses, so `vp` has only the raw list.
+/// For commands whose arguments the tool parses, so `vp` has only the raw list: everything
+/// after the command, as the local CLI receives it.
 #[must_use]
 pub fn requests_quiet_output(command: &str, args: &[String]) -> bool {
+    // The local CLI consumes a leading `--` of these commands, so the tool still reads the
+    // options after it. `vp dev`, `vp build` and `vp preview` pass it to Vite.
+    let args = match (command, args) {
+        ("lint" | "fmt" | "format" | "test" | "pack", [first, rest @ ..]) if first == "--" => rest,
+        _ => args,
+    };
     args.iter().take_while(|arg| *arg != "--").enumerate().any(|(index, arg)| {
         let (name, inline) =
             arg.split_once('=').map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
+        let value = || inline.or_else(|| args.get(index + 1).map(String::as_str));
         match (command, name) {
+            // Vitest also accepts the value as the next argument.
+            ("test", "--silent") => !matches!(value(), Some("false" | "no")),
             (_, "--json" | "--quiet" | "--silent") => inline != Some("false"),
             ("lint", "--format" | "--print-config" | "--lsp") => true,
             // Oxlint also accepts `-fjson`.
@@ -94,8 +104,7 @@ pub fn requests_quiet_output(command: &str, args: &[String]) -> bool {
             ("fmt" | "format", "--list-different" | "--lsp" | "--stdin-filepath") => true,
             // `--format` selects the module format in `vp pack`.
             ("dev" | "build" | "preview" | "pack", "-l" | "--logLevel" | "--log-level") => {
-                let level = inline.or_else(|| args.get(index + 1).map(String::as_str));
-                matches!(level, Some("warn" | "error" | "silent"))
+                matches!(value(), Some("warn" | "error" | "silent"))
             }
             _ => false,
         }
@@ -148,7 +157,12 @@ mod tests {
             (&["run", "--json"], true),
             (&["test", "--silent"], true),
             (&["test", "--silent=passed-only"], true),
+            (&["test", "--silent", "passed-only"], true),
+            (&["test", "--silent", "--run"], true),
             (&["test", "--silent=false"], false),
+            (&["test", "--silent=no"], false),
+            (&["test", "run", "--silent", "false"], false),
+            (&["test", "--silent", "no"], false),
             (&["lint", "--fix", "src"], false),
             (&["lint", "-f", "json"], true),
             (&["lint", "-fjson"], true),
@@ -164,7 +178,18 @@ mod tests {
             (&["build", "--logLevel", "error"], true),
             (&["preview", "--logLevel=warn"], true),
             (&["build", "--logLevel"], false),
-            (&["test", "--", "--silent"], false),
+            // The local CLI consumes the first `--`, and the tool reads the next one.
+            (&["lint", "--", "--format", "json", "src"], true),
+            (&["fmt", "--", "--list-different", "src"], true),
+            (&["format", "--", "--list-different"], true),
+            (&["test", "--", "--silent"], true),
+            (&["pack", "--", "--logLevel", "error"], true),
+            (&["lint", "--", "--", "--format"], false),
+            (&["lint", "src", "--", "--format"], false),
+            (&["test", "--", "--", "--silent"], false),
+            // Vite receives the first `--` too.
+            (&["build", "--", "--logLevel", "error"], false),
+            (&["check", "--", "--quiet"], false),
         ] {
             let rest = args[1..].iter().map(ToString::to_string).collect::<Vec<_>>();
             assert_eq!(requests_quiet_output(args[0], &rest), expected, "vp {}", args.join(" "));

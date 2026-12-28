@@ -66,6 +66,13 @@ Found 0 warnings and 0 errors.
 Finished in <duration> on 1 file with <n> rules using <n> threads.
 ```
 
+## `vp fmt -- --list-different src`
+
+The same after a leading --, which `pnpm run` keeps and the local CLI consumes.
+
+```
+```
+
 ## `vp pack --logLevel silent`
 
 No note with the log level silent.
