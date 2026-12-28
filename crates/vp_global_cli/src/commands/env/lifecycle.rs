@@ -1,12 +1,13 @@
-use std::{path::PathBuf, process::ExitStatus};
+use std::{collections::BTreeSet, path::PathBuf, process::ExitStatus};
 
 use vp_pm_cli::{download_package_manager_for_cwd, resolve_package_manager_version_for_cwd};
-use vt_path::AbsolutePathBuf;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
     config,
     list::package_manager_version_dirs,
     package_manager,
+    package_metadata::PackageMetadata,
     spec::{EnvScope, EnvSpecs},
 };
 use crate::{cli::exit_status, error::Error};
@@ -115,15 +116,13 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
     let home = vp_shared::EnvConfig::get().dirs.data.clone();
     // One package-manager version can have several registry, pinned and legacy installs.
     let mut targets: Vec<(String, Vec<PathBuf>)> = Vec::new();
-    if let Some(version) = node {
-        targets.push((
-            format!("Node.js v{version}"),
-            vec![
-                vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, &version)
-                    .install_dir
-                    .into_path_buf(),
-            ],
-        ));
+    let mut npm_packages = BTreeSet::new();
+    if let Some(version) = &node {
+        let install_dir =
+            vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version)
+                .install_dir;
+        npm_packages = npm_packages_in(&install_dir).await;
+        targets.push((format!("Node.js v{version}"), vec![install_dir.into_path_buf()]));
     }
     if let Some((kind, version)) = package_manager {
         let family = home.join("package_manager").join(kind.to_string());
@@ -145,7 +144,64 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
         }
         vp_shared::output::print_stdout_line(format_args!("Uninstalled {label}"));
     }
+    if !npm_packages.is_empty() {
+        let names = npm_packages.into_iter().collect::<Vec<_>>().join(", ");
+        vp_shared::output::warn(&format!(
+            "This also removed the global packages that `npm install -g` installed on this version: {names}."
+        ));
+    }
+    if let Some(version) = node {
+        warn_packages_on(&version).await;
+    }
     Ok(ExitStatus::default())
+}
+
+/// The packages that `npm install -g` installed in the directory of a Node.js version. This
+/// reads the directory, because Vite+ has no record of a package without a linked binary.
+async fn npm_packages_in(install_dir: &AbsolutePath) -> BTreeSet<String> {
+    let modules = config::get_node_modules_dir(install_dir, "");
+    let mut packages = BTreeSet::new();
+    for name in directory_names(&modules).await {
+        if name.starts_with('@') {
+            let scoped = directory_names(&modules.join(&name)).await;
+            packages.extend(scoped.into_iter().map(|package| format!("{name}/{package}")));
+        } else if !name.starts_with('.') && !matches!(name.as_str(), "npm" | "corepack") {
+            // Node.js contains npm, and before version 25 also Corepack.
+            packages.insert(name);
+        }
+    }
+    packages
+}
+
+async fn directory_names(directory: &AbsolutePath) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Ok(mut entries) = tokio::fs::read_dir(directory).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    names
+}
+
+/// Name the global packages that run on the removed Node.js version, because they
+/// install it again.
+async fn warn_packages_on(version: &str) {
+    let packages: Vec<_> = PackageMetadata::list_all()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|package| package.platform.node == version)
+        .map(|package| format!("  {}@{}\n", package.name, package.version))
+        .collect();
+    if !packages.is_empty() {
+        vp_shared::output::warn(&format!(
+            "These global packages still use Node.js v{version} and will install it again when you run them:\n\
+             {}\
+             To use another version, reinstall them with:\n  \
+             vp install -g --node <version> <package or source>",
+            packages.concat()
+        ));
+    }
 }
 
 #[cfg(test)]

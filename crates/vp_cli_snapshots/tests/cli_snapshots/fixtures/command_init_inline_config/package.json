@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "fmt:init": "vp -C . fmt --init"
+    "fmt:init": "vp -C . fmt --init",
+    "lint:init": "vp lint --init"
   }
 }

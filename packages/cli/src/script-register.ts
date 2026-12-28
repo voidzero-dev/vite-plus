@@ -8,9 +8,10 @@
  * loader, where the hooks decide each file's module format.
  */
 
-import { registerOffThread } from '../../../oxc-node/packages/core/loader.mjs';
-import { canRegisterSyncHooks, loaderOptions } from './script-hooks.ts';
+import { canRegisterSyncHooks } from './script-hooks-support.ts';
 
 if (!canRegisterSyncHooks(process.versions.node)) {
-  registerOffThread(loaderOptions());
+  // Only here: the in-thread hooks do not need these files, which take 2 to 3 ms to load.
+  const { registerOffThreadHooks } = await import('./script-register-off-thread.ts');
+  registerOffThreadHooks();
 }
