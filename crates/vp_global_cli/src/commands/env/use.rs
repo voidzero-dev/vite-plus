@@ -17,7 +17,7 @@ use vt_path::AbsolutePathBuf;
 
 use super::{
     config::{self, VERSION_ENV_VAR},
-    exit_status, package_manager,
+    ensure_managed_command_allowed, exit_status, package_manager,
     spec::{EnvScope, EnvSpecs},
 };
 use crate::{
@@ -137,6 +137,8 @@ pub async fn execute(
         return Ok(ExitStatus::default());
     }
 
+    // Before any output: the shell wrapper evaluates the stdout of this command.
+    ensure_managed_command_allowed("vp env use")?;
     let (scope, specs) = EnvSpecs::parse_requests(&requests)?;
     let uses_project_environment = specs.node.is_none() && specs.package_manager.is_none();
     let provider = vp_js_runtime::NodeProvider::new();

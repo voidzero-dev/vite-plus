@@ -4,7 +4,7 @@ use vp_pm_cli::{download_package_manager_for_cwd, resolve_package_manager_versio
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
-    config,
+    config, ensure_managed_command_allowed,
     list::package_manager_version_dirs,
     package_manager,
     package_metadata::PackageMetadata,
@@ -28,6 +28,7 @@ pub(crate) async fn install(
     cwd: AbsolutePathBuf,
     requests: Vec<String>,
 ) -> Result<ExitStatus, Error> {
+    ensure_managed_command_allowed("vp env install")?;
     let (scope, specs) = EnvSpecs::parse_requests(&requests)?;
     let mut status = ExitStatus::default();
 

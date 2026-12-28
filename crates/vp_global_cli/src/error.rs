@@ -76,6 +76,14 @@ pub enum Error {
     )]
     SystemToolManagedInstall { tool: Str, path: Str },
 
+    /// `VP_ENV_FORBIDDEN=1` rejects a command that only applies to managed
+    /// Node.js or package managers.
+    #[error(
+        "{var}=1: Vite+ does not manage Node.js or package managers, so `{command}` is not available",
+        var = vp_shared::env_vars::VP_ENV_FORBIDDEN
+    )]
+    ManagedCommandForbidden { command: Str },
+
     #[error("{0}")]
     Setup(#[from] vp_setup::error::Error),
 

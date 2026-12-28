@@ -17,8 +17,8 @@ use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
 use vt_path::AbsolutePath;
 
 use super::{
-    config, package_manager as package_manager_resolution, read_tool_version,
-    spec::parse_package_manager_spec_with_hash,
+    config, ensure_managed_command_allowed, package_manager as package_manager_resolution,
+    read_tool_version, spec::parse_package_manager_spec_with_hash,
 };
 use crate::{
     cli::exit_status,
@@ -56,6 +56,7 @@ pub async fn execute(
         .or_else(|| npm_version.map(|version| format!("npm@{version}")));
 
     if node_version.is_some() || package_manager.is_some() {
+        ensure_managed_command_allowed("vp env exec --node|--npm|--package-manager")?;
         // The flags of a direct pnpm command decide which pnpm version runs
         // it, and `--dir` names the project that declares the version. An
         // explicit package manager reads neither.

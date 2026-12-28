@@ -1,0 +1,199 @@
+# env_forbidden_rejects_managed_commands
+
+VP_ENV_FORBIDDEN=1 rejects the `vp env` commands that only apply to managed Node.js or package managers, before they change a setting. The forms that display or clear a setting still run.
+
+## `vpt write-file $VP_HOME/config.json '{"nodeShimMode":"system_first"}'`
+
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env use 22.0.0`
+
+A session override would select a managed Node.js.
+
+**Exit code:** 1
+
+```
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env use` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env use`
+
+So would the project version.
+
+**Exit code:** 1
+
+```
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env use` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env install 22.0.0`
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env install` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env list-remote`
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env list-remote` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env default 22.0.0`
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env default <version>` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env default pnpm@10.0.0`
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env default <version>` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env default system pnpm@10.0.0`
+
+The default `system` alone is accepted, but the pnpm version is not.
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env default <version>` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env pin 22.0.0`
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env pin <version>` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env exec --node 22.0.0 node --version`
+
+**Exit code:** 1
+
+```
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env exec --node|--npm|--package-manager` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env exec --npm 11.0.0 npm --version`
+
+**Exit code:** 1
+
+```
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env exec --node|--npm|--package-manager` is not available
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env exec --package-manager pnpm@10.0.0 pnpm --version`
+
+**Exit code:** 1
+
+```
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env exec --node|--npm|--package-manager` is not available
+```
+
+## `vpt print-file $VP_HOME/config.json`
+
+`default` did not write config.json.
+
+```
+{"nodeShimMode":"system_first"}
+```
+
+## `vpt stat-file $VP_HOME/.session-node-version --assert missing`
+
+`use` wrote no session override.
+
+```
+<home>/.vite-plus/.session-node-version: missing
+```
+
+## `vpt print-file .node-version`
+
+`pin` kept the project version.
+
+```
+20.20.2
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env default node`
+
+A component without a version displays its default.
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+No default Node.js version configured.
+  Run 'vp env default <version>' to set a default.
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env default pnpm`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+Default pnpm version: not configured
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env default --unset`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+Cleared selected environment defaults.
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env pin`
+
+Without a version, the pin is displayed.
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+Pinned version: 20.20.2
+  Source: <workspace>/.node-version
+
+No package manager pinned.
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env pin --unpin`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+✓ Removed .node-version from <workspace>
+No package.json found at package.json. No changes made.
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env use --unset`
+
+```
+Reverted selected components to project environment resolution
+```
+
+## `VP_ENV_FORBIDDEN=true VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env use 22.0.0 --no-install`
+
+Only the exact value 1 rejects the command.
+
+```
+Using Node.js <version> (resolved from 22.0.0)
+```

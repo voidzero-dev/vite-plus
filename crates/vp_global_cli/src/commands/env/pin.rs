@@ -19,7 +19,7 @@ use vt_path::AbsolutePathBuf;
 
 use super::{
     config::{get_config_path, load_config, resolve_project_version_source, resolve_version_alias},
-    package_manager,
+    ensure_managed_command_allowed, package_manager,
     spec::{EnvScope, EnvSpecs},
 };
 use crate::{cli::PinTarget, error::Error};
@@ -57,6 +57,7 @@ pub async fn execute(
         return show_package_manager_pin(&cwd).await;
     }
 
+    ensure_managed_command_allowed("vp env pin <version>")?;
     let mut specs = EnvSpecs::parse(&specs)?;
     let package_manager_root = if specs.package_manager.is_some() {
         workspace_root(&cwd)?.ok_or_else(|| {
@@ -1427,29 +1428,37 @@ mod tests {
 
     #[tokio::test]
     async fn package_manager_pin_with_sri_can_be_read_back() {
-        vp_shared::EnvConfig::scoped_async(|_| async {
-            for manifest in ["{}", r#"{"packageManager":"pnpm@10.17.0"}"#] {
-                let temp_dir = TempDir::new().unwrap();
-                let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-                let path = cwd.join("package.json");
-                tokio::fs::write(&path, manifest).await.unwrap();
-                let pin = |hash: &str| {
-                    let specs = vec![format!("pnpm@10.18.0+{hash}")];
-                    execute(cwd.clone(), specs, false, true, true, None)
-                };
+        let home = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, Some(home.path().as_os_str())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
+            |_| async {
+                for manifest in ["{}", r#"{"packageManager":"pnpm@10.17.0"}"#] {
+                    let temp_dir = TempDir::new().unwrap();
+                    let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+                    let path = cwd.join("package.json");
+                    tokio::fs::write(&path, manifest).await.unwrap();
+                    let pin = |hash: &str| {
+                        let specs = vec![format!("pnpm@10.18.0+{hash}")];
+                        execute(cwd.clone(), specs, false, true, true, None)
+                    };
 
-                for invalid in ["sha512-!!", "sha512-", "sha512.", "sha512.!!", "sha512.abc "] {
-                    assert!(pin(invalid).await.is_err(), "{invalid}");
+                    for invalid in ["sha512-!!", "sha512-", "sha512.", "sha512.!!", "sha512.abc "] {
+                        assert!(pin(invalid).await.is_err(), "{invalid}");
+                    }
+                    assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), manifest);
+
+                    pin("sha512-+/8=").await.unwrap();
+                    let pinned = vp_pm_cli::resolve_package_manager_from_package_json(&cwd)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(pinned.version, "10.18.0");
+                    assert_eq!(pinned.hash.as_deref(), Some("sha512.fbff"));
                 }
-                assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), manifest);
-
-                pin("sha512-+/8=").await.unwrap();
-                let pinned =
-                    vp_pm_cli::resolve_package_manager_from_package_json(&cwd).unwrap().unwrap();
-                assert_eq!(pinned.version, "10.18.0");
-                assert_eq!(pinned.hash.as_deref(), Some("sha512.fbff"));
-            }
-        })
+            },
+        )
         .await;
     }
 
