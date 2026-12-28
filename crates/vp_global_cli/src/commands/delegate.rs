@@ -43,7 +43,7 @@ pub async fn execute_app(
     let forwarded = if command == "dev" {
         command
     } else {
-        script_note::print(raw_subcommand.or(Some(command)), &cwd);
+        script_note::print(raw_subcommand.or(Some(command)), args, &cwd);
         "" // The local CLI must not repeat this note.
     };
     let target = vp_app_target::resolve_app_target(command, &cwd)

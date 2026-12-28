@@ -4,36 +4,26 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { SLOW_CONFIG_NOTE_ENV } from '../slow-config-note.ts';
 
-const stdin = vi.hoisted(() => ({ isTTY: true }));
+const shouldPrintTip = vi.hoisted(() => vi.fn<(command: string, args: Array<string>) => boolean>());
 
-vi.mock('../../binding/index.js', () => ({ shouldPrintVitePlusHeader: () => true }));
-vi.mock('node:tty', () => ({ isatty: () => stdin.isTTY }));
+vi.mock('../../binding/index.js', () => ({ shouldPrintTip }));
 
 const file = path.resolve('vite.config.ts');
-const stderrIsTTY = Object.getOwnPropertyDescriptor(process.stderr, 'isTTY');
 let now = 0;
 let notes: Array<string> = [];
 
 beforeEach(() => {
   now = 0;
   notes = [];
-  stdin.isTTY = true;
+  shouldPrintTip.mockReset().mockReturnValue(true);
   vi.resetModules();
   vi.spyOn(performance, 'now').mockImplementation(() => now);
-  for (const name of ['CI', 'VP_CLI_TEST', 'VP_RUN', SLOW_CONFIG_NOTE_ENV]) {
-    vi.stubEnv(name, undefined);
-  }
-  Object.defineProperty(process.stderr, 'isTTY', { configurable: true, value: true });
+  vi.stubEnv(SLOW_CONFIG_NOTE_ENV, undefined);
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  if (stderrIsTTY) {
-    Object.defineProperty(process.stderr, 'isTTY', stderrIsTTY);
-  } else {
-    Reflect.deleteProperty(process.stderr, 'isTTY');
-  }
 });
 
 /** Load the module as a new process would, and collect what it prints on exit. */
@@ -141,46 +131,19 @@ it('follows the log level that vp pack reports', async () => {
   expect(tool.exit()).toHaveLength(1);
 });
 
-it.each([
-  ['dev'],
-  ['build'],
-  ['test'],
-  ['lint', '--format', 'json'],
-  ['lint', '--format=json'],
-  ['lint', '-f=json'],
-  ['lint', '--print-config'],
-  ['lint', '--silent'],
-  ['fmt', '--list-different'],
-  ['run', '--json'],
-  ['staged', '--quiet'],
-])('stays quiet for vp %s %s', async (...args) => {
+it.each(['dev', 'build', 'test'])('stays quiet for vp %s', async (command) => {
   const cli = await start();
-  expect(cli.initSlowConfigNote(args)).toEqual({});
+  expect(cli.initSlowConfigNote([command])).toEqual({});
   await cli.load(file, 1000);
   expect(cli.exit()).toEqual([]);
 });
 
-it('treats --format of vp pack as the module format', async () => {
+it('asks the shared rules for optional notes', async () => {
+  shouldPrintTip.mockReturnValue(false);
   const cli = await start();
-  expect(cli.initSlowConfigNote(['pack', '--format', 'esm'])).toEqual({
-    [SLOW_CONFIG_NOTE_ENV]: '1',
-  });
+  expect(cli.initSlowConfigNote(['lint', '--format', 'json'])).toEqual({});
+  expect(shouldPrintTip).toHaveBeenLastCalledWith('lint', ['--format', 'json']);
+  cli.initSlowConfigNote(['check']);
+  await cli.load(file, 1000);
+  expect(cli.exit()).toEqual([]);
 });
-
-it.each(['CI', 'VP_CLI_TEST', 'VP_RUN', 'a pipe for stdin', 'a pipe for stderr'])(
-  'stays quiet with %s',
-  async (reason) => {
-    if (reason === 'a pipe for stdin') {
-      stdin.isTTY = false;
-    } else if (reason === 'a pipe for stderr') {
-      Object.defineProperty(process.stderr, 'isTTY', { configurable: true, value: undefined });
-    } else {
-      vi.stubEnv(reason, '1');
-    }
-    const cli = await start();
-    expect(cli.initSlowConfigNote(['lint'])).toEqual({});
-    cli.initSlowConfigNote(['check']);
-    await cli.load(file, 1000);
-    expect(cli.exit()).toEqual([]);
-  },
-);

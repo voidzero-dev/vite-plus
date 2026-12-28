@@ -140,10 +140,7 @@ fn now_secs() -> u64 {
 }
 
 fn checks_disabled() -> bool {
-    std::env::var_os("VP_NO_UPDATE_CHECK").is_some()
-        || vp_shared::EnvConfig::get().is_ci
-        || std::env::var_os("VP_CLI_TEST").is_some()
-        || crate::homebrew::owns_current_exe()
+    std::env::var_os("VP_NO_UPDATE_CHECK").is_some() || crate::homebrew::owns_current_exe()
 }
 
 fn should_check(cache: Option<&UpgradeCheckCache>, current_version: &str, now: u64) -> bool {
@@ -326,13 +323,14 @@ pub fn display_cached_upgrade_notice() {
 }
 
 /// Whether a foreground command may run the upgrade check and display its cached notice.
-/// Returns `false` for commands excluded by design, quiet modes, and
-/// machine-readable output flags (--silent, -s, --json, --parseable, --format json).
 pub fn should_run_for_command(args: &crate::cli::Args) -> bool {
-    if !cfg!(test) && !vp_shared::is_stderr_terminal() {
-        return false;
-    }
+    let quiet =
+        args.command.as_ref().is_some_and(crate::cli::Commands::is_quiet_or_machine_readable);
+    vp_shared::OptionalNote::Tip.should_print(quiet) && command_allows_notice(args)
+}
 
+/// Returns `false` for commands excluded by design.
+fn command_allows_notice(args: &crate::cli::Args) -> bool {
     if args.version {
         return false;
     }
@@ -348,8 +346,7 @@ pub fn should_run_for_command(args: &crate::cli::Args) -> bool {
         // or reap the check's helper process.
         #[cfg(unix)]
         Some(cmd) if cmd.runs_until_stopped() => false,
-        Some(cmd) => !cmd.is_quiet_or_machine_readable(),
-        None => true,
+        _ => true,
     }
 }
 
@@ -493,7 +490,7 @@ mod tests {
     }
 
     fn with_env_vars_cleared<F: FnOnce()>(f: F) {
-        temp_env::with_vars_unset(["CI", "VP_CLI_TEST", "VP_NO_UPDATE_CHECK"], f);
+        temp_env::with_var_unset("VP_NO_UPDATE_CHECK", f);
     }
 
     #[test]
@@ -627,34 +624,38 @@ mod tests {
     }
 
     #[test]
-    fn should_run_for_command_skips_excluded_and_machine_readable_commands() {
-        for (args, expected) in [
-            (&["build"][..], true),
-            (&["test"], true),
-            (&["pack"], true),
-            (&["test", "--mode", "dev"], true),
-            (&["test", "run", "watch"], true),
-            (&["pack", "--no-watch"], true),
+    fn skips_excluded_and_quiet_commands() {
+        for (args, allowed, quiet) in [
+            (&["build"][..], true, false),
+            (&["test"], true, false),
+            (&["pack"], true, false),
+            (&["test", "--mode", "dev"], true, false),
+            (&["test", "run", "watch"], true, false),
+            (&["pack", "--no-watch"], true, false),
             // On Unix, a server or a watcher replaces the launcher.
-            (&["dev"], cfg!(windows)),
-            (&["preview"], cfg!(windows)),
-            (&["build", "--watch"], cfg!(windows)),
-            (&["test", "watch"], cfg!(windows)),
-            (&["pack", "--watch"], cfg!(windows)),
-            (&["upgrade"], false),
-            (&["install", "--silent"], false),
-            (&["dlx", "-s", "pkg"], false),
-            (&["why", "lodash", "--json"], false),
-            (&["why", "lodash", "--parseable"], false),
-            (&["outdated", "--format", "json"], false),
-            (&["pm", "list", "--parseable"], false),
-            (&["pm", "list", "--json"], false),
-            (&["env", "current", "--json"], false),
-            (&["outdated"], true),
+            (&["dev"], cfg!(windows), false),
+            (&["preview"], cfg!(windows), false),
+            (&["build", "--watch"], cfg!(windows), false),
+            (&["test", "watch"], cfg!(windows), false),
+            (&["pack", "--watch"], cfg!(windows), false),
+            (&["upgrade"], false, false),
+            (&["install", "--silent"], true, true),
+            (&["dlx", "-s", "pkg"], true, true),
+            (&["why", "lodash", "--json"], true, true),
+            (&["why", "lodash", "--parseable"], true, true),
+            (&["outdated", "--format", "json"], true, true),
+            (&["pm", "list", "--parseable"], true, true),
+            (&["pm", "list", "--json"], true, true),
+            (&["env", "current", "--json"], true, true),
+            (&["outdated"], true, false),
+            (&["test", "--silent"], true, true),
+            (&["build", "--logLevel", "error"], true, true),
         ] {
+            let parsed = parse_args(args);
+            assert_eq!(command_allows_notice(&parsed), allowed, "vp {}", args.join(" "));
             assert_eq!(
-                should_run_for_command(&parse_args(args)),
-                expected,
+                parsed.command.unwrap().is_quiet_or_machine_readable(),
+                quiet,
                 "vp {}",
                 args.join(" ")
             );
@@ -679,11 +680,9 @@ mod tests {
             }
         });
 
-        let vars: [(&'static str, Option<&OsStr>); 5] = [
+        let vars: [(&'static str, Option<&OsStr>); 3] = [
             (vp_shared::env_vars::VP_HOME, Some(home.path().as_os_str())),
             (vp_shared::env_vars::NPM_CONFIG_REGISTRY, Some(OsStr::new(&registry))),
-            ("CI", None),
-            ("VP_CLI_TEST", None),
             ("VP_NO_UPDATE_CHECK", None),
         ];
         vp_shared::EnvConfig::with_vars_async(vars, |_| async {
