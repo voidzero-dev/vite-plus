@@ -37,6 +37,7 @@ import {
   createEsmViteConfig,
   createToolRunCheck,
   findFormatDifference,
+  findKeptEslintCommands,
   findRulesBeyondOxlint,
   findUnsupportedTypes,
   getWorkspaceProjectPaths,
@@ -342,8 +343,11 @@ export async function migratePrettierToOxfmt(
     );
   }
   const eslintMigrated = options?.eslintMigrated ?? options?.report?.eslintMigrated;
-  // The ESLint migration only leaves such rules if it keeps ESLint for them.
-  const keepsEslint = !eslintMigrated || findRulesBeyondOxlint(workspace).length > 0;
+  // The ESLint migration only leaves such rules and commands if it keeps ESLint for them.
+  const keepsEslint =
+    !eslintMigrated ||
+    findRulesBeyondOxlint(workspace).length > 0 ||
+    findKeptEslintCommands(workspace).length > 0;
   const eslintUsesPrettier = keepsEslint && isPrettierUsedByEslint(projectPath, packages);
   const keepPrettier = eslintUsesPrettier || keptCommands.length > 0;
   if (eslintUsesPrettier) {

@@ -904,15 +904,18 @@ export default defineConfig({ run: { tasks: { format: { command } } } });
     expect(keepsEslint(workspace())).toBe(false);
   });
 
-  it('keeps ESLint again for a staged rule that an earlier run kept', () => {
-    const config = `{ lint: { rules: {} }, staged: { '*.json': 'eslint --fix' } }`;
+  it.each([
+    ['*.json', 'eslint --fix', 'does not support *.json files'],
+    ['*.ts', 'npx eslint --fix', 'does not automatically replace eslint in this command'],
+  ])('keeps ESLint again for the staged rule %j: %j', (pattern, command, reason) => {
+    const config = `{ lint: { rules: {} }, staged: { '${pattern}': '${command}' } }`;
     write('vite.config.ts', EDITABLE.replace('{}', config));
     const report = createMigrationReport();
 
     expect(keepsEslint(workspace(), report)).toBe(true);
 
     expect(report.warnings).toEqual([
-      'Kept eslint and its config for vite.config.ts staged "*.json", because vp lint does not support *.json files.',
+      `Kept eslint and its config for vite.config.ts staged "${pattern}", because vp lint ${reason}.`,
     ]);
   });
 

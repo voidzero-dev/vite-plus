@@ -34,6 +34,7 @@ import {
   canAddConfigBlock,
   collectConfigFiles,
   collectInstallDependencyNames,
+  createToolRunCheck,
   findKeptOxcTools,
   getWorkspaceProjectPaths,
   hasOnlyInjectedDefaults,
@@ -59,6 +60,7 @@ import {
   getMigrationToolCommand,
   readCommandRecords,
   readPackageJsonIfExists,
+  recordCommands,
   removeMigratedConfigFile,
   removeReplacedDevDependency,
   resolveMigrationToolSpec,
@@ -239,14 +241,17 @@ export function keepsEslint(
     return false;
   }
   if (hasConfigBlock(viteConfigPath, 'lint')) {
-    // An earlier run already converted the config and kept ESLint for these rules.
-    const rules = hasOnlyInjectedDefaults(viteConfigPath, 'lint')
-      ? []
-      : findRulesBeyondOxlint(workspace);
-    for (const { name, types } of rules) {
-      warnKeptEslint(name, types, report);
+    if (hasOnlyInjectedDefaults(viteConfigPath, 'lint')) {
+      return false;
     }
-    return rules.length > 0;
+    // An earlier run already converted the config and kept ESLint for these rules and commands.
+    const rules = findRulesBeyondOxlint(workspace);
+    for (const { name, types } of rules) {
+      warnUnsupportedTypes(name, types, report);
+    }
+    const commands = findKeptEslintCommands(workspace);
+    warnKeptCommands(commands, report);
+    return rules.length > 0 || commands.length > 0;
   }
   if (canAddConfigBlock(viteConfigPath, 'lint')) {
     return false;
@@ -269,7 +274,8 @@ export async function migrateEslintToOxlint(
   const workspace = { rootDir: projectPath, packages };
   const stagedRules = findRulesBeyondOxlint(workspace);
   const keptTypes = await findTypesInEslintConfig(stagedRules, workspace);
-  const keepEslint = keptTypes.size > 0;
+  const keptCommands = findKeptEslintCommands(workspace);
+  const keepEslint = keptTypes.size > 0 || keptCommands.length > 0;
 
   // Steps 1-2: Only run @oxlint/migrate if there's an eslint config at root
   if (eslintConfigFile) {
@@ -356,9 +362,10 @@ export async function migrateEslintToOxlint(
   for (const rule of stagedRules) {
     const types = rule.types.filter((type) => keptTypes.has(type));
     if (types.length > 0) {
-      warnKeptEslint(rule.name, types, options?.report);
+      warnUnsupportedTypes(rule.name, types, options?.report);
     }
   }
+  warnKeptCommands(keptCommands, options?.report);
   if (!keepEslint) {
     for (const target of cleanupTargets) {
       deleteEslintConfigFiles(target, options?.report, options?.silent);
@@ -1044,11 +1051,17 @@ interface StagedEslintRule {
 
 type Workspace = Parameters<typeof getWorkspaceProjectPaths>[0];
 
-const warnKeptEslint = (name: string, types: Array<string>, report?: MigrationReport) =>
-  warnMigration(
-    `Kept eslint and its config for ${name}, because vp lint does not support ${types.join(', ')} files.`,
-    report,
-  );
+const warnKeptEslint = (name: string, reason: string, report?: MigrationReport) =>
+  warnMigration(`Kept eslint and its config for ${name}, because vp lint ${reason}.`, report);
+
+const warnUnsupportedTypes = (name: string, types: Array<string>, report?: MigrationReport) =>
+  warnKeptEslint(name, `does not support ${types.join(', ')} files`, report);
+
+function warnKeptCommands(names: Array<string>, report?: MigrationReport): void {
+  for (const name of names) {
+    warnKeptEslint(name, 'does not automatically replace eslint in this command', report);
+  }
+}
 
 /** Read the `staged` rules in the Vite config, where migration moves the lint-staged rules. */
 function readStagedBlock(dir: string) {
@@ -1058,10 +1071,29 @@ function readStagedBlock(dir: string) {
   return isPlainRecord(staged) ? [{ file, field: 'staged' as const, record: staged }] : [];
 }
 
+function readEslintRecords(workspace: Workspace) {
+  const dirs = getWorkspaceProjectPaths(workspace);
+  return [...dirs.flatMap(readCommandRecords), ...dirs.flatMap(readStagedBlock)];
+}
+
+/** The names of the commands that still run ESLint after the rewrite, such as `npx eslint .`. */
+export function findKeptEslintCommands(workspace: Workspace): Array<string> {
+  const runsEslint = createToolRunCheck(getWorkspaceProjectPaths(workspace), 'eslint');
+  return readEslintRecords(workspace).flatMap(({ record, ...source }) => {
+    const rewrite = (serialized: string) => rewriteEslint(serialized, source.field !== 'scripts');
+    return Object.keys(record)
+      .filter((key) =>
+        recordCommands({ [key]: record[key] }).some((command) =>
+          runsEslint(rewriteScriptMap({ command }, rewrite)?.command ?? command, source.file),
+        ),
+      )
+      .map((key) => commandName(source, key, workspace.rootDir));
+  });
+}
+
 /** Find the lint-staged rules that run ESLint on file types that Oxlint does not support. */
 export function findRulesBeyondOxlint(workspace: Workspace): Array<StagedEslintRule> {
-  const dirs = getWorkspaceProjectPaths(workspace);
-  return [...dirs.flatMap(readCommandRecords), ...dirs.flatMap(readStagedBlock)]
+  return readEslintRecords(workspace)
     .filter(({ field }) => field !== 'scripts')
     .flatMap(({ record, ...source }) =>
       Object.entries(record).flatMap(([pattern, commands]) => {

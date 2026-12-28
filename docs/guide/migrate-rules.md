@@ -571,7 +571,7 @@ A lint-staged rule can name a file type that Oxlint or Oxfmt does not support, s
 
 Migration keeps `prettier` or `eslint` and its config for the commands that stay, and the report lists them.
 
-This includes a `prettier` command that a package manager starts, such as `npx prettier` or `pnpm exec prettier`, because migration does not rewrite it. `bunx prettier` is the exception. To use Oxfmt there too, write the command as `vp fmt`, then remove `prettier` and its config.
+This includes a `prettier` or `eslint` command that a package manager starts, such as `npx prettier` or `pnpm exec eslint`, because migration does not rewrite it. `bunx` is the exception. To use Oxfmt or Oxlint there too, write the command as `vp fmt` or `vp lint`, then remove the old tool and its config.
 
 `vp pack` has no `--config` option. When a `tsdown` command names the default config file, `tsdown.config.*`, the first migration of a project removes `-c` or `--config` and uses `vp pack`. Every `package.json` script command that still has the option keeps running `tsdown`, even when another command in the same script moves to `vp pack`, and the package keeps its `tsdown` devDependency. This happens when a command names another config file, is inside a quoted string, or runs behind `env`, `pnpm exec`, or `npx`.
 

@@ -9,15 +9,17 @@ VITE+ - The Unified Toolchain for the Web
 
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
-• 4 config updates applied
+• 3 config updates applied
 • ESLint rules migrated to Oxlint
 ! Warnings:
-  - Migration removed eslint, but these files still use it: package.json. Use `vp lint` in them instead, or install eslint again.
+  - Kept eslint and its config for package.json scripts "lint", because vp lint does not automatically replace eslint in this command.
+  - Kept eslint and its config for package.json scripts "lint:fix", because vp lint does not automatically replace eslint in this command.
+  - Kept eslint and its config for package.json scripts "lint:cross-env-npx", because vp lint does not automatically replace eslint in this command.
 ```
 
 ## `vpt print-file package.json`
 
-check eslint removed, bare, bunx and cross-env-launched eslint rewritten, npx/pnpm exec and eslint as a cross-env argument unchanged
+check eslint kept, bare, bunx and cross-env-launched eslint rewritten, npx/pnpm exec and eslint as a cross-env argument unchanged
 
 ```
 {
@@ -36,6 +38,7 @@ check eslint removed, bare, bunx and cross-env-launched eslint rewritten, npx/pn
     "prepare": "vp config"
   },
   "devDependencies": {
+    "eslint": "^9.0.0",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   }
@@ -54,10 +57,10 @@ overrides:
   vite@*: 'catalog:'
 ```
 
-## `vpt stat-file eslint.config.mjs --assert-not file`
+## `vpt stat-file eslint.config.mjs --assert file`
 
-check eslint config is removed
+check eslint config is kept for the unchanged commands
 
 ```
-eslint.config.mjs: missing
+eslint.config.mjs: file
 ```
