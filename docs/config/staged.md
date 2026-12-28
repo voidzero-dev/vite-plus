@@ -56,10 +56,10 @@ export default defineConfig({
 });
 ```
 
-The commands of an array run in order. After `vp check --fix` has fixed the staged files, the function gets their paths and returns the next command. `vp check` without paths checks the whole project. If the function returns an empty array, nothing else runs.
+`vp staged` calls the function with the paths of the staged files before it runs any command. The files are not fixed yet at that point, so make the decision from the paths. The returned command runs after `vp check --fix` succeeds. `vp check` without paths checks the whole project. If the function returns an empty array, nothing else runs.
 
 Adjust the pattern to your project, for example to your lockfile. Also add the files that `vite.config.ts` imports, such as a file with shared lint rules.
 
 - Do not add `--fix` to the second command. It would also change files that you did not stage, and `vp staged` would add all changes in these files to the commit.
-- The second command reads the working tree. An error in an unstaged change therefore stops the commit too. Run `vp staged --hide-unstaged` in the hook to leave out unstaged changes. Untracked files are still checked.
+- The second command reads the working tree. By default, `vp staged` hides unstaged changes only in files that also have staged changes. An error in an unstaged change to any other tracked file therefore stops the commit. Run `vp staged --hide-unstaged` in the hook to hide these changes too. Untracked files are still checked.
 - `vp staged` does not list deleted files, so the function does not see a deleted `tsconfig.json`. Run `vp check` in CI to cover every case.
