@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import type { ResolveFnOutput } from 'node:module';
 import Module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -419,6 +427,19 @@ describe('script hooks', () => {
       expect(loadOxcNode()[name]('./value', context, nextResolve)).toMatchObject(found);
       expect(nextResolve).toHaveBeenCalledTimes(calls);
     }
+  });
+
+  it('finds the file of a `require()` in TypeScript by path', () => {
+    // The temporary directory can be behind a symbolic link, or have a short name on Windows.
+    const root = realpathSync.native(project({ 'package.json': '{}', 'value.ts': 'export {};\n' }));
+    const resolve = (specifier: string) =>
+      loadOxcNode().resolveForRequire(root, path.join(root, 'main.ts'), specifier, [
+        'node',
+        'require',
+      ]);
+    expect(resolve('./value.js')).toBe(path.join(root, 'value.ts'));
+    expect(resolve('./missing')).toBeNull();
+    expect(resolve('node:fs')).toBeNull();
   });
 
   it('maps oxc-node runtime helpers to @oxc-project/runtime', () => {

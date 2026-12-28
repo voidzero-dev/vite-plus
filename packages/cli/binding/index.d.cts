@@ -5178,6 +5178,13 @@ export declare namespace oxcNode {
     ) => LoadFnOutput | Promise<LoadFnOutput>,
     helperModuleName?: string | undefined | null,
   ): LoadFnOutput | Promise<LoadFnOutput>;
+  /** The path of the file that `createResolve` finds, for `require()`. */
+  export function resolveForRequire(
+    cwd: string,
+    parent: string,
+    specifier: string,
+    conditions: Array<string>,
+  ): string | null;
   /**
    * Turn the expansion of `import.meta.glob` on or off for this thread; oxc-node's default
    * is off.
