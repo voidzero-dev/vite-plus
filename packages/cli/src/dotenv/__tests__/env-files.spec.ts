@@ -14,6 +14,7 @@ import {
   localEnvFiles,
   possibleEnvironmentFiles,
   readEnvFiles,
+  selectsEnvironment,
   withoutSourceLines,
 } from '../env-files.ts';
 import type { LoadedEnvGraph } from '../integration.ts';
@@ -543,6 +544,59 @@ describe('examplesInUse', () => {
     write({ '.env.schema': '', '.env': 'APP_ENV=a\n' });
     fs.symlinkSync('.env', path.join(dir, '.env.default'));
     expect(inUse('.env.schema', '.env')).toEqual([]);
+  });
+});
+
+/** Whether a `@currentEnv` always selects the environment of the schema in `dir`. */
+function selects() {
+  return selectsEnvironment([{ file: path.join(dir, '.env.schema'), directory: dir }]);
+}
+
+describe('selectsEnvironment', () => {
+  const SELECTOR = '# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=dev\nPORT=1\n';
+
+  beforeEach(() => {
+    write({ '.env.schema': 'PORT=\n', '.env.production': 'PORT=80\n' });
+    fs.mkdirSync(path.join(dir, 'shared'));
+  });
+
+  it.each(['.env.schema', '.env', '.env.local'])('finds the `@currentEnv` in %s', (name) => {
+    expect(selects()).toBe(false);
+    write({ [name]: SELECTOR });
+    expect(selects()).toBe(true);
+  });
+
+  it.each([
+    ['.env', 'shared/.env.schema'],
+    ['.env.local', 'shared/.env'],
+    ['.env.schema', 'shared/.env.local'],
+  ])('finds the one that an import in %s brings from %s', (name, imported) => {
+    write({ [imported]: SELECTOR, [name]: '# @import(./shared/)\n# ---\n' });
+    expect(selects()).toBe(true);
+    write({ [name]: '# @import(./shared/, pick=[APP_ENV])\n# ---\n' });
+    expect(selects()).toBe(true);
+    write({ [name]: '# @import(./shared/, pick=[PORT])\n# ---\n' });
+    expect(selects()).toBe(false);
+  });
+
+  it('leaves out a file that varlock does not load each time', () => {
+    // varlock loads this one only for its own environment.
+    write({ '.env.production': SELECTOR });
+    expect(selects()).toBe(false);
+    write({ '.env': `# @disable\n${SELECTOR}` });
+    expect(selects()).toBe(false);
+  });
+
+  it('leaves out the env files next to a schema that varlock loads alone', () => {
+    write({ '.env': SELECTOR });
+    const file = path.join(dir, '.env.schema');
+    expect(selectsEnvironment([{ file, directory: undefined }])).toBe(false);
+  });
+
+  it('ends for files that import each other', () => {
+    write({ '.env': '# @import(./shared/)\n# ---\n' });
+    write({ 'shared/.env': '# @import(../)\n# ---\n' });
+    expect(selects()).toBe(false);
   });
 });
 

@@ -254,6 +254,12 @@ describe('migrateVarlockToVitePlus', () => {
     write('.env.schema', '# @import(./shared/, pick=[APP_ENV])\n# ---\nPORT=3000\n');
     write('vite.config.ts', VITE_CONFIG);
     expect(migrate()).toEqual([]);
+
+    // Also the one of an env file that varlock always loads.
+    write('.env.schema', '# @defaultSensitive=false\n# ---\nAPP_ENV=\n');
+    write('.env', '# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=dev\n');
+    write('vite.config.ts', VITE_CONFIG);
+    expect(migrate()).toEqual([]);
   });
 
   it('removes the plugin and the integration, and keeps varlock and the schema', () => {

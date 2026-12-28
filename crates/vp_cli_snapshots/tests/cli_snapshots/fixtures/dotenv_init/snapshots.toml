@@ -228,6 +228,10 @@ steps = [
   { argv = ["vp", "dotenv", "init"], comment = "varlock would replace env.d.ts, and items are public by default" },
   { argv = ["vpt", "print-file", "env.d.ts"], comment = "unchanged" },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "unchanged" },
+  { argv = ["vpt", "write-file", ".env", "# @currentEnv=$APP_ENV\n# ---\n\nAPP_ENV=development\nVITE_API_URL=https://api.example.com\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "`.env` selects the environment, so no note says that the Vite mode does" },
+  { argv = ["vpt", "rm", ".env.schema"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "also for a new schema" },
 ]
 
 [[case]]

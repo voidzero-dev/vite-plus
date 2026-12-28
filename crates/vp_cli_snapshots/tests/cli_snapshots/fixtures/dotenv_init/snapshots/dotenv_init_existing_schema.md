@@ -112,3 +112,40 @@ export default defineConfig({
   },
 });
 ```
+
+## `vpt write-file .env '# @currentEnv=$APP_ENV
+# ---
+
+APP_ENV=development
+VITE_API_URL=https://api.example.com
+'`
+
+
+## `vp dotenv init`
+
+`.env` selects the environment, so no note says that the Vite mode does
+
+```
+pass: Kept .env.schema
+warn: env.d.ts is your own file, but .env.schema writes the types to it, so varlock replaces it each time it generates them. Change the `path` of `@generateTsTypes(...)` to env.varlock.d.ts, then run `vp dotenv init` again.
+warn: Each item of .env.schema without `@sensitive` is public (`@defaultSensitive=false`), so client code can read it. To make only `VITE_*` items public, set `@defaultSensitive=inferFromPrefix('VITE_')`.
+```
+
+## `vpt rm .env.schema`
+
+
+## `vp dotenv init`
+
+also for a new schema
+
+```
+pass: Created .env.schema with 3 items from .env, .env.production, and the source code
+  public           VITE_API_URL, NODE_ENV
+  public, dynamic  APP_ENV
+  changed          env.varlock.d.ts, tsconfig.app.json, vite.config.ts
+Server code reads public dynamic items at run time. Client code cannot read them.
+Kept your env.d.ts: varlock writes the types to env.varlock.d.ts.
+warn: varlock does not take VITE_API_URL from .env.production, as Vite does in the mode `production`, so the app gets another value now.
+pass: Found no errors in 3 config items (2 have a value), loaded from .env.schema, .env
+Review .env.schema. Items without a value there are optional. Mark those that the app needs `@required`, so that `vp dotenv check` finds a missing value.
+```

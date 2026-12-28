@@ -435,31 +435,39 @@ export function possibleEnvironmentFiles(entries: ReadonlyArray<PossibleEntry>):
 }
 
 /**
- * Whether `@currentEnv` always selects the environment of `entries`: in one of the schemas,
- * or in an import that has the variable of the decorator.
+ * Whether `@currentEnv` always selects the environment of `entries`: in one of the schemas, in
+ * a `.env` or `.env.local` next to it, or in an import that has the variable of the decorator.
+ * varlock then ignores its `--env` option, and the Vite mode has no effect.
  */
 export function selectsEnvironment(entries: ReadonlyArray<SchemaEntry>): boolean {
   const selects = (
-    file: string,
+    { file, directory }: SchemaEntry,
     alwaysHas: (name: string) => boolean,
     importedBy: ReadonlyArray<string>,
   ): boolean => {
-    const schema = schemaText(file) ?? '';
-    if (importedBy.includes(realPath(file)) || isDisabled(schema)) {
-      return false;
-    }
-    if (setsCurrentEnv(schema) && alwaysHas(currentEnvVariable(schema) ?? '')) {
-      return true;
-    }
-    return possibleImports(schema).some((entry) =>
-      selects(
-        importedEntry(file, entry.path).file,
-        (name) => alwaysHas(name) && entry.alwaysHas(name),
-        [...importedBy, realPath(file)],
-      ),
-    );
+    // The files of an environment come too late: varlock has selected it by then.
+    const envFiles =
+      directory === undefined
+        ? []
+        : ['.env', '.env.local'].map((name) => path.join(directory, name));
+    return [file, ...envFiles].some((source) => {
+      const schema = schemaText(source) ?? '';
+      if (importedBy.includes(realPath(source)) || isDisabled(schema)) {
+        return false;
+      }
+      if (setsCurrentEnv(schema) && alwaysHas(currentEnvVariable(schema) ?? '')) {
+        return true;
+      }
+      return possibleImports(schema).some((entry) =>
+        selects(
+          importedEntry(source, entry.path),
+          (name) => alwaysHas(name) && entry.alwaysHas(name),
+          [...importedBy, realPath(source)],
+        ),
+      );
+    });
   };
-  return entries.some(({ file }) => selects(file, () => true, []));
+  return entries.some((entry) => selects(entry, () => true, []));
 }
 
 /** An env file that stays on this machine. */

@@ -22,6 +22,7 @@ import {
   findEnvFiles,
   possibleFiles,
   readEnvFiles,
+  selectsEnvironment,
   withoutSourceLines,
 } from './env-files.ts';
 import { parseEnvGraph } from './env-graph.ts';
@@ -82,7 +83,6 @@ import {
   importDecorator,
   importsSchema,
   isPublicByDefault,
-  setsCurrentEnv,
   typesDecorator,
   withoutViteDecorators,
 } from './schema-header.ts';
@@ -726,10 +726,10 @@ function reportUnknownApps(context: InitContext): void {
   }
 }
 
-/** The note about the env files of an environment, when the schema does not select one. */
-function selectionNote(files: EnvFiles, schema: string, clientApp: boolean): Array<string> {
+/** The note about the env files of an environment, when no `@currentEnv` selects one. */
+function selectionNote(cwd: string, files: EnvFiles, clientApp: boolean): Array<string> {
   const names = environmentsOf(files).map((environment) => `.env.${environment}`);
-  return setsCurrentEnv(schema) ? [] : environmentNote(names, clientApp);
+  return selectsEnvironment(schemaEntries(cwd)) ? [] : environmentNote(names, clientApp);
 }
 
 const REPLACES_FILES = 'varlock would replace your files';
@@ -870,7 +870,7 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
     const example = inUse.find(({ name }) => name === exampleFile);
     report.notes.push(exampleFileNote(exampleFile, example));
   }
-  report.notes.push(...selectionNote(files, schema, clientApp));
+  report.notes.push(...selectionNote(cwd, files, clientApp));
   if (inCode !== undefined && keys.length === 0) {
     reportUnknownApps(context);
   }
@@ -1003,7 +1003,7 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
   }
   checkGit(context, files);
   reportUnloaded(context, unloaded);
-  report.notes.push(...selectionNote(files, schema, clientApp));
+  report.notes.push(...selectionNote(cwd, files, clientApp));
   const hasSetUp = [context.project, ...context.apps].some(
     ({ directory }) => typesFilesFor(context, typesFiles, directory).length > 0,
   );
