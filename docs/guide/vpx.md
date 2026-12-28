@@ -22,7 +22,7 @@ The other commands give stricter control over where a binary comes from:
 vpx [options] <pkg[@version]> [args...]
 ```
 
-`vpx` looks for the binary in local `node_modules/.bin` directories, Vite+-managed global packages, and the system `PATH`, in that order. If none has it, `vpx` [asks before it downloads the package](#download-confirmation) and runs it via `vp dlx`. With `pkg@version`, `--package/-p`, or `--shell-mode`, it runs via `vp dlx` directly.
+`vpx` looks for the binary in local `node_modules/.bin` directories, Vite+-managed global packages, and the system `PATH`, in that order. If none has it, but the package is installed and has a single command, `vpx` runs that command: `vpx typescript` runs `tsc`. If the package is not installed, `vpx` [asks before it downloads the package](#download-confirmation) and runs it via `vp dlx`. With `pkg@version`, `--package/-p`, or `--shell-mode`, it runs via `vp dlx` directly.
 
 ### Options
 
@@ -66,7 +66,7 @@ In CI, or without a terminal, `vpx` fails instead of asking. To download there, 
 vpx -y cowsay hello
 ```
 
-`vp dlx`, `pkg@version`, `--package/-p`, and `--shell-mode` do not need a confirmation.
+`vp dlx`, `pkg@version`, a local package (`./tool` or `file:./tool`), `--package/-p`, and `--shell-mode` do not need a confirmation.
 
 To change the default, set `vpxDownload` in `config.json`, in the [config directory of Vite+](/guide/global-cli#vp-home):
 

@@ -364,7 +364,10 @@ function isScript(token: string, cwd: string): boolean {
 }
 
 function isExplicitPath(token: string): boolean {
-  if (token.startsWith('./') || token.startsWith('../') || token.startsWith('/')) {
+  if (
+    ['.', '..'].includes(token) ||
+    ['./', '../', '/'].some((prefix) => token.startsWith(prefix))
+  ) {
     return true;
   }
   return (
@@ -448,7 +451,8 @@ export function canExecDirectly(file: string): boolean {
 
 /**
  * Whether a package spec names a version, as in `eslint@9` or `@vue/cli@5`. An `@` in an
- * explicit path, as in `./@scope/deploy.sh`, is part of the path.
+ * explicit path, as in `./@scope/deploy.sh`, is part of the path. A `file:` spec names its
+ * source, as a version does.
  */
 export function hasVersionSpec(spec: string): boolean {
   if (isExplicitPath(spec)) {
@@ -458,7 +462,7 @@ export function hasVersionSpec(spec: string): boolean {
     const slash = spec.indexOf('/');
     return slash !== -1 && spec.slice(slash + 1).includes('@');
   }
-  return spec.includes('@');
+  return spec.startsWith('file:') || spec.includes('@');
 }
 
 /**

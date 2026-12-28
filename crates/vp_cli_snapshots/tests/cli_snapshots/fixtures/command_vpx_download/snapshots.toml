@@ -52,6 +52,39 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_runs_installed_package_offline"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "A package can have a command with another name, as typescript has tsc. In CI and offline, vpx runs it if the package is installed."
+env = { CI = "true", npm_config_offline = "true" }
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "node_modules/.bin", "node_modules/fake-typescript", "node_modules/fake-tools", "src"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/fake-typescript/package.json", '{ "name": "fake-typescript", "bin": { "fake-tsc": "tsc.sh" } }'], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/fake-tools/package.json", '{ "name": "fake-tools", "bin": { "fake-a": "a.sh", "fake-b": "b.sh" } }'], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/.bin/fake-tsc", "#!/bin/sh\necho \"fake-tsc: $*\"\nexit 3\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "node_modules/.bin/fake-tsc"], snapshot = false },
+  { argv = ["vpx", "fake-typescript", "a", "--help"], comment = "Arguments belong to the binary; exit code 3 propagates", continue-on-failure = true },
+  { argv = ["vpx", "fake-typescript", "b"], cwd = "src", comment = "The package is found from a subdirectory", continue-on-failure = true },
+  { argv = ["vpx", "fake-tools"], comment = "With several binaries, the user has to choose", continue-on-failure = true },
+  { argv = ["vpx", "vp-test-echo"], comment = "A package that is not installed is still refused", continue-on-failure = true },
+]
+
+[[case]]
+name = "vpx_runs_local_package_directory_offline"
+vp = "global"
+local-registry = true
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+comment = "A path to a local package names what to run, so vpx neither asks nor refuses. npm runs it offline."
+env = { CI = "true", npm_config_offline = "true" }
+steps = [
+  { argv = ["vpt", "mkdir", "npm-project/no-package"], snapshot = false },
+  { argv = ["vpx", "./tool", "a"], cwd = "npm-project" },
+  { argv = ["vpx", "file:./tool", "b"], cwd = "npm-project" },
+  { argv = ["vpx", ".", "c"], cwd = "npm-project" },
+  { argv = ["vpx", "."], cwd = "npm-project/no-package", comment = "Not a package directory", continue-on-failure = true },
+]
+
+[[case]]
 name = "local_vpx_downloads_with_yes"
 vp = "local"
 local-registry = true

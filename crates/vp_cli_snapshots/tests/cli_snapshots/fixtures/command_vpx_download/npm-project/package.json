@@ -1,0 +1,7 @@
+{
+  "name": "npm-project",
+  "version": "1.0.0",
+  "private": true,
+  "bin": "cli.js",
+  "packageManager": "npm@10.9.4"
+}

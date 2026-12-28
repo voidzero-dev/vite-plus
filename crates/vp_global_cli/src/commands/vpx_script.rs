@@ -393,7 +393,11 @@ fn is_script(token: &str, cwd: &AbsolutePath) -> Result<bool, ScriptError> {
 }
 
 pub fn is_explicit_path(token: &str) -> bool {
-    if token.starts_with("./") || token.starts_with("../") || token.starts_with('/') {
+    if matches!(token, "." | "..")
+        || token.starts_with("./")
+        || token.starts_with("../")
+        || token.starts_with('/')
+    {
         return true;
     }
     if cfg!(windows) {

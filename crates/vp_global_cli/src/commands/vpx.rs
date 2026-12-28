@@ -5,7 +5,8 @@
 //! 1. Local `node_modules/.bin` (walk up from cwd)
 //! 2. Global vp packages (installed via `vp install -g`)
 //! 3. System PATH (excluding vite-plus bin directory)
-//! 4. Remote download via `vp dlx`, if the user allows it (see [`super::vpx_download`])
+//! 4. An installed package whose command has another name (`tsc` of `typescript`)
+//! 5. Remote download via `vp dlx`, if the user allows it (see [`super::vpx_download`])
 //!
 //! A version (`vpx eslint@9`), `--package`, or `--shell-mode` asks for a download, so it
 //! goes to `vp dlx` directly. `--yes` still prefers an installed binary.
@@ -20,7 +21,13 @@ use vp_shared::{PrependOptions, ToolPathEnv, exit_code_from_status, output};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{vpx_download, vpx_script};
-use crate::{commands::env::config, shim::dispatch};
+use crate::{
+    commands::{
+        env::{config, package_metadata::validate_package_name},
+        global::install::extract_binaries,
+    },
+    shim::dispatch,
+};
 
 /// Parsed vpx flags.
 #[derive(Debug, Default)]
@@ -169,15 +176,7 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
         // 1. Try local node_modules/.bin
         if !is_path && let Some(local_bin) = find_local_binary(cwd, &cmd_name) {
             tracing::debug!("vpx: found local binary at {}", local_bin.as_path().display());
-            let child_env = match tool_env(cwd) {
-                Ok(env) => env,
-                Err(error) => {
-                    output::error(&format!("vpx: {error}"));
-                    return 1;
-                }
-            };
-            let cmd_args: Vec<String> = positional[1..].to_vec();
-            return crate::shim::exec::exec_tool(&local_bin, &cmd_args, child_env);
+            return execute_binary(&local_bin, &positional[1..], cwd);
         }
 
         // 2. Try global vp packages
@@ -208,15 +207,25 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
         }
         if let Some(path_bin) = path_bin {
             tracing::debug!("vpx: found on PATH at {}", path_bin.as_path().display());
-            let child_env = match tool_env(cwd) {
-                Ok(env) => env,
-                Err(error) => {
-                    output::error(&format!("vpx: {error}"));
-                    return 1;
+            return execute_binary(&path_bin, &positional[1..], cwd);
+        }
+
+        // 4. Try an installed package whose command has another name
+        match find_installed_package(cwd, cmd_spec) {
+            Some(InstalledPackage::Binary(bin)) => {
+                tracing::debug!("vpx: found package binary at {}", bin.as_path().display());
+                return execute_binary(&bin, &positional[1..], cwd);
+            }
+            Some(InstalledPackage::NoSingleBinary(names)) if !flags.yes => {
+                output::error(&format!(
+                    "vpx: '{cmd_spec}' is installed, but it has no binary with that name"
+                ));
+                if !names.is_empty() {
+                    output::note(&format!("Run one of its binaries: {}", names.join(", ")));
                 }
-            };
-            let cmd_args: Vec<String> = positional[1..].to_vec();
-            return crate::shim::exec::exec_tool(&path_bin, &cmd_args, child_env);
+                return 1;
+            }
+            _ => {}
         }
 
         // A path to a package directory names its source, as a version does.
@@ -232,7 +241,7 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
         }
     }
 
-    // 4. Fall back to dlx (remote download)
+    // 5. Fall back to dlx (remote download)
     let dlx = vp_pm_cli::PackageManagerCommand::dlx(
         flags.packages,
         flags.shell_mode,
@@ -276,6 +285,17 @@ async fn find_global_binary(cmd: &str) -> Option<GlobalBinary> {
         node_version: metadata.platform.node.clone(),
         path,
     })
+}
+
+/// Execute a binary that is not managed by vp, with the tools of the project on `PATH`.
+fn execute_binary(bin: &AbsolutePath, args: &[String], cwd: &AbsolutePath) -> i32 {
+    match tool_env(cwd) {
+        Ok(env) => crate::shim::exec::exec_tool(bin, args, env),
+        Err(error) => {
+            output::error(&format!("vpx: {error}"));
+            1
+        }
+    }
 }
 
 /// Execute a globally installed binary.
@@ -441,14 +461,56 @@ pub fn find_local_binary(cwd: &AbsolutePath, cmd: &str) -> Option<AbsolutePathBu
     }
 }
 
+/// What the package that `vpx <name>` names can run.
+#[derive(Debug, PartialEq, Eq)]
+enum InstalledPackage {
+    Binary(AbsolutePathBuf),
+    /// Its binaries, if it does not have exactly one
+    NoSingleBinary(Vec<String>),
+}
+
+/// Find the package `name` in the nearest `node_modules` from `cwd` up that has it.
+///
+/// Like `npm exec`, use its binary only if there is no choice: it has one, several names
+/// for the same file, or one with the name of the package without its scope.
+fn find_installed_package(cwd: &AbsolutePath, name: &str) -> Option<InstalledPackage> {
+    validate_package_name(name).ok()?;
+    let mut current = cwd;
+    loop {
+        let package_dir = current.join("node_modules").join(name);
+        if let Ok(manifest) = std::fs::read(package_dir.join("package.json").as_path()) {
+            let manifest = serde_json::from_slice(&manifest).ok()?;
+            let bins = extract_binaries(&manifest, &package_dir);
+            let unscoped = name.rsplit('/').next().unwrap_or(name);
+            let bin = match bins.as_slice() {
+                [first, rest @ ..] if rest.iter().all(|bin| bin.path == first.path) => Some(first),
+                _ => bins.iter().find(|bin| bin.name == unscoped),
+            };
+            return match bin {
+                Some(bin) => find_local_binary(current, &bin.name).map(InstalledPackage::Binary),
+                None => Some(InstalledPackage::NoSingleBinary(
+                    bins.into_iter().map(|bin| bin.name).collect(),
+                )),
+            };
+        }
+        match current.parent() {
+            Some(parent) if parent != current => current = parent,
+            _ => return None,
+        }
+    }
+}
+
 /// Check if a package spec includes a version (e.g., `eslint@9`).
 ///
 /// Scoped packages like `@vue/cli` are not version specs, but
 /// `@vue/cli@5.0.0` is. An `@` in an explicit path, as in `./@scope/deploy.sh`, is part
-/// of the path.
+/// of the path. A `file:` spec names its source, as a version does.
 pub fn has_version_spec(spec: &str) -> bool {
     if vpx_script::is_explicit_path(spec) {
         return false;
+    }
+    if spec.starts_with("file:") {
+        return true;
     }
     if spec.starts_with('@') {
         // Scoped package: @scope/pkg@version
@@ -907,6 +969,58 @@ mod tests {
 
         let result = find_local_binary(&temp_path, "playwright");
         assert!(result.is_none());
+    }
+
+    // =========================================================================
+    // find_installed_package tests
+    // =========================================================================
+
+    #[test]
+    fn finds_the_only_binary_of_an_installed_package() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        let app = root.join("packages").join("app");
+        let bin_dir = root.join("node_modules").join(".bin");
+        for dir in [&app, &bin_dir] {
+            std::fs::create_dir_all(dir.as_path()).unwrap();
+        }
+        let file_name =
+            |name: &str| if cfg!(windows) { format!("{name}.cmd") } else { name.to_owned() };
+        for name in ["tsc", "ng", "one", "two", "x", "y", "tool"] {
+            std::fs::write(bin_dir.join(file_name(name)).as_path(), "").unwrap();
+        }
+        for (name, bin) in [
+            ("typescript", serde_json::json!({ "tsc": "bin/tsc" })),
+            ("@angular/cli", serde_json::json!({ "ng": "bin/ng.js" })),
+            ("aliases", serde_json::json!({ "x": "cli.js", "y": "cli.js" })),
+            ("choice", serde_json::json!({ "one": "one.js", "two": "two.js" })),
+            ("@acme/tool", serde_json::json!({ "one": "one.js", "tool": "tool.js" })),
+            ("library", serde_json::Value::Null),
+            ("not-linked", serde_json::json!({ "missing": "cli.js" })),
+        ] {
+            let dir = root.join("node_modules").join(name);
+            std::fs::create_dir_all(dir.as_path()).unwrap();
+            let manifest = serde_json::json!({ "name": name, "bin": bin });
+            std::fs::write(dir.join("package.json").as_path(), manifest.to_string()).unwrap();
+        }
+
+        let binary = |name| Some(InstalledPackage::Binary(bin_dir.join(file_name(name))));
+        let no_single = |names: &[&str]| {
+            Some(InstalledPackage::NoSingleBinary(names.iter().map(ToString::to_string).collect()))
+        };
+        for (name, expected) in [
+            ("typescript", binary("tsc")),
+            ("@angular/cli", binary("ng")),
+            ("aliases", binary("x")),
+            ("choice", no_single(&["one", "two"])),
+            ("@acme/tool", binary("tool")),
+            ("library", no_single(&[])),
+            ("not-linked", None),
+            ("not-installed", None),
+            ("../node_modules/typescript", None),
+        ] {
+            assert_eq!(find_installed_package(&app, name), expected, "{name}");
+        }
     }
 
     // =========================================================================

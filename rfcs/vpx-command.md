@@ -99,13 +99,18 @@ When `vpx` is invoked:
 3. **Check system PATH** (excluding vite-plus bin directory)
    - Filters out `<BIN>/` to avoid finding vite-plus shims
    - Finds commands like `git`, `cargo`, etc. without downloading
-4. **Fall back to remote download** via `vp dlx` behavior (remote download via detected package manager), if the user allows it (see [Download Confirmation](#download-confirmation))
+4. **Check installed packages** (walk up from cwd looking for `node_modules/<cmd>/package.json`)
+   - The command can have another name than its package: `typescript` has `tsc`
+   - Like `npm exec`, runs the binary if there is no choice: the package has one, several names for the same file, or one with the name of the package without its scope
+   - Otherwise fails and lists the binaries, unless `--yes` is used
+5. **Fall back to remote download** via `vp dlx` behavior (remote download via detected package manager), if the user allows it (see [Download Confirmation](#download-confirmation))
 
 Before executing any found binary, `vpx` prepends all `node_modules/.bin` directories (from cwd upward) to PATH so that sub-processes also resolve local binaries first.
 
 ### Special Cases
 
 - When a version is specified (e.g., `vpx eslint@9`), local/global/PATH lookup is skipped — always use remote
+- A `file:` spec (e.g., `vpx file:./tool`) and a path to a package directory (e.g., `vpx ./tool` or `vpx .`) name their source, so they skip the lookup too
 - When only a package name is specified without a version (e.g., `vpx eslint`), prefer local if available
 - Shell mode (`-c`) skips local/global/PATH lookup and delegates directly to `vp dlx`
 - `--package` flag skips local/global/PATH lookup and delegates directly to `vp dlx`
@@ -188,7 +193,7 @@ The answers follow [Nub](https://nubjs.com/docs/nubx):
 
 `--yes` skips the question and the setting, like `npx --yes`, and counts as a `yes`. An installed binary still runs first. The error names `vpx -y <pkg>`. A saved `yes` does not count in CI or without a terminal, so the result there does not depend on earlier runs.
 
-A version, `--package`, `--shell-mode`, and a path to a package directory name what to run, so they go to `vp dlx` without a question. The project-local `vpx` bin never downloads a package by name without `--yes`, so the setting does not apply to it.
+A version, `--package`, `--shell-mode`, a path to a package directory (also `.`), and a `file:` spec name what to run, so they go to `vp dlx` without a question. The project-local `vpx` bin never downloads a package by name without `--yes`, so the setting does not apply to it.
 
 ## Design Decisions
 

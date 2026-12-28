@@ -124,7 +124,10 @@
     { "spec": "./deploy.sh", "versioned": false, "command": "./deploy.sh" },
     { "spec": "./@scope/deploy.sh", "versioned": false, "command": "./@scope/deploy.sh" },
     { "spec": "../app@2/deploy.sh", "versioned": false, "command": "../app@2/deploy.sh" },
-    { "spec": "/opt/@scope/deploy", "versioned": false, "command": "/opt/@scope/deploy" }
+    { "spec": "/opt/@scope/deploy", "versioned": false, "command": "/opt/@scope/deploy" },
+    { "spec": ".", "versioned": false, "command": "." },
+    { "spec": "..", "versioned": false, "command": ".." },
+    { "spec": "file:./tool", "versioned": true, "command": "file:./tool" }
   ],
   "explicitPrograms": [
     {
@@ -149,6 +152,18 @@
       "files": { "tools/package.json": "{}" },
       "token": "./tools",
       "expect": "ok"
+    },
+    {
+      "name": "the current directory",
+      "files": { "package.json": "{}" },
+      "token": ".",
+      "expect": "ok"
+    },
+    {
+      "name": "the current directory without a package.json",
+      "files": { "src/.keep": "" },
+      "token": ".",
+      "expect": { "error": "'.' is a directory without a package.json" }
     },
     {
       "name": "a directory without a package.json",
