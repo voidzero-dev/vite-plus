@@ -1,5 +1,6 @@
 use std::{path::PathBuf, process::ExitStatus};
 
+use vp_cli_help::error::format_command_args;
 use vp_pm_cli::{download_package_manager_for_cwd, resolve_package_manager_version_for_cwd};
 use vt_path::AbsolutePathBuf;
 
@@ -7,6 +8,7 @@ use super::{
     config,
     list::package_manager_version_dirs,
     package_manager,
+    package_metadata::PackageMetadata,
     spec::{EnvScope, EnvSpecs},
 };
 use crate::{cli::exit_status, error::Error};
@@ -115,11 +117,11 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
     let home = vp_shared::EnvConfig::get().dirs.data.clone();
     // One package-manager version can have several registry, pinned and legacy installs.
     let mut targets: Vec<(String, Vec<PathBuf>)> = Vec::new();
-    if let Some(version) = node {
+    if let Some(version) = &node {
         targets.push((
             format!("Node.js v{version}"),
             vec![
-                vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, &version)
+                vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version)
                     .install_dir
                     .into_path_buf(),
             ],
@@ -145,7 +147,61 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
         }
         vp_shared::output::print_stdout_line(format_args!("Uninstalled {label}"));
     }
+    if let Some(version) = node {
+        warn_packages_on(&version).await;
+    }
     Ok(ExitStatus::default())
+}
+
+/// Name the global packages that run on the removed Node.js version, because they
+/// install it again.
+async fn warn_packages_on(version: &str) {
+    let packages: Vec<_> = PackageMetadata::list_all()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|package| package.platform.node == version)
+        .collect();
+    if packages.is_empty() {
+        return;
+    }
+
+    let mut lines = vec![format!(
+        "These global packages still use Node.js v{version} and will install it again when you run them:"
+    )];
+    lines.extend(packages.iter().map(|package| format!("  {}@{}", package.name, package.version)));
+
+    // An update to the same version would not move them.
+    if let Ok(target) = config::resolve_global_version().await
+        && target != version
+    {
+        let mut names = Vec::new();
+        let mut sources = Vec::new();
+        for package in &packages {
+            match package.non_registry_spec() {
+                Some(source) => sources.push(source),
+                None => names.push(package.name.clone()),
+            }
+        }
+        if !names.is_empty() {
+            names.push("--reinstall-node-mismatch".to_string());
+        }
+        let commands: Vec<_> = [names, sources]
+            .into_iter()
+            .filter(|args| !args.is_empty())
+            .filter_map(|args| {
+                let update = ["vp", "update", "-g"].map(str::to_owned);
+                format_command_args(None, &[update.to_vec(), args].concat())
+            })
+            // A command with a redacted credential would fail.
+            .filter(|command| !command.contains("***"))
+            .collect();
+        if !commands.is_empty() {
+            lines.push(format!("To move them to Node.js v{target}, run:"));
+            lines.extend(commands.iter().map(|command| format!("  {command}")));
+        }
+    }
+    vp_shared::output::warn(&lines.join("\n"));
 }
 
 #[cfg(test)]
