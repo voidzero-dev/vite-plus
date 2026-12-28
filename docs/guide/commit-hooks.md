@@ -165,6 +165,8 @@ export default defineConfig({
 
 When you opt into hooks during `vp create`, Vite+ scaffolds this configuration and the corresponding pre-commit hook. `vp migrate` adds the default only when the project has no existing hook policy.
 
+This rule checks only the staged files. To check the other files too after a change to `vite.config.ts` or a lockfile, see [Check the whole project after a config change](/config/staged#check-the-whole-project-after-a-config-change).
+
 If you [migrate from Husky](./migrate.md#git-hook-tools), copy your `lint-staged` rules into `staged` and switch the pre-commit hook to `vp staged`. Verify that `vp hooks status` reports the new hooks directory and that `git hook run pre-commit` and any other migrated hooks pass. Then remove `.husky/`, the `lint-staged` dependency, and its old configuration (`.lintstagedrc*`, `lint-staged.config.*`, or the `lint-staged` field in `package.json`).
 
 `vp staged` reads literal commands without evaluating the config when possible. For dynamic rules, it runs the config function and passes task functions to `lint-staged`. It skips Vite plugin hooks in both cases. If a plugin supplies your rules, move them to the exported [`staged` block](/config/staged). Setting `VP_SKIP_STATIC_CONFIG=1` forces config evaluation but does not enable plugin hooks.
