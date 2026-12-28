@@ -736,7 +736,7 @@ describe('appendMissingGitignorePatterns', () => {
   );
 
   it('changes no byte of the existing rules', () => {
-    // `caf\u00E9` in Latin-1, which is not UTF-8.
+    // The last rule ends with a letter in Latin-1, which is not UTF-8.
     const existing = Buffer.concat([
       Buffer.from('\uFEFF!.env.*\r\ncaf'),
       Buffer.from([0xe9]),
