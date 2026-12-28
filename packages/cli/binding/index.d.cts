@@ -4326,7 +4326,7 @@ export interface CliOptions {
   /** Read dynamic check settings without running Vite plugin hooks. */
   resolveCheckConfig: (err: Error | null, arg: JsCheckConfigContext) => Promise<string>;
   /** Evaluate the config that several tool runs of `vp check` read, and share it with them. */
-  shareNearestConfig: (err: Error | null, arg: JsNearestConfigContext) => Promise<void>;
+  shareNearestConfig: (err: Error | null, arg: JsNearestConfigContext) => Promise<undefined>;
   /** Resolve dynamic task settings through Vite. */
   resolveUniversalViteConfig: (err: Error | null, arg: string) => Promise<string>;
 }

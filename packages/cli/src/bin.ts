@@ -87,14 +87,14 @@ async function loadCliConfig(
 async function shareNearestConfig(
   err: Error | null,
   context: JsNearestConfigContext,
-): Promise<void> {
+): Promise<undefined> {
   if (err) {
     throw err;
   }
   // The tools do not get what the root config changed in `process.env`. A module that both
   // configs import can have kept it, so let the tools load the other config.
   if (checkRootChangedEnv) {
-    return;
+    return undefined;
   }
   const { loadNearestConfig } = await import('./check-package-config.ts');
   const nearest = await loadNearestConfig(context, checkRootConfig?.result.path);
@@ -104,6 +104,7 @@ async function shareNearestConfig(
     checkSnapshotFile = writeCheckSnapshot(configs, context.cwd) ?? checkSnapshotFile;
   }
   restoreBlockingStdin();
+  return undefined;
 }
 
 /**
