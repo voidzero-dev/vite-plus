@@ -1,8 +1,10 @@
 //! Show the project in the terminal title while a command runs in it.
 
 use clap::CommandFactory;
+use serde_json::Value;
 use vp_cli_help::script_note::nearest_package;
 use vp_shared::{env_vars, terminal_title};
+use vp_static_config::{FieldValue, read_static_config_entries};
 use vt_path::AbsolutePath;
 use vt_str::{Str, format};
 
@@ -30,7 +32,7 @@ fn title(directory: &AbsolutePath, args: &[String]) -> Option<Str> {
                 command_title = format!("vp run {task}");
             }
         }
-        "test" if prints_data(args) => return None,
+        "test" if prints_data(directory, args) => return None,
         _ => {}
     }
     let (_, manifest) = nearest_package(directory)?;
@@ -38,11 +40,59 @@ fn title(directory: &AbsolutePath, args: &[String]) -> Option<Str> {
     Some(format!("{name} - {command_title}"))
 }
 
-/// Whether Vitest prints data for a program. A title would be part of that data.
-fn prints_data(args: &[String]) -> bool {
-    let is_data = |reporter: &str| matches!(reporter, "json" | "junit" | "tap" | "tap-flat");
-    args.iter().any(|arg| arg == "--json" || arg.strip_prefix("--reporter=").is_some_and(is_data))
-        || args.windows(2).any(|pair| pair[0] == "--reporter" && is_data(&pair[1]))
+/// Whether Vitest prints only data for a program. A title would be part of that data.
+fn prints_data(directory: &AbsolutePath, args: &[String]) -> bool {
+    let mut reporters: Vec<Str> =
+        option_values(args, &["--reporter"]).into_iter().map(Str::from).collect();
+    if reporters.is_empty() {
+        reporters = configured_reporters(directory, args);
+    }
+    let is_data = |reporter: &Str| matches!(&**reporter, "json" | "junit" | "tap" | "tap-flat");
+    args.iter().any(|arg| arg == "--json")
+        || (!reporters.is_empty() && reporters.iter().all(is_data))
+}
+
+/// The names of the reporters in the Vitest config, if they are literals. Vitest knows other
+/// ones only after it runs the config, which is too late and too slow for a title.
+fn configured_reporters(directory: &AbsolutePath, args: &[String]) -> Vec<Str> {
+    let last = |names| option_values(args, names).pop();
+    let root = directory.join(last(&["--root", "-r"]).unwrap_or_default());
+    let config = match last(&["--config", "-c"]) {
+        Some(config) => Some(root.join(config)),
+        None => ["vitest", "vite"]
+            .iter()
+            .flat_map(|name| {
+                ["ts", "mts", "cts", "js", "mjs", "cjs"].map(|ext| format!("{name}.config.{ext}"))
+            })
+            .map(|file| root.join(file))
+            .find(|file| file.as_path().exists()),
+    };
+    let reporters = config.and_then(|config| {
+        read_static_config_entries(&config, &["test"], "reporters").remove("reporters")
+    });
+    // Each reporter is a name, or an array of a name and options.
+    match reporters {
+        Some(FieldValue::Json(Value::String(name))) => vec![name.into()],
+        Some(FieldValue::Json(Value::Array(reporters))) => reporters
+            .iter()
+            .map(|reporter| reporter.as_str().or(reporter[0].as_str()).unwrap_or_default().into())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The values of an option in `--name value` and `--name=value`.
+fn option_values<'a>(args: &'a [String], names: &[&str]) -> Vec<&'a str> {
+    let mut values = Vec::new();
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let (name, value) =
+            arg.split_once('=').map_or((arg, None), |(name, value)| (name, Some(value)));
+        if names.contains(&name) {
+            values.extend(value.or_else(|| args.next()));
+        }
+    }
+    values
 }
 
 #[cfg(test)]
@@ -59,6 +109,17 @@ mod tests {
             fs::create_dir(root.join(path)).unwrap();
             fs::write(root.join(path).join("package.json"), manifest).unwrap();
         }
+        let config =
+            |reporters| std::format!("export default {{ test: {{ reporters: {reporters} }} }}");
+        for (file, reporters) in [
+            ("vite.config.ts", "['default', ['junit', { outputFile: 'junit.xml' }]]"),
+            ("data.config.mjs", "[['json', { stdout: true }]]"),
+            ("tap/vite.config.ts", "'tap'"),
+        ] {
+            let file = root.join("web").join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, config(reporters)).unwrap();
+        }
 
         for (directory, args, expected) in [
             ("web", &["dev", "--port", "3000"][..], Some("@acme/web - vp dev")),
@@ -67,6 +128,14 @@ mod tests {
             ("web", &["test", "run", "src"], Some("@acme/web - vp test")),
             ("web", &["test", "--reporter=json"], None),
             ("web", &["test", "run", "--reporter", "junit"], None),
+            ("web", &["test", "--reporter=json", "--reporter=dot"], Some("@acme/web - vp test")),
+            ("web", &["test", "-c", "data.config.mjs"], None),
+            (
+                "web",
+                &["test", "--config=data.config.mjs", "--reporter=dot"],
+                Some("@acme/web - vp test"),
+            ),
+            ("web", &["test", "--root", "tap"], None),
             ("web", &["test", "list", "--json"], None),
             ("web", &["test", "json", "--coverage.reporter=json"], Some("@acme/web - vp test")),
             ("web", &["run"], Some("@acme/web - vp run")),
