@@ -6,6 +6,7 @@ import { readLiteralConfig } from '../binding/index.js';
 import type { ConfigEnv, UserConfig } from './index.ts';
 import { ensureVitePlusLintRuleDefaults } from './oxlint-plugin-config.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
+import { measureConfigLoad } from './slow-config-note.ts';
 import { VITE_CONFIG_FILES } from './utils/constants.ts';
 import { configLoadError } from './utils/error.ts';
 import { parseJsonObject } from './utils/json-value.ts';
@@ -150,12 +151,19 @@ export async function loadUserConfig(
       throw new Error('Config path must point to a file.');
     }
     const { loadConfigFromFile } = await import('vite');
-    const loaded = await rawConfigScope.run('metadata', () =>
-      loadConfigFromFile(
-        configEnv ?? { command: 'build', mode: 'development', isSsrBuild: false, isPreview: false },
-        file,
-        cwd,
-        'silent',
+    const loaded = await measureConfigLoad(file, () =>
+      rawConfigScope.run('metadata', () =>
+        loadConfigFromFile(
+          configEnv ?? {
+            command: 'build',
+            mode: 'development',
+            isSsrBuild: false,
+            isPreview: false,
+          },
+          file,
+          cwd,
+          'silent',
+        ),
       ),
     );
     if (!loaded) {

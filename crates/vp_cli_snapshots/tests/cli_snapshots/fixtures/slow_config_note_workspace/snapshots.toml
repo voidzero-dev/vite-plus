@@ -1,0 +1,13 @@
+[[case]]
+name = "slow_config_note_workspace"
+vp = "local"
+unset-env = ["VP_CLI_TEST"]
+steps = [
+  { argv = ["vp", "check", "index.js"], cwd = "packages/app", comment = "The root config has no fmt or lint block, so both tools use the config of the package. vp check loads it once for them and prints one note." },
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "--allow-empty", "-m", "init"], snapshot = false },
+  { argv = ["git", "add", "packages/app/index.js"], snapshot = false },
+  { argv = ["vp", "staged"], cwd = "packages/app", comment = "vp staged changes to the root directory for its config. The path in the note starts from the package." },
+  { argv = ["vp", "staged", "-qr", "--no-stash"], comment = "No note in quiet mode, also with grouped flags." },
+  { argv = ["vp", "staged", "-rq", "--no-stash"] },
+]

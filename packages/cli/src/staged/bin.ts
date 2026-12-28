@@ -13,6 +13,7 @@ import type { Options } from 'lint-staged';
 import lintStaged from 'lint-staged';
 
 import { parseStagedArgs } from '../../binding/index.js';
+import { muteSlowConfigNote } from '../slow-config-note.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { errorMsg, log, printHeader } from '../utils/terminal.ts';
 import { findStagedConfig } from './config.ts';
@@ -40,6 +41,8 @@ for (const flag of [
     options[flag] = value;
   }
 }
+
+muteSlowConfigNote(args.quiet === true);
 
 // Read "staged" from vite.config.ts and pass it as an inline config object to lint-staged.
 let stagedConfig;

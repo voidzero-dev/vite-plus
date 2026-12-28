@@ -26,6 +26,7 @@ import { lint } from './resolve-lint.ts';
 import { pack } from './resolve-pack.ts';
 import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
+import { initSlowConfigNote } from './slow-config-note.ts';
 import { errorMessage } from './utils/error.ts';
 import { globalCliFixedDir, invocationDir } from './utils/invocation-dir.ts';
 import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
@@ -43,6 +44,7 @@ let checkSnapshotFile: string | undefined;
 function checkTool(resolve: typeof lint) {
   return async () => {
     const tool = await resolve();
+    Object.assign(tool.envs, slowConfigNoteEnvs);
     if (checkSnapshotFile) {
       tool.envs.VP_CONFIG_SNAPSHOT_FILE = checkSnapshotFile;
     }
@@ -200,6 +202,7 @@ if (args[0] === 'help' && args[1]) {
 }
 
 const command = args[0];
+const slowConfigNoteEnvs = initSlowConfigNote(args);
 
 // A cached task does not see this variable, because it selects the Vite that the
 // task runs. Request it from `vp run`, which then adds its value to the cache key.
@@ -245,7 +248,11 @@ if (maybePrintCommandHelp(args)) {
     const result = await run({
       nodeExecPath: process.execPath,
       lint: checkTool(lint),
-      pack,
+      pack: async (err, context) => {
+        const tool = await pack(err, context);
+        Object.assign(tool.envs, slowConfigNoteEnvs);
+        return tool;
+      },
       fmt: checkTool(fmt),
       vite,
       test,

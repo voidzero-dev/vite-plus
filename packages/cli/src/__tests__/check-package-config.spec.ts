@@ -35,7 +35,7 @@ it('evaluates the config with the environment and the directory of the tools', a
   writeFileSync(
     file,
     `const { VP_TEST_LAUNCHER, VP_TEST_BOTH, NODE_ENV } = process.env;
-    process.send('ready');
+    process.send('ready'); process.send(null);
     setInterval(() => {}, 1000);
     export default {
       fmt: { ignorePatterns: [String(VP_TEST_LAUNCHER), VP_TEST_BOTH, NODE_ENV, process.cwd()] },

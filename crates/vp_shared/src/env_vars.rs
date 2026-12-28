@@ -129,6 +129,10 @@ pub const VP_USE_PROJECT_VITE: &str = "VP_USE_PROJECT_VITE";
 /// Runtime settings passed from vp check to its formatter and linter.
 pub const VP_CONFIG_SNAPSHOT_FILE: &str = "VP_CONFIG_SNAPSHOT_FILE";
 
+/// Set (to `1`) by vp for the formatter, linter, or pack process that it starts, so
+/// that the process prints a note if the config takes long to load.
+pub const VP_SLOW_CONFIG_NOTE: &str = "VP_SLOW_CONFIG_NOTE";
+
 /// Override package manager and version for vp commands (for example, `pnpm@10.18.0`).
 /// Direct package-manager shims use their own version overrides instead.
 pub const VP_PACKAGE_MANAGER: &str = "VP_PACKAGE_MANAGER";
