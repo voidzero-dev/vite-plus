@@ -352,7 +352,9 @@ self-tests), `vpt check-tty`, `vpt read-stdin`, `vpt exit <code>`,
 (prints whether the inherited stdin is non-blocking) and
 `vpt backpressure-run [--digest <head>,<tail>] [--merge-stderr] -- <argv...>`
 for running a command with deliberately backpressured, non-blocking stdout
-(`--merge-stderr` sends stderr to the same pipe).
+(`--merge-stderr` sends stderr to the same pipe), and the Unix-only
+`vpt print-titles [--interrupt-after <text>] -- <argv...>`, which prints how a
+command changes the terminal title instead of its output.
 
 ## Interactive cases
 

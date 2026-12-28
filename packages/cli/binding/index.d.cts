@@ -4781,6 +4781,12 @@ export declare function resolveNpmAuthorization(cwd: string, url: string): strin
 /** Resolve the npm registry for packages in `scope` (without `@`) from the npm config at `cwd`. */
 export declare function resolveNpmRegistry(cwd: string, scope?: string | undefined | null): string;
 
+/** Give the terminal the title back that it had before [`run`] changed it. */
+export declare function restoreTerminalTitle(): void;
+
+/** Restore the terminal title on Ctrl+C too. Node.js undoes this when JavaScript listens for SIGINT. */
+export declare function restoreTerminalTitleOnInterrupt(): void;
+
 export interface RetainedImportPackage {
   packageDir: string;
   dependencies: Array<string>;

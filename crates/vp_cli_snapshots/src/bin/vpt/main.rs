@@ -2,7 +2,7 @@
 // rather than the project's custom types (vt_str, vt_path, etc.). Its
 // subcommand names and semantics follow vite-task's `vtt` multitool verbatim
 // wherever they overlap, so fixtures and habits transfer between the repos;
-// `chmod`, `json-edit`, and `probe` are vite-plus additions.
+// `chmod`, `json-edit`, `print-titles`, and `probe` are vite-plus additions.
 #![expect(clippy::disallowed_types, reason = "standalone test utility uses std types")]
 #![expect(clippy::disallowed_macros, reason = "standalone test utility uses std macros")]
 #![expect(clippy::disallowed_methods, reason = "standalone test utility uses std methods")]
@@ -32,6 +32,8 @@ mod print_cwd;
 mod print_env;
 mod print_file;
 mod print_native_path;
+#[cfg(unix)]
+mod print_titles;
 mod probe;
 mod read_stdin;
 mod replace_file_content;
@@ -63,7 +65,7 @@ fn main() {
     if args.len() < 2 {
         eprintln!("Usage: vpt <subcommand> [args...]");
         eprintln!(
-            "Subcommands: backpressure-run (Unix), barrier, check-blocking (Unix), check-tty, chmod, cp, exit, exit-on-ctrlc, grep-file, head-lines, json-edit, list-dir, mkdir, pipe-stdin, print, print-color, print-cwd, print-env, print-file, print-native-path, probe, read-stdin, replace-file-content, rm, stat-file, touch-file, write-file"
+            "Subcommands: backpressure-run (Unix), barrier, check-blocking (Unix), check-tty, chmod, cp, exit, exit-on-ctrlc, grep-file, head-lines, json-edit, list-dir, mkdir, pipe-stdin, print, print-color, print-cwd, print-env, print-file, print-native-path, print-titles (Unix), probe, read-stdin, replace-file-content, rm, stat-file, touch-file, write-file"
         );
         std::process::exit(1);
     }
@@ -106,6 +108,8 @@ fn main() {
             print_native_path::run(&args[2..]);
             Ok(())
         }
+        #[cfg(unix)]
+        "print-titles" => print_titles::run(&args[2..]),
         "probe" => probe::run(),
         "read-stdin" => read_stdin::run(),
         "replace-file-content" => replace_file_content::run(&args[2..]),

@@ -41,6 +41,11 @@ pub fn package_for_note(
     if !OptionalNote::Correction.should_print(quiet) {
         return None;
     }
+    nearest_package(cwd)
+}
+
+/// Read the nearest package, where `vp run` would look for a task.
+pub fn nearest_package(cwd: &AbsolutePath) -> Option<(&AbsolutePath, serde_json::Value)> {
     let package = vt_workspace::find_package_root(cwd).ok()?;
     let content = package.package_json.content();
     let manifest =

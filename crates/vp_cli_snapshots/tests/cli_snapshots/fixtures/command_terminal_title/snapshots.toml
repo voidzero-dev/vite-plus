@@ -1,0 +1,13 @@
+[[case]]
+name = "command_terminal_title"
+vp = ["local", "global"]
+requires-js-build = true
+skip-platforms = ["windows"]
+comment = "The terminal title shows the package and the command, and the previous title comes back at the end."
+steps = [
+  { argv = ["vpt", "print-titles", "--", "vp", "build"], cwd = "apps/web" },
+  { argv = ["vpt", "print-titles", "--", "vp", "build", "apps/web"], comment = "The root for Vite selects the package." },
+  { argv = ["vpt", "print-titles", "--interrupt-after", "Local", "--", "vp", "dev"], cwd = "apps/web", timeout = 25000, comment = "Vite handles Ctrl+C and then sends itself the signal again." },
+  { argv = ["vpt", "print-titles", "--", "vp", "run", "build:web"], comment = "The command in the task does not change the title." },
+  { argv = ["vpt", "print-titles", "--", "vp", "build", "apps/web"], envs = [["CI", "1"]], comment = "CI has no title to change." },
+]

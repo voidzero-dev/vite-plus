@@ -1,0 +1,8 @@
+{
+  "name": "root",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:web": "vp build apps/web"
+  }
+}

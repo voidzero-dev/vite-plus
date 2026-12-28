@@ -26,6 +26,7 @@ mod process;
 pub mod progress;
 mod stdio;
 pub mod string_similarity;
+pub mod terminal_title;
 mod tls;
 mod tracing;
 

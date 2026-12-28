@@ -422,6 +422,18 @@ pub fn should_print_vite_plus_header() -> bool {
     vp_shared::header::should_print_header()
 }
 
+/// Give the terminal the title back that it had before [`run`] changed it.
+#[napi]
+pub fn restore_terminal_title() {
+    vp_shared::terminal_title::restore();
+}
+
+/// Restore the terminal title on Ctrl+C too. Node.js undoes this when JavaScript listens for SIGINT.
+#[napi]
+pub fn restore_terminal_title_on_interrupt() {
+    vp_shared::terminal_title::restore_on_interrupt();
+}
+
 /// Whether a tip after `vp <command> <args>` can print. The rules for all optional
 /// notes of both CLIs are in `vp_shared::OptionalNote`.
 #[napi]

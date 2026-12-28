@@ -16,7 +16,12 @@ import { isMainThread } from 'node:worker_threads';
 import { getEnv } from '@voidzero-dev/vite-task-client';
 
 import type { InProcessCommand, JsNearestConfigContext } from '../binding/index.js';
-import { ensureBlockingStdio, run } from '../binding/index.js';
+import {
+  ensureBlockingStdio,
+  restoreTerminalTitle,
+  restoreTerminalTitleOnInterrupt,
+  run,
+} from '../binding/index.js';
 import { maybePrintCommandHelp } from './help.ts';
 import { applyToolInitConfigToViteConfig, inspectInitCommand } from './init-config.ts';
 import type { LoadUserConfigResult } from './load-user-config.ts';
@@ -235,6 +240,14 @@ if (maybePrintCommandHelp(args)) {
   await import('./staged/bin.js');
 } else {
   // All other commands — delegate to Rust core via NAPI binding
+  process.on('exit', restoreTerminalTitle);
+  // On Ctrl+C, Vite stops listening, cleans up, and sends itself the signal again.
+  // That ends Node.js without an `exit` event.
+  process.on('removeListener', (event) => {
+    if (event === 'SIGINT' && process.listenerCount('SIGINT') === 0) {
+      restoreTerminalTitleOnInterrupt();
+    }
+  });
   let inProcessCommand: InProcessCommand | undefined;
   try {
     const initInspection = inspectInitCommand(command, args.slice(1));
