@@ -194,13 +194,14 @@ async fn update_can_select(version: &str) -> bool {
             .and_then(|config| config::default_managed_version(&config).map(str::to_owned))
             .unwrap_or_else(|| "lts".to_string()),
     };
-    // A range such as `22` can resolve to this version again.
-    js_semver::Version::parse(version).is_ok_and(|version| {
-        js_semver::Range::parse(&default).is_ok_and(|range| range.satisfies(&version))
-    }) || vp_js_runtime::NodeProvider::new()
+    if let Ok(range) = js_semver::Range::parse(&default) {
+        return js_semver::Version::parse(version).is_ok_and(|version| range.satisfies(&version));
+    }
+    // Without a cached index, an alias can still select this version.
+    vp_js_runtime::NodeProvider::new()
         .resolve_cached_alias(&default)
         .await
-        .is_some_and(|resolved| resolved == version)
+        .is_none_or(|resolved| resolved == version)
 }
 
 /// Name the global packages that run on the removed Node.js version, because they
@@ -275,6 +276,20 @@ mod tests {
         vp_shared::EnvConfig::with_vars_async(vars, |_| async {
             assert!(update_can_select("22.23.4").await);
             assert!(!update_can_select("20.20.2").await);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_unknown_default_can_select_the_removed_version_again() {
+        let vp_home = TempDir::new().unwrap();
+        let vars = [
+            (vp_shared::env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+            (config::VERSION_ENV_VAR, None),
+        ];
+        // The default is the latest LTS, and no cached index names its version.
+        vp_shared::EnvConfig::with_vars_async(vars, |_| async {
+            assert!(update_can_select("22.23.4").await);
         })
         .await;
     }
