@@ -1,10 +1,11 @@
-use std::{collections::HashMap, process::ExitStatus};
+use std::{collections::HashMap, ffi::OsString, process::ExitStatus};
 
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_workspace::{WorkspaceFile, find_workspace_root, load_package_graph};
 
 use crate::{
     Error,
+    config::{normalize_env_key, npm_config_env_from},
     resolution::{
         CommandResolution, Resolution,
         command::{PreRunAction, ResolvedCommand},
@@ -28,17 +29,14 @@ pub(crate) async fn run_resolution(
 }
 
 async fn run_command(cwd: &AbsolutePath, command: ResolvedCommand) -> Result<ExitStatus, Error> {
-    let ResolvedCommand { program, mut args, env, pre_run, from_npm_workspace_root, caller_paths } =
-        command;
+    let ResolvedCommand { program, mut args, env, pre_run, from_npm_workspace_root } = command;
     run_pre_run_actions(cwd, pre_run).await?;
 
-    let env = env.into_iter().collect::<HashMap<_, _>>();
+    let mut env = env.into_iter().collect::<HashMap<_, _>>();
     let workspace_root = if from_npm_workspace_root { find_npm_workspace_root(cwd)? } else { None };
     if workspace_root.is_some() {
-        for index in caller_paths {
-            args[index] =
-                vt_str::format!("{}", cwd.join(&args[index]).as_path().display()).to_string();
-        }
+        resolve_npm_config_args(cwd, &mut args);
+        env.extend(resolve_npm_config_env(cwd, std::env::vars_os()));
     }
     let cwd = workspace_root.as_deref().unwrap_or(cwd);
     if workspace_root.is_some() && is_npm_workspace_member(cwd) {
@@ -56,6 +54,66 @@ fn find_npm_workspace_root(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf>
         Ok(_) | Err(vt_workspace::Error::PackageJsonNotFound(_)) => Ok(None),
         Err(err) => Err(err.into()),
     }
+}
+
+/// npm settings that npm resolves from the directory it runs in.
+const NPM_PATH_CONFIGS: [&str; 9] = [
+    "cache",
+    "cafile",
+    "globalconfig",
+    "logs-dir",
+    "node-gyp",
+    "pack-destination",
+    "prefix",
+    "provenance-file",
+    "userconfig",
+];
+
+/// Makes relative paths in npm config flags absolute, so npm can run from another directory.
+fn resolve_npm_config_args(cwd: &AbsolutePath, args: &mut [String]) {
+    let mut is_path_value = false;
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if std::mem::take(&mut is_path_value) && !arg.starts_with('-') {
+            *arg = resolve_npm_path(cwd, arg);
+        } else if let Some(flag) = arg.strip_prefix("--") {
+            match flag.split_once('=') {
+                Some((name, value)) if NPM_PATH_CONFIGS.contains(&name) => {
+                    *arg = vt_str::format!("--{name}={}", resolve_npm_path(cwd, value)).to_string();
+                }
+                Some(_) => {}
+                None => is_path_value = NPM_PATH_CONFIGS.contains(&flag),
+            }
+        }
+    }
+}
+
+/// Like [`resolve_npm_config_args`], for `npm_config_*` environment variables.
+fn resolve_npm_config_env(
+    cwd: &AbsolutePath,
+    vars: impl Iterator<Item = (OsString, OsString)>,
+) -> Vec<(String, String)> {
+    npm_config_env_from(vars)
+        .filter(|(key, _)| {
+            normalize_env_key(key)
+                .strip_prefix("npm-config-")
+                .is_some_and(|name| NPM_PATH_CONFIGS.contains(&name))
+        })
+        .map(|(key, value)| {
+            let value = resolve_npm_path(cwd, &value);
+            (key, value)
+        })
+        .collect()
+}
+
+fn resolve_npm_path(cwd: &AbsolutePath, path: &str) -> String {
+    // npm ignores empty values and expands `~/` itself.
+    if path.is_empty() || path.starts_with("~/") {
+        return path.to_string();
+    }
+    cwd.join(path).as_path().display().to_string()
 }
 
 /// Whether the npm workspace root at `root` is itself a member of an outer npm workspace.

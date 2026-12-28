@@ -59,10 +59,10 @@ impl Resolve<PackArgs> for Npm {
             .arg_if("--workspaces", args.recursive);
         cmd.repeated("--workspace", args.filter.iter());
         if let Some(destination) = &args.pack_destination {
-            cmd.create_dir(destination).arg("--pack-destination").caller_path(destination);
+            cmd.create_dir(destination).arg("--pack-destination").arg(destination);
         } else if args.recursive && args.filter.is_empty() {
             // npm writes tarballs to the directory it runs in.
-            cmd.arg("--pack-destination").caller_path(".");
+            cmd.arg("--pack-destination").arg(".");
         }
         cmd.arg_if("--json", args.json).extend(args.pass_through_args.iter());
         cmd.into()
