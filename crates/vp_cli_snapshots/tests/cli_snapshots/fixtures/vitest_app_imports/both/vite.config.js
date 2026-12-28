@@ -37,6 +37,19 @@ export default defineConfig({
   preview: { host: '127.0.0.1', port: 0 },
   plugins: [
     {
+      name: 'suppress-optimizer-progress-logs',
+      configResolved(config) {
+        // "[optimizer]" progress lines fire on a 1s timer, so they only
+        // appear on slow cold-cache runs.
+        const info = config.logger.info;
+        config.logger.info = (message, options) => {
+          if (!message.includes('[optimizer]')) {
+            info(message, options);
+          }
+        };
+      },
+    },
+    {
       name: 'print-page-result',
       configureServer: printPageResult,
       configurePreviewServer: printPageResult,
