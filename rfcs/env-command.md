@@ -1781,7 +1781,8 @@ The `vp env clean` command reclaims space used by managed runtime and package-ma
 ### Behavior
 
 - Preserves the Node.js version currently resolved for the working directory.
-- Preserves the configured global default Node.js version, when one is set. The default `system` names no version, so the command preserves the versions that global packages and the JavaScript of the global CLI run on.
+- Preserves the configured global default Node.js version, when one is set. The default `system` names no version, so the command preserves the version that the JavaScript of the global CLI runs on.
+- Preserves the Node.js versions that packages from `vp install -g` run on, and the versions that contain packages from `npm install -g`.
 - Does not look for the latest LTS when the default `system` selects a system Node.js.
 - Removes other managed Node.js versions and abandoned downloads.
 - Keeps the configured default for each package manager and the versions selected by `vp` and its shims. These versions can differ. If Vite+ cannot resolve them, it skips that package manager.

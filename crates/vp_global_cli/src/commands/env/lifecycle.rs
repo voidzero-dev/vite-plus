@@ -158,7 +158,7 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
 
 /// The packages that `npm install -g` installed in the directory of a Node.js version. This
 /// reads the directory, because Vite+ has no record of a package without a linked binary.
-async fn npm_packages_in(install_dir: &AbsolutePath) -> BTreeSet<String> {
+pub(super) async fn npm_packages_in(install_dir: &AbsolutePath) -> BTreeSet<String> {
     let modules = config::get_node_modules_dir(install_dir, "");
     let mut packages = BTreeSet::new();
     for name in directory_names(&modules).await {

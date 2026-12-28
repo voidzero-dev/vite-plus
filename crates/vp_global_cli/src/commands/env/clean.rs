@@ -9,12 +9,13 @@ use vp_shared::output;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
-    bin_config::BinConfig,
     config,
+    lifecycle::npm_packages_in,
     list::{
         list_installed_versions, merged_package_manager_versions, package_manager_version_dirs,
     },
     package_manager,
+    package_metadata::PackageMetadata,
     spec::EnvScope,
 };
 use crate::{error::Error, js_executor::JsExecutor};
@@ -30,7 +31,7 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
         // Staging cleanup is lock-guarded and needs no version lookup, so it
         // still runs when resolving the protected versions fails offline.
         let downloads = vp_js_runtime::remove_abandoned_downloads().await;
-        if let Some(protected_versions) = protected_node_versions(&cwd).await? {
+        if let Some(protected_versions) = protected_node_versions(&cwd, &node_dir).await? {
             let removed = clean_node_runtimes(node_dir.as_path(), &protected_versions).await?;
             output::success(&format!("Removed {removed} Node.js runtime{}", plural(removed)));
         }
@@ -90,7 +91,10 @@ async fn protected_package_manager(
 }
 
 /// Returns `None` when the default version cannot be resolved, so cleanup cannot remove it.
-async fn protected_node_versions(cwd: &AbsolutePath) -> Result<Option<Vec<String>>, Error> {
+async fn protected_node_versions(
+    cwd: &AbsolutePath,
+    node_dir: &AbsolutePath,
+) -> Result<Option<Vec<String>>, Error> {
     let mut versions = Vec::new();
     let config = config::load_config().await?;
     // With a system Node.js, no managed version is current. The cleanup does not
@@ -98,12 +102,18 @@ async fn protected_node_versions(cwd: &AbsolutePath) -> Result<Option<Vec<String
     if !matches!(config::select_default_system_node(&config, cwd).await, Ok(Some(_))) {
         push_unique_version(&mut versions, config::resolve_version(cwd).await?.version);
     }
-    if config::has_system_default(&config) {
-        // This default names no version, but global packages and the JavaScript of
-        // the global CLI run on a managed one.
-        for config in BinConfig::list_all().await? {
-            push_unique_version(&mut versions, config.node_version);
+    for package in PackageMetadata::list_all().await? {
+        push_unique_version(&mut versions, package.platform.node);
+    }
+    // The packages from `npm install -g` are inside the directory of their Node.js version.
+    for version in list_installed_versions(node_dir.as_path()) {
+        if !npm_packages_in(&node_dir.join(&version)).await.is_empty() {
+            push_unique_version(&mut versions, version);
         }
+    }
+    if config::has_system_default(&config) {
+        // This default names no version, but the JavaScript of the global CLI runs on a
+        // managed one.
         if let Some(version) = JsExecutor::new(None).offline_cli_node_version().await {
             push_unique_version(&mut versions, version.to_string());
         }
@@ -263,7 +273,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn execute_keeps_node_runtimes_that_the_system_default_can_use() {
+    async fn execute_keeps_node_runtimes_that_global_packages_use() {
         use std::os::unix::fs::PermissionsExt;
 
         use httpmock::prelude::*;
@@ -293,29 +303,43 @@ mod tests {
                 ("PATH", Some(system.as_path().as_os_str().to_os_string())),
             ],
             |env| async move {
-                let system_default = config::Config {
-                    default_node_version: Some(config::SYSTEM_DEFAULT.into()),
-                    ..Default::default()
-                };
-                config::save_config(&system_default).await.unwrap();
-                BinConfig::new("a".into(), "a".into(), "1.0.0".into(), "20.18.0".into())
-                    .save()
-                    .await
-                    .unwrap();
-                BinConfig::new_npm("b".into(), "b".into(), "24.11.0".into()).save().await.unwrap();
+                PackageMetadata::new(
+                    "a".into(),
+                    "1.0.0".into(),
+                    "20.18.0".into(),
+                    None,
+                    Vec::new(),
+                    Default::default(),
+                    "npm".into(),
+                )
+                .save()
+                .await
+                .unwrap();
                 let node_dir = env.dirs.data.join("js_runtime").join("node");
-                for version in ["18.20.0", "20.18.0", "24.11.0", "26.13.0"] {
-                    tokio::fs::create_dir_all(node_dir.join(version)).await.unwrap();
+                // The latest LTS is current with the default `system`.
+                for default in [config::SYSTEM_DEFAULT, "26.13.0"] {
+                    let config = config::Config {
+                        default_node_version: Some(default.into()),
+                        ..Default::default()
+                    };
+                    config::save_config(&config).await.unwrap();
+                    for path in [
+                        "18.20.0/lib/node_modules/npm",
+                        "20.18.0/lib/node_modules/npm",
+                        "24.11.0/lib/node_modules/b",
+                        "26.13.0/lib/node_modules/npm",
+                    ] {
+                        tokio::fs::create_dir_all(node_dir.join(path)).await.unwrap();
+                    }
+
+                    execute(root.join("system"), Some("node".into())).await.unwrap();
+
+                    assert_eq!(
+                        list_installed_versions(node_dir.as_path()),
+                        ["20.18.0", "24.11.0", "26.13.0"],
+                        "{default}"
+                    );
                 }
-
-                execute(root.join("system"), Some("node".into())).await.unwrap();
-
-                // The latest LTS is current. `vp install -g` and `npm install -g`
-                // record the versions that their packages run on.
-                assert_eq!(
-                    list_installed_versions(node_dir.as_path()),
-                    ["20.18.0", "24.11.0", "26.13.0"]
-                );
             },
         )
         .await;
