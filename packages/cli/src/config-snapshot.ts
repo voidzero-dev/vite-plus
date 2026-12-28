@@ -82,7 +82,11 @@ function isShareable(
   return shareable;
 }
 
-function snapshotEntry({ result, fields }: SharedConfig): JsonObject | undefined {
+/**
+ * Returns the entry of a config in the snapshot, or nothing if no field can be shared. Call
+ * this right after the evaluation, because other code can still change objects of the config.
+ */
+export function serializeConfig({ result, fields }: SharedConfig): string | undefined {
   const covered = [];
   const config: JsonObject = {};
   for (const field of fields) {
@@ -101,20 +105,21 @@ function snapshotEntry({ result, fields }: SharedConfig): JsonObject | undefined
   if (!covered.length) {
     return undefined;
   }
-  return { path: result.path, dependencies: result.dependencies, covered, config };
+  return JSON.stringify({
+    path: result.path,
+    dependencies: result.dependencies,
+    covered,
+    config,
+  });
 }
 
 // Only the parent writes the file, before it starts the tool that reads it, so readers
 // never see a partially published snapshot.
 export function writeCheckSnapshot(
-  shared: ReadonlyArray<SharedConfig>,
+  entries: ReadonlyArray<string>,
   cwd: string,
 ): string | undefined {
-  const configs = shared.flatMap((config) => snapshotEntry(config) ?? []);
-  if (!configs.length) {
-    return undefined;
-  }
-  const json = JSON.stringify({ cwd, configs });
+  const json = `{"cwd":${JSON.stringify(cwd)},"configs":[${entries.join()}]}`;
   for (const getDir of [() => findTempDir(cwd), tmpdir]) {
     try {
       const dir = getDir();

@@ -154,3 +154,21 @@ steps = [
   { argv = ["vp", "check", "input.js"], cwd = "packages/app", comment = "The package sets no-console to error.", continue-on-failure = true },
   { argv = ["vp", "lint", "input.js"], cwd = "packages/app", comment = "The same result.", continue-on-failure = true },
 ]
+
+[[case]]
+name = "check_in_package_isolates_shared_preset"
+vp = "local"
+comment = "Both configs import the same preset. One of them changes a nested object of it for itself."
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{ \"private\": true, \"type\": \"module\", \"workspaces\": [\"packages/*\"] }"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/preset/package.json", "{ \"name\": \"preset\", \"type\": \"module\", \"exports\": \"./index.js\" }"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/preset/index.js", "export const lint = { rules: { eqeqeq: 'error' } };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\", \"type\": \"module\" }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/input.js", "export const same = (a, b) => a == b;\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "import { lint } from 'preset'; export default { lint: { extends: [lint] } };"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/vite.config.mjs", "import { lint } from 'preset'; const local = { ...lint }; local.rules.eqeqeq = 'off'; export default { fmt: Object.freeze({}) };"], snapshot = false },
+  { argv = ["vp", "check", "--fix", "input.js"], cwd = "packages/app", comment = "The package turns eqeqeq off, but the lint block of the root applies.", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "import { lint } from 'preset'; const local = { ...lint }; local.rules.eqeqeq = 'off'; export default Object.freeze({ staged: {} });"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/vite.config.mjs", "import { lint } from 'preset'; export default { fmt: Object.freeze({}), lint: { extends: [lint] } };"], snapshot = false },
+  { argv = ["vp", "check", "input.js"], cwd = "packages/app", comment = "The root turns eqeqeq off, but the lint block of the package applies.", continue-on-failure = true },
+]

@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { writeCheckSnapshot } from '../config-snapshot.ts';
+import { serializeConfig, writeCheckSnapshot } from '../config-snapshot.ts';
 import { loadUserConfig } from '../load-user-config.ts';
 import { VITEST_MATCHER_TYPES_RULE } from '../oxlint-plugin-config.ts';
 
@@ -46,7 +46,8 @@ async function publish(source: string) {
   if (!result) {
     throw new Error('Missing test config');
   }
-  const snapshot = writeCheckSnapshot([{ result, fields: ['lint', 'fmt'] }], cwd);
+  const entry = serializeConfig({ result, fields: ['lint', 'fmt'] });
+  const snapshot = entry && writeCheckSnapshot([entry], cwd);
   expect(process.env.VP_CONFIG_SNAPSHOT_FILE).toBeUndefined();
   vi.stubEnv('VP_CONFIG_SNAPSHOT_FILE', snapshot);
   return snapshot;
@@ -149,9 +150,7 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM'] as const)(
     const script = `
       import { existsSync } from 'node:fs';
       import { writeCheckSnapshot } from ${JSON.stringify(entry.href)};
-      const path = ${JSON.stringify(file)};
-      const result = { path, dependencies: [path], config: {} };
-      const snapshot = writeCheckSnapshot([{ result, fields: ['fmt'] }], process.cwd());
+      const snapshot = writeCheckSnapshot(['{}'], process.cwd());
       if (!existsSync(snapshot)) throw new Error('Missing snapshot');
       process.stdin.resume();
       process.stdout.write('ready');

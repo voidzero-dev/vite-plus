@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { loadNearestConfig } from '../check-package-config.ts';
+import { evaluateNearestConfig } from '../check-package-config.ts';
 
 let cwd: string;
 let file: string;
@@ -13,51 +13,64 @@ let file: string;
 beforeEach(() => {
   cwd = realpathSync(mkdtempSync(join(tmpdir(), 'vp-check-package-')));
   file = join(cwd, 'vite.config.mjs');
-  vi.spyOn(process, 'cwd').mockReturnValue(cwd);
 });
 
 afterEach(async () => {
-  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-it('evaluates the config with the environment of the tools', async () => {
+/** The environment that Rust passes on, with changes. */
+function toolEnvs(changes: Record<string, string>): Record<string, string> {
+  const envs = { ...process.env, ...changes };
+  return Object.fromEntries(
+    Object.entries(envs).flatMap(([name, value]) => (value === undefined ? [] : [[name, value]])),
+  );
+}
+
+it('evaluates the config with the environment and the directory of the tools', async () => {
+  const envs = toolEnvs({ VP_TEST_BOTH: 'tool', NODE_ENV: 'inherited' });
   vi.stubEnv('VP_TEST_LAUNCHER', '1');
   vi.stubEnv('VP_TEST_BOTH', 'launcher');
   writeFileSync(
     file,
-    `const { VP_TEST_LAUNCHER, VP_TEST_BOTH, VP_TEST_TOOL, NODE_ENV } = process.env;
-    process.env.VP_TEST_BOTH = process.env.VP_TEST_CONFIG = 'config';
+    `const { VP_TEST_LAUNCHER, VP_TEST_BOTH, NODE_ENV } = process.env;
+    process.send('ready');
+    setInterval(() => {}, 1000);
     export default {
-      fmt: { ignorePatterns: [String(VP_TEST_LAUNCHER), VP_TEST_BOTH, VP_TEST_TOOL, NODE_ENV] },
+      fmt: { ignorePatterns: [String(VP_TEST_LAUNCHER), VP_TEST_BOTH, NODE_ENV, process.cwd()] },
       lint: Object.freeze({}),
     };`,
   );
-  const envs = { VP_TEST_BOTH: 'tool', VP_TEST_TOOL: 'tool', NODE_ENV: 'inherited' };
-  const shared = await loadNearestConfig({ cwd, reads: ['fmt', 'lint'], envs }, undefined);
-  expect(shared?.fields).toEqual(['lint', 'fmt']);
-  expect(shared?.result.config.fmt?.ignorePatterns).toEqual([
-    'undefined',
-    'tool',
-    'tool',
-    'inherited',
-  ]);
-  expect(process.env.VP_TEST_LAUNCHER).toBe('1');
-  expect(process.env.VP_TEST_BOTH).toBe('launcher');
-  expect(process.env).not.toHaveProperty('VP_TEST_TOOL');
-  expect(process.env).not.toHaveProperty('VP_TEST_CONFIG');
+  const entry = await evaluateNearestConfig({ cwd, reads: ['fmt', 'lint'], envs }, undefined);
+  expect(JSON.parse(entry!)).toMatchObject({
+    path: file,
+    covered: ['lint', 'fmt'],
+    config: { fmt: { ignorePatterns: ['undefined', 'tool', 'inherited', cwd] } },
+  });
+});
+
+it('leaves the config to the tools if it fails', async () => {
+  const reads = ['fmt', 'lint'];
+  for (const statement of ["throw Error('failed')", 'process.exit(0)']) {
+    writeFileSync(file, `${statement}; export default { fmt: Object.freeze({}) };`);
+    expect(await evaluateNearestConfig({ cwd, reads, envs: toolEnvs({}) }, undefined)).toBe(
+      undefined,
+    );
+  }
 });
 
 it.each([
-  { reads: ['fmt', 'lint'], fields: undefined },
-  { reads: ['fmt', 'lint', 'fmt'], fields: ['fmt'] },
-])('evaluates the config only if several of the runs $reads need it', async ({ reads, fields }) => {
+  { reads: ['fmt', 'lint'], covered: undefined },
+  { reads: ['fmt', 'lint', 'fmt'], covered: ['fmt'] },
+])('evaluates the config only if several of the runs $reads need it', async (testCase) => {
+  const { reads, covered } = testCase;
   writeFileSync(
     file,
     `export default { fmt: Object.freeze({}), lint: {}, get check() { throw Error('unused') } };`,
   );
-  const shared = await loadNearestConfig({ cwd, reads, envs: {} }, undefined);
-  expect(shared?.fields).toEqual(fields);
-  expect(await loadNearestConfig({ cwd, reads, envs: {} }, file)).toBeUndefined();
+  const context = { cwd, reads, envs: toolEnvs({}) };
+  const entry = await evaluateNearestConfig(context, undefined);
+  expect(entry && JSON.parse(entry).covered).toEqual(covered);
+  expect(await evaluateNearestConfig(context, file)).toBeUndefined();
 });
