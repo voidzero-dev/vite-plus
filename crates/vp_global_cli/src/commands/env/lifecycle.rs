@@ -1,6 +1,5 @@
 use std::{path::PathBuf, process::ExitStatus};
 
-use vp_cli_help::error::format_command_args;
 use vp_pm_cli::{download_package_manager_for_cwd, resolve_package_manager_version_for_cwd};
 use vt_path::AbsolutePathBuf;
 
@@ -11,7 +10,7 @@ use super::{
     package_metadata::PackageMetadata,
     spec::{EnvScope, EnvSpecs},
 };
-use crate::{cli::exit_status, error::Error};
+use crate::{cli::exit_status, commands::global, error::Error};
 
 fn is_installable_node_source(source: &str) -> bool {
     matches!(
@@ -189,12 +188,7 @@ async fn warn_packages_on(version: &str) {
         let commands: Vec<_> = [names, sources]
             .into_iter()
             .filter(|args| !args.is_empty())
-            .filter_map(|args| {
-                let update = ["vp", "update", "-g"].map(str::to_owned);
-                format_command_args(None, &[update.to_vec(), args].concat())
-            })
-            // A command with a redacted credential would fail.
-            .filter(|command| !command.contains("***"))
+            .filter_map(global::update_command)
             .collect();
         if !commands.is_empty() {
             lines.push(format!("To move them to Node.js v{target}, run:"));

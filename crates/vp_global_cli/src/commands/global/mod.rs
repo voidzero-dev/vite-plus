@@ -6,6 +6,7 @@ use flate2::read::GzDecoder;
 use futures::StreamExt;
 use tar::Archive;
 use tokio::process::Command;
+use vp_cli_help::error::format_command_args;
 use vp_shared::{PrependOptions, RedactedUrl, ToolPathEnv, progress::Progress};
 use vt_path::{AbsolutePathBuf, current_dir};
 use vt_str::Str;
@@ -445,6 +446,14 @@ fn registry_query_spec(spec: &str) -> &str {
         return target;
     }
     spec
+}
+
+/// The command that updates these global packages, or `None` if it would fail as shown, for
+/// example because a credential in it is redacted.
+pub(crate) fn update_command(packages: Vec<String>) -> Option<String> {
+    let mut args = ["vp", "update", "-g"].map(str::to_owned).to_vec();
+    args.extend(packages);
+    format_command_args(None, &args).filter(|command| !command.contains("***"))
 }
 
 /// Real path of the local folder that `spec` names, with or without a package
