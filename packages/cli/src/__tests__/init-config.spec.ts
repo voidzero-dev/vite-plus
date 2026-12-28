@@ -77,6 +77,26 @@ describe('applyToolInitConfigToViteConfig', () => {
     expect(fs.existsSync(path.join(projectPath, '.oxlintrc.json'))).toBe(false);
   });
 
+  it('imports vite-plus if the workspace root declares it but it is not installed', async () => {
+    const root = createTempDir();
+    fs.rmSync(path.join(root, 'node_modules'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'package.json'),
+      '{"type":"module","devDependencies":{"vite-plus":"latest"}}',
+    );
+    const projectPath = path.join(root, 'packages/app');
+    fs.mkdirSync(projectPath, { recursive: true });
+    fs.writeFileSync(path.join(projectPath, 'package.json'), '{"type":"module"}');
+    const inspection = inspectInitCommand('lint', ['--init'], projectPath);
+    fs.writeFileSync(path.join(projectPath, '.oxlintrc.json'), '{}');
+
+    await applyToolInitConfigToViteConfig(inspection);
+
+    const content = fs.readFileSync(path.join(projectPath, 'vite.config.ts'), 'utf8');
+    expect(content).toContain('import { defineConfig } from');
+    expect(content).toContain('vite-plus/oxlint-plugin');
+  });
+
   it('auto-fixes tsconfig baseUrl before writing type-aware lint defaults', async () => {
     const projectPath = createTempDir();
     const fixerPath = path.join(projectPath, 'fix-baseurl.mjs');
