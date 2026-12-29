@@ -579,6 +579,14 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn rooted_path_without_a_drive_keeps_the_scope() {
+        let spec = r"\tools\@scope\deploy.cmd";
+        assert!(!has_version_spec(spec));
+        assert_eq!(extract_command_name(spec), spec);
+    }
+
     // =========================================================================
     // has_version_spec tests
     // =========================================================================

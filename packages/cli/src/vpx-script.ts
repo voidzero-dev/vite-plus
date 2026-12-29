@@ -364,13 +364,10 @@ function isScript(token: string, cwd: string): boolean {
 }
 
 function isExplicitPath(token: string): boolean {
-  if (token.startsWith('./') || token.startsWith('../') || token.startsWith('/')) {
+  if (token.startsWith('./') || token.startsWith('../') || path.isAbsolute(token)) {
     return true;
   }
-  return (
-    process.platform === 'win32' &&
-    (token.startsWith('.\\') || token.startsWith('..\\') || /^(?:[a-zA-Z]:[\\/]|\\\\)/.test(token))
-  );
+  return process.platform === 'win32' && (token.startsWith('.\\') || token.startsWith('..\\'));
 }
 
 export function isFile(file: string): boolean {

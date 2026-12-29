@@ -94,7 +94,7 @@ vpx --tsconfig tsconfig.scripts.json ./tools/gen.ts
 
 `vpx` runs its argument as a file when it is:
 
-- a path (starting with `./`, `../`, or `/`; on Windows also `.\`, `..\`, a drive such as `C:\`, or `\\`) ending in `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`, `.cjs`, or `.jsx`
+- a path (starting with `./`, `../`, or `/`, and on Windows also `.\`, `..\`, `\` for the current drive, a drive such as `C:\`, or `\\` for a network share) ending in `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`, `.cjs`, or `.jsx`
 - a name with one of those extensions that exists as a file, such as `scripts/seed.ts`
 - a path to a file whose shebang runs `vpx` (see [Shebang Scripts](#shebang-scripts))
 

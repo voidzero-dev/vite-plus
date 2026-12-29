@@ -331,6 +331,14 @@ describe('packageInvocation', () => {
     expect(runPackage(['./tools'], dir)).toEqual({ command: 'dlx', args: ['./tools'] });
   });
 
+  it('runs a path rooted on the current drive without a drive letter', () => {
+    const dir = project({ '@scope/deploy.cmd': '' });
+    const file = path.join(dir, '@scope/deploy.cmd');
+    chmodSync(file, 0o755);
+    const rooted = file.replace(/^[a-zA-Z]:/, '');
+    expect(runPackage([rooted, 'x'], dir)).toEqual({ command: 'run', file, args: ['x'] });
+  });
+
   it('does not take an `@` in an explicit path for a version', () => {
     const dir = project({ '@scope/deploy.sh': '', 'tools@2/package.json': '{}' });
     chmodSync(path.join(dir, '@scope/deploy.sh'), 0o755);

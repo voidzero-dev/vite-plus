@@ -400,7 +400,7 @@ pub fn is_explicit_path(token: &str) -> bool {
         let bytes = token.as_bytes();
         return token.starts_with(".\\")
             || token.starts_with("..\\")
-            || token.starts_with("\\\\")
+            || token.starts_with('\\')
             || (bytes.len() >= 3
                 && bytes[0].is_ascii_alphabetic()
                 && bytes[1] == b':'
