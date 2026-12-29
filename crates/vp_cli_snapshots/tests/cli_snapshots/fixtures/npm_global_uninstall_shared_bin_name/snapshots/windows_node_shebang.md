@@ -25,6 +25,18 @@ removed 1 package in <duration>
 Linked 'npm-global-shared-cli' to <home>/.vite-plus/bin/npm-global-shared-cli.cmd
 ```
 
+## `vpt print-file $VP_HOME/bin/npm-global-shared-cli.cmd`
+
+```
+@echo off
+setlocal DisableDelayedExpansion
+set "_node=<npm-prefix>/node.exe"
+if not exist "%_node%" set "_node=node"
+if "%_node%"=="node" set "PATHEXT=%PATHEXT:;.JS;=;%"
+"%_node%" "--import" "./register hook.mjs" "<npm-prefix>/node_modules/npm-global-shared-pkg-b/./cli.js" %*
+exit /b %ERRORLEVEL%
+```
+
 ## `git -c 'alias.shared='\!'bash npm-global-shared-cli' shared 'two words'`
 
 ```

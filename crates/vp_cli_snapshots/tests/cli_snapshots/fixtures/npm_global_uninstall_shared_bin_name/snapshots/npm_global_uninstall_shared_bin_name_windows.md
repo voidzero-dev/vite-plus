@@ -17,6 +17,14 @@ npm warn using --force Recommended protections disabled.
 Linked 'npm-global-shared-cli' to <home>/.vite-plus/bin/npm-global-shared-cli.cmd
 ```
 
+## `vpt print-file $VP_HOME/bin/npm-global-shared-cli.cmd`
+
+```
+@echo off
+"<npm-prefix>/npm-global-shared-cli.cmd" %*
+exit /b %ERRORLEVEL%
+```
+
 ## `cmd /d /c npm-global-shared-cli.cmd`
 
 ```
@@ -29,6 +37,18 @@ shared-cli from pkg-b
 
 removed 1 package in <duration>
 Linked 'npm-global-shared-cli' to <home>/.vite-plus/bin/npm-global-shared-cli.cmd
+```
+
+## `vpt print-file $VP_HOME/bin/npm-global-shared-cli.cmd`
+
+```
+@echo off
+setlocal DisableDelayedExpansion
+set "_node=<npm-prefix>/node.exe"
+if not exist "%_node%" set "_node=node"
+if "%_node%"=="node" set "PATHEXT=%PATHEXT:;.JS;=;%"
+"%_node%" "<npm-prefix>/node_modules/npm-global-shared-pkg-b/./cli.js" %*
+exit /b %ERRORLEVEL%
 ```
 
 ## `vpt grep-file $VP_HOME/bin/npm-global-shared-cli.cmd node.exe`

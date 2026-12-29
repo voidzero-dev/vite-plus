@@ -25,8 +25,10 @@ requires = ["cmd"]
 steps = [
   { tty = false, argv = ["npm", "install", "-g", "--ignore-scripts", "./pkg-a"] },
   { tty = false, argv = ["npm", "install", "-g", "--ignore-scripts", "--force", "./pkg-b"] },
+  { tty = false, argv = ["vpt", "print-file", "$VP_HOME/bin/npm-global-shared-cli.cmd"] },
   { tty = false, argv = ["cmd", "/d", "/c", "npm-global-shared-cli.cmd"] },
   { tty = false, argv = ["npm", "uninstall", "-g", "--ignore-scripts", "npm-global-shared-pkg-a"] },
+  { tty = false, argv = ["vpt", "print-file", "$VP_HOME/bin/npm-global-shared-cli.cmd"] },
   # Guard against opening Windows Script Host if the wrapper runs cli.js directly.
   ["vpt", "grep-file", "$VP_HOME/bin/npm-global-shared-cli.cmd", "node.exe"],
   { tty = false, argv = ["cmd", "/d", "/c", "npm-global-shared-cli.cmd"], comment = "The repaired command still runs pkg-b with Node.js." },
@@ -44,6 +46,7 @@ steps = [
   { tty = false, argv = ["npm", "install", "-g", "--ignore-scripts", "./pkg-a"] },
   { tty = false, argv = ["npm", "install", "-g", "--ignore-scripts", "--force", "./pkg-b"] },
   { tty = false, argv = ["npm", "uninstall", "-g", "--ignore-scripts", "npm-global-shared-pkg-a"] },
+  { tty = false, argv = ["vpt", "print-file", "$VP_HOME/bin/npm-global-shared-cli.cmd"] },
   # Use Git for Windows' bundled Bash without relying on a particular installation path.
   { tty = false, argv = ["git", "-c", "alias.shared=!bash npm-global-shared-cli", "shared", "two words"] },
   ["vpt", "grep-file", "$VP_HOME/bin/npm-global-shared-cli.cmd", "node.exe"],
