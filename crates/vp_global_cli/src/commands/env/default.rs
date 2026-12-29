@@ -180,9 +180,12 @@ async fn show_default(cwd: &AbsolutePath, scope: EnvScope) -> Result<ExitStatus,
                         "No default Node.js version configured."
                     )),
                 }
-                vp_shared::output::print_stdout_line(format_args!(
-                    "  Run 'vp env default <version>' to set a default."
-                ));
+                // VP_ENV_FORBIDDEN=1 rejects `vp env default <version>`.
+                if !vp_shared::EnvConfig::get().env_forbidden {
+                    vp_shared::output::print_stdout_line(format_args!(
+                        "  Run 'vp env default <version>' to set a default."
+                    ));
+                }
             }
         }
     }

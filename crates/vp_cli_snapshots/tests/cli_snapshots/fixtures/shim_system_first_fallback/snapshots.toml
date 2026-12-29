@@ -258,12 +258,19 @@ steps = [
   { argv = ["vpt", "stat-file", "$VP_HOME/.session-node-version", "--assert", "missing"], comment = "`use` wrote no session override." },
   { argv = ["vpt", "print-file", ".node-version"], comment = "`pin` kept the project version." },
 
+  # Other commands do not suggest a rejected command.
+  { argv = ["vp", "env", "list", "node"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "No tip suggests `vp env clean`." },
+  { argv = ["vp", "env", "off", "node"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "No tip suggests `vp env on`." },
+  # The Windows PATH can include a host Node.js, which `which` would display.
+  { argv = ["vp", "env", "which", "node"], envs = [["PATH", "${VP_HOME}/bin"], ["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "No tip suggests `vp env install`.", continue-on-failure = true },
+
   # The forms that display or clear a setting still run.
   { argv = ["vp", "env", "default", "node"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "A component without a version displays its default." },
   { argv = ["vp", "env", "default", "pnpm"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]] },
   { argv = ["vp", "env", "default", "--unset"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]] },
   { argv = ["vp", "env", "pin"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "Without a version, the pin is displayed." },
   { argv = ["vp", "env", "pin", "--unpin"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]] },
+  { argv = ["vp", "env", "pin"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "No tip suggests `vp env pin <version>`." },
   { argv = ["vp", "env", "use", "--unset"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]] },
 
   { argv = ["vp", "env", "use", "22.0.0", "--no-install"], envs = [["VP_ENV_FORBIDDEN", "true"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "Only the exact value 1 rejects the command." },

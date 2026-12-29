@@ -179,6 +179,8 @@ async fn pinned_message(cwd: &AbsolutePathBuf) -> Result<String, Error> {
             "No version pinned.\n  Using default: {version} (from {})",
             get_config_path()?.as_path().display()
         ),
+        // VP_ENV_FORBIDDEN=1 rejects `vp env pin <version>`.
+        None if vp_shared::EnvConfig::get().env_forbidden => "No version pinned.".to_string(),
         None => "No version pinned.\n  Run 'vp env pin <version>' to pin a version.".to_string(),
     })
 }

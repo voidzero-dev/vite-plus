@@ -117,6 +117,10 @@ fn should_print_env_header(subcommand: &EnvSubcommands) -> bool {
 }
 
 fn should_print_env_clean_tip(subcommand: &EnvSubcommands) -> bool {
+    // VP_ENV_FORBIDDEN=1 rejects `vp env clean`.
+    if vp_shared::EnvConfig::get().env_forbidden {
+        return false;
+    }
     match subcommand {
         EnvSubcommands::List { json, .. } => !json,
         EnvSubcommands::ListRemote { json, .. } => !json,

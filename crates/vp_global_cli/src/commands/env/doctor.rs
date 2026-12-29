@@ -870,7 +870,12 @@ async fn check_current_resolution(
             return (print_system_node(&system_node).await, None);
         }
         print_warning("System Node.js", &style("not found in PATH").yellow().to_string());
-        print_hint("Install Node.js or run 'vp env on' to use managed Node.js.");
+        // VP_ENV_FORBIDDEN=1 rejects `vp env on`.
+        print_hint(if vp_shared::EnvConfig::get().env_forbidden {
+            "Install Node.js."
+        } else {
+            "Install Node.js or run 'vp env on' to use managed Node.js."
+        });
         return (true, None);
     }
     match config::select_default_system_node(config, cwd).await {

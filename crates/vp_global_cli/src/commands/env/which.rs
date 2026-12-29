@@ -235,7 +235,10 @@ async fn execute_core_tool(
     if !tokio::fs::try_exists(&tool_path).await.unwrap_or(false) {
         output::error(&format!("{} not found", style(tool).for_stderr().bold()));
         eprintln!("Node.js {} is not installed.", resolution.version);
-        eprintln!("Run 'vp env install {}' to install it.", resolution.version);
+        // VP_ENV_FORBIDDEN=1 rejects `vp env install`.
+        if !vp_shared::EnvConfig::get().env_forbidden {
+            eprintln!("Run 'vp env install {}' to install it.", resolution.version);
+        }
         return Ok(exit_status(1));
     }
 

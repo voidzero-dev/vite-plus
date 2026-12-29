@@ -19,11 +19,14 @@ pub async fn execute(scope: Option<String>) -> Result<ExitStatus, Error> {
     vp_shared::output::print_stdout_line(format_args!(
         "Selected commands and shims will now prefer system tools, falling back to managed tools."
     ));
-    vp_shared::output::print_stdout_line(format_args!(""));
-    vp_shared::output::print_stdout_line(format_args!(
-        "Run {} to always use Vite+ managed tools.",
-        help::accent_command("vp env on")
-    ));
+    // VP_ENV_FORBIDDEN=1 rejects `vp env on`.
+    if !vp_shared::EnvConfig::get().env_forbidden {
+        vp_shared::output::print_stdout_line(format_args!(""));
+        vp_shared::output::print_stdout_line(format_args!(
+            "Run {} to always use Vite+ managed tools.",
+            help::accent_command("vp env on")
+        ));
+    }
 
     Ok(ExitStatus::default())
 }

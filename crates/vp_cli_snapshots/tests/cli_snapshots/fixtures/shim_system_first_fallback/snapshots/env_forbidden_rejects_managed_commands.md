@@ -192,6 +192,42 @@ error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so
 20.20.2
 ```
 
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env list node`
+
+No tip suggests `vp env clean`.
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+Node.js
+  * <version>
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env off node`
+
+No tip suggests `vp env on`.
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+✓ Node.js management set to system-first.
+
+Selected commands and shims will now prefer system tools, falling back to managed tools.
+```
+
+## `PATH=${VP_HOME}/bin VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env which node`
+
+No tip suggests `vp env install`.
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: node not found
+Node.js <version> is not installed.
+```
+
 ## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env default node`
 
 A component without a version displays its default.
@@ -200,7 +236,6 @@ A component without a version displays its default.
 VITE+ - The Unified Toolchain for the Web
 
 No default Node.js version configured.
-  Run 'vp env default <version>' to set a default.
 ```
 
 ## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env default pnpm`
@@ -239,6 +274,18 @@ VITE+ - The Unified Toolchain for the Web
 
 ✓ Removed .node-version from <workspace>
 No package.json found at package.json. No changes made.
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env pin`
+
+No tip suggests `vp env pin <version>`.
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+No version pinned.
+
+No package manager pinned.
 ```
 
 ## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env use --unset`
