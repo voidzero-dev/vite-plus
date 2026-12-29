@@ -30,7 +30,7 @@ pub fn semver_integrity_hash(hash: &str) -> Result<String, Error> {
         None => hash.to_string(),
     };
     // A version that is not valid SemVer is read as any version.
-    js_semver::Version::parse(&["0.0.0", &semver_hash].join("+")).map_err(|_| invalid_hash())?;
+    semver::Version::parse(&["0.0.0", &semver_hash].join("+")).map_err(|_| invalid_hash())?;
     Ok(semver_hash)
 }
 

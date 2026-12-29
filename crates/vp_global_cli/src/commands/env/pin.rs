@@ -78,6 +78,10 @@ pub async fn execute(
         ));
     }
 
+    // Reject an invalid hash before the Node.js pin changes a file.
+    if let Some((_, _, Some(hash))) = &specs.package_manager {
+        vp_pm_cli::semver_integrity_hash(hash)?;
+    }
     if let Some(version) = specs.node {
         do_pin(&cwd, &version, no_install, force, target).await?;
     }
@@ -901,11 +905,15 @@ async fn pin_package_manager(
         .transpose()?;
     let pinned_version =
         hash.as_ref().map_or_else(|| resolved.to_string(), |hash| format!("{resolved}+{hash}"));
+    let shadows_hash = hash.is_some()
+        && existing_hash(&package_json, true, package_manager, &resolved)
+            .and_then(|hash| vp_pm_cli::semver_integrity_hash(hash).ok())
+            != hash;
     let shadowing_top_level =
         if use_top_level { None } else { existing_package_manager_pin(&content, true) };
     let shadowing_top_level = shadowing_top_level.filter(|(name, version)| {
         PackageManagerType::from_name(name) == Some(package_manager)
-            && version.as_str() != resolved.as_str()
+            && (version.as_str() != resolved.as_str() || shadows_hash)
     });
     if let Some((name, version)) = existing_package_manager_pin(&content, use_top_level) {
         let existing = format!("{name}@{version}");
@@ -946,8 +954,9 @@ async fn pin_package_manager(
     output::success(&format!("Pinned package manager to {package_manager}@{resolved}"));
     print_package_manager_target(&package_json_path, cwd, field);
     if let Some((name, version)) = shadowing_top_level {
+        let with_hash = if shadows_hash { " with the integrity hash" } else { "" };
         output::warn(&format!(
-            "Top-level packageManager {name}@{version} remains effective; remove or update it to use devEngines.packageManager {package_manager}@{resolved}."
+            "Top-level packageManager {name}@{version} remains effective; remove or update it to use devEngines.packageManager {package_manager}@{resolved}{with_hash}."
         ));
     }
     if no_install {
@@ -990,7 +999,7 @@ fn existing_hash<'a>(
         let entries = field.as_array().map_or(std::slice::from_ref(field), Vec::as_slice);
         entries.iter().find(|entry| entry["name"] == name.as_str())?["version"].as_str()?
     };
-    pinned.strip_prefix(version)?.strip_prefix('+')
+    pinned.trim().strip_prefix(version)?.strip_prefix('+')
 }
 
 fn set_dev_engines_package_manager(
@@ -1386,6 +1395,7 @@ mod tests {
         vp_shared::EnvConfig::scoped_async(|_| async {
             for (existing, hash, expected) in [
                 ("10.18.0+sha512.keep", None, "10.18.0+sha512.keep"),
+                (" 10.18.0+sha512.keep", None, "10.18.0+sha512.keep"),
                 ("10.17.0+sha512.stale", None, "10.18.0"),
                 ("10.17.0+sha512.stale", Some("sha512.explicit"), "10.18.0+sha512.explicit"),
             ] {
@@ -1437,7 +1447,7 @@ mod tests {
                     pin_package_manager(&cwd, &cwd, pnpm, "10.18.0", Some(hash), true, true, None)
                 };
 
-                for invalid in ["sha512-!!", "sha512-", "sha512.", "sha512.!!"] {
+                for invalid in ["sha512-!!", "sha512-", "sha512.", "sha512.!!", "sha512.abc "] {
                     assert!(pin(invalid).await.is_err(), "{invalid}");
                 }
                 assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), manifest);
