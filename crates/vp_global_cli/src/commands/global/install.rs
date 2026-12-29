@@ -187,6 +187,14 @@ pub async fn install(
                 Error::Other("'vp install -g corepack' is no longer supported.".into()),
             ));
         }
+        // An update of all packages finds a copy that an older `vp install -g vite-plus` recorded.
+        if package_name == "vite-plus" {
+            output::warn(
+                "Skipped vite-plus, because `vp update -g` cannot update the global CLI. \
+                 Run `vp remove -g vite-plus` to remove this copy.",
+            );
+            continue;
+        }
         if LEGACY_PACKAGE_MANAGER_PACKAGES.contains(&package_name.as_str()) {
             output::warn(&format!("Vite+ already includes '{package_name}'; skipping."));
             continue;

@@ -82,6 +82,8 @@ vp update -g --latest
 
 With --latest, future updates follow the latest tag instead of the original tag or version range.
 
+These commands do not update the global CLI itself. For `vite-plus`, use [`vp upgrade`](/guide/upgrade) instead of `vp install -g` or `vp update -g`.
+
 `vp update -g` skips a package that you installed from a local folder, a tarball, Git, or a URL, and `vp outdated -g` does not list it. To update such a package, pass its source again:
 
 ```bash
