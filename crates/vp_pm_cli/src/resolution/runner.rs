@@ -56,7 +56,14 @@ async fn run_command(cwd: &AbsolutePath, command: ResolvedCommand) -> Result<Exi
 fn find_npm_workspace_root(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf>, Error> {
     match find_workspace_root(cwd) {
         Ok((root, _)) if matches!(root.workspace_file, WorkspaceFile::NpmWorkspaceJson(_)) => {
-            Ok((root.path.as_ref() != cwd).then(|| root.path.to_absolute_path_buf()))
+            if root.path.as_ref() == cwd {
+                return Ok(None);
+            }
+            let root = root.path.to_absolute_path_buf();
+            // `vp -C` keeps symlinks, and npm finds no workspaces when `--prefix` contains one.
+            // Windows can return a `\\?\` path here, so keep the original there.
+            let real_root = if cfg!(windows) { None } else { root.as_path().canonicalize().ok() };
+            Ok(Some(real_root.and_then(AbsolutePathBuf::new).unwrap_or(root)))
         }
         Ok(_) | Err(vt_workspace::Error::PackageJsonNotFound(_)) => Ok(None),
         Err(err) => Err(err.into()),
@@ -158,7 +165,11 @@ mod tests {
     #[test]
     fn npm_workspace_root_is_found_only_from_members() {
         let temp_dir = tempfile::tempdir().unwrap();
-        let outer = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        let temp_path = temp_dir.path();
+        // The temporary directory itself is behind a symlink on macOS.
+        #[cfg(unix)]
+        let temp_path = &temp_path.canonicalize().unwrap();
+        let outer = AbsolutePathBuf::new(temp_path.to_path_buf()).unwrap();
         for (dir, package_json) in [
             ("", r#"{"workspaces":["suite"]}"#),
             ("suite", r#"{"workspaces":["packages/*"]}"#),
@@ -178,6 +189,14 @@ mod tests {
         // npm must not edit the root for its own directory or for a package it doesn't include.
         assert_eq!(find_npm_workspace_root(&suite).unwrap(), None);
         assert_eq!(find("examples/demo"), None);
+
+        #[cfg(unix)]
+        {
+            let link = outer.join("link");
+            std::os::unix::fs::symlink(&suite, &link).unwrap();
+            let app = link.join("packages/app");
+            assert_eq!(find_npm_workspace_root(&app).unwrap(), Some(suite));
+        }
     }
 
     #[tokio::test]
