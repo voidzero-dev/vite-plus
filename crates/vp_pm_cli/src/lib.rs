@@ -67,5 +67,5 @@ pub use spec::{
     PackageManagerSpec, package_manager_override, parse_package_manager_spec,
     semver_integrity_hash, version_for_lockfile,
 };
-pub use user_config::{Config, ShimMode, get_config_path, load_config, save_config};
+pub use user_config::{Config, ShimMode, VpxDownload, get_config_path, load_config, save_config};
 pub use yarn_path::{effective_version, project_may_delegate};
