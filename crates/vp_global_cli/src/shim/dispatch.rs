@@ -1232,7 +1232,7 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
         }
     }
 
-    let tip = global_install_tip::applies_to(tool, args);
+    let tip = global_install_tip::find(tool, args);
 
     // For npm install/uninstall -g, use spawn+wait so we can post-check/cleanup binaries
     if tool == "npm" {
@@ -1265,8 +1265,10 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
                     &node_dir,
                     &node_version,
                 );
-                if tip && !settings.quiet {
-                    global_install_tip::print();
+                if let Some(tip) = tip
+                    && !settings.quiet
+                {
+                    tip.print();
                 }
             }
             return exit_code;
@@ -1286,7 +1288,7 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
     }
 
     // Only a command that a user typed has a tip. All others use the exec below.
-    if tip {
+    if let Some(tip) = tip {
         let exit_code = exec::spawn_tool(&tool_path, args, child_env.clone());
         // npm gets here without link checks, for example to install from a URL.
         if exit_code == 0
@@ -1294,7 +1296,7 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
                 || NpmInstallSettings::read(args, &tool_path, &child_env)
                     .is_some_and(|settings| !settings.dry_run && !settings.quiet))
         {
-            global_install_tip::print();
+            tip.print();
         }
         return exit_code;
     }

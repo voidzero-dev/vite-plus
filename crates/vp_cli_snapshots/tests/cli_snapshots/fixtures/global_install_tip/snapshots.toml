@@ -18,6 +18,20 @@ steps = [
 ]
 
 [[case]]
+name = "global_install_tip_vite_plus"
+vp = "global"
+unset-env = ["VP_CLI_TEST"]
+env = { VP_PNPM_VERSION = "11.24.0", VP_BUN_VERSION = "1.3.11" }
+comment = "`vp install -g vite-plus` does not update the global CLI, so the tip names `vp upgrade`. The registry serves a small `vite-plus` with the commands of the real package."
+steps = [
+  { argv = ["npm", "install", "-g", "vite-plus"] },
+  { argv = ["npm", "install", "-g", "vite-plus@latest"] },
+  { argv = ["npm", "install", "-g", "vite-plus@latest", "--silent"], comment = "No tip with --silent." },
+  { argv = ["pnpm", "add", "-g", "vite-plus@latest"], envs = [["PNPM_HOME", "${workspace}/pnpm-home"], ["PATH", "${workspace}/pnpm-home/bin${PATH_SEPARATOR}${PATH}"]] },
+  { argv = ["bun", "add", "-g", "vite-plus"] },
+]
+
+[[case]]
 name = "global_install_canceled"
 vp = "global"
 # Windows has no SIGTERM.
