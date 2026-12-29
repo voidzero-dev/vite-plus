@@ -624,9 +624,9 @@ async fn find_system_node_runtime() -> Option<JsRuntime> {
 
 /// Prepare the PATH for the children of a JS command that runs on `runtime`.
 ///
-/// Directories already on PATH keep their order if `runtime` is the first Node.js
-/// there. A system-first npm also wins over the npm bundled with a managed
-/// `runtime`, as in `prepend_js_runtime_to_path_env`.
+/// Directories already on PATH keep their order. A system-first npm there also
+/// wins over the npm bundled with a managed `runtime`, as in
+/// `prepend_js_runtime_to_path_env`.
 async fn prepare_child_path(
     runtime: &JsRuntime,
     project_path: &AbsolutePath,
@@ -644,7 +644,11 @@ async fn prepare_child_path(
         // As in `find_system_node_runtime`, an unreadable config selects no system tool.
         _ => None,
     };
-    if system_npm.is_some() {
+    let bin_dir = runtime.get_bin_prefix();
+    // If the directory of a managed Node.js is on PATH behind another `node`, only its
+    // `node` goes first. Its other tools must not replace the ones that PATH selects.
+    let is_on_path = std::env::split_paths(env.path()).any(|dir| dir == bin_dir.as_path());
+    if system_npm.is_some() || (is_on_path && !runtime.is_system()) {
         shim::dispatch::keep_selected_node_first(
             &mut env,
             runtime,
@@ -652,11 +656,7 @@ async fn prepare_child_path(
             project_path,
         )?;
     } else {
-        // The bin directory of a managed Node.js can be on PATH behind another `node`.
-        let bin_dir = runtime.get_bin_prefix();
-        let is_first = runtime.is_system()
-            || shim::dispatch::is_first_node(&bin_dir, env.path(), project_path);
-        env.prepend(bin_dir, &["node"], PrependOptions { dedupe_anywhere: is_first })?;
+        env.prepend(bin_dir, &["node"], PrependOptions { dedupe_anywhere: true })?;
     }
     Ok(env)
 }
@@ -825,8 +825,14 @@ mod tests {
 
         let temp = tempfile::TempDir::new().unwrap();
         let root = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
-        let [tools, managed, other] = ["tools", "js_runtime/node/22.23.4/bin", "other"]
-            .map(|dir| root.join(dir).as_path().to_path_buf());
+        let node_home = root.join("js_runtime/node/22.23.4");
+        let [tools, managed, managed_node, other] = [
+            root.join("tools"),
+            node_home.join("bin"),
+            node_home.join("binary-only"),
+            root.join("other"),
+        ]
+        .map(|dir| dir.as_path().to_path_buf());
         std::fs::create_dir_all(&tools).unwrap();
         for dir in [&managed, &other] {
             std::fs::create_dir_all(dir).unwrap();
@@ -835,9 +841,10 @@ mod tests {
             std::fs::set_permissions(dir.join("node"), mode).unwrap();
         }
         for (path, expected) in [
-            (vec![&tools, &other], [&managed, &tools, &other]),
-            (vec![&tools, &other, &managed], [&managed, &tools, &other]),
-            (vec![&tools, &managed, &other], [&tools, &managed, &other]),
+            (vec![&tools, &other], vec![&managed, &tools, &other]),
+            (vec![&tools, &other, &managed], vec![&managed_node, &tools, &other, &managed]),
+            (vec![&managed_node, &other, &managed], vec![&managed_node, &other, &managed]),
+            (vec![&tools, &managed, &other], vec![&tools, &managed, &other]),
         ] {
             let path = std::env::join_paths(path).unwrap();
             let vars =

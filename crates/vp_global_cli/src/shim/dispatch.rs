@@ -912,16 +912,6 @@ pub(crate) fn find_system_first_npm(
     find_system_tool_on_path_in("npm", path, cwd).filter(|path| is_outside_vite_plus(path))
 }
 
-/// Whether the first `node` on `path` is the one in `bin_dir`.
-pub(crate) fn is_first_node(
-    bin_dir: &AbsolutePath,
-    path: &std::ffi::OsStr,
-    cwd: &AbsolutePath,
-) -> bool {
-    vp_command::resolve_bin("node", Some(path), cwd)
-        .is_ok_and(|node| node.parent() == Some(bin_dir))
-}
-
 /// Keep the `node` of `runtime` first on the child PATH.
 ///
 /// The directory of a system package manager can also contain `node`. The bin
@@ -949,7 +939,9 @@ pub(crate) fn keep_selected_node_first(
         child_env.prepend(dir, &[], PrependOptions::default())?;
     }
     let bin_dir = runtime.get_bin_prefix();
-    if is_first_node(&bin_dir, child_env.path(), cwd) {
+    if vp_command::resolve_bin("node", Some(child_env.path()), cwd)
+        .is_ok_and(|node| node.parent() == Some(bin_dir.as_absolute_path()))
+    {
         // PATH stays the same; record `node` for the children.
         child_env.prepend(bin_dir, &["node"], PrependOptions { dedupe_anywhere: true })?;
         return Ok(launcher_dir);
