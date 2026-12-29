@@ -3941,6 +3941,10 @@ function collectTsdownTargetsFromScript(
     // Another program can run it, as in `c8 tsdown > $LOG`.
     addScopeTsdownTargets(getScope(initialCwd), found, wsIndex, false);
   }
+  addTsdownTargets(found, targets);
+}
+
+function addTsdownTargets(found: TsdownTargetSet, targets: TsdownTargetSet): void {
   targets.all ||= found.all;
   for (const dir of found.dirs) {
     targets.dirs.add(dir);
@@ -4080,38 +4084,25 @@ function collectWorkspaceTsdownUsage(
     configFiles: new Set<string>(),
   };
 
+  // The packages with these commands. Their `node_modules/.bin` stays on the `PATH` after a `cd`.
+  const users = new Set<string>();
+
   for (const dir of allWorkspaceDirs) {
-    if (targets.all) {
-      break;
-    }
     const realDir = safeRealpath(dir);
     const pkg = manifestsByDir.get(realDir);
-    if (pkg) {
-      if (isObjectValue(pkg.scripts)) {
-        for (const script of Object.values(pkg.scripts)) {
-          if (typeof script === 'string') {
-            collectTsdownTargetsFromScript(script, realDir, index, targets);
-          }
-          if (targets.all) {
-            break;
-          }
-        }
-      }
-      if (!targets.all) {
-        for (const command of extractLintStagedCommands(pkg['lint-staged'])) {
-          collectTsdownTargetsFromScript(command, realDir, index, targets);
-          if (targets.all) {
-            break;
-          }
-        }
-      }
-    }
-    if (!targets.all) {
-      for (const task of extractViteConfigRunTaskCommands(dir)) {
-        collectTsdownTargetsFromScript(task.command, task.cwd, index, targets);
-        if (targets.all) {
-          break;
-        }
+    const scripts = [
+      ...(isObjectValue(pkg?.scripts) ? Object.values(pkg.scripts) : []),
+      ...extractLintStagedCommands(pkg?.['lint-staged']),
+    ].filter((script) => typeof script === 'string');
+    for (const { command, cwd } of [
+      ...scripts.map((command) => ({ command, cwd: realDir })),
+      ...extractViteConfigRunTaskCommands(dir),
+    ]) {
+      const found: TsdownTargetSet = { all: false, dirs: new Set(), configFiles: new Set() };
+      collectTsdownTargetsFromScript(command, cwd, index, found);
+      addTsdownTargets(found, targets);
+      if (found.dirs.size > 0) {
+        users.add(realDir);
       }
     }
   }
@@ -4136,6 +4127,10 @@ function collectWorkspaceTsdownUsage(
     } else {
       requiredDepDirs.add(rootRealPath);
     }
+  }
+
+  for (const user of users) {
+    requiredDepDirs.add(index.declaresTsdownByDir.get(user) === true ? user : rootRealPath);
   }
 
   return { requiredDepDirs, targetedDirs, referencedConfigFiles: targets.configFiles };
