@@ -92,6 +92,8 @@ export default defineConfig({
 
 When `vite.config.ts` imports plugins at the top level, they are evaluated for every command, including `vp lint`, `vp fmt`, editor integrations, and long-lived background processes. This can make config loading slow and may trigger plugin setup side effects, such as reading files, starting watchers, or connecting to services.
 
+`vp check`, `vp fmt`, `vp lint`, `vp pack`, `vp run`, and `vp staged` only read settings. If one of them needs more than 500 ms to load the config file, it ends with a note that shows the time and links here. The note appears only in an interactive terminal. It does not appear in CI, in tasks that `vp run` starts, or with flags such as `--silent` and `--json`.
+
 Use `lazyPlugins` in the top-level `plugins` array to skip plugin setup when a command only reads settings from the config file. Commands such as `vp dev`, `vp build`, `vp test`, and `vp preview` still load the plugins.
 
 ```ts [vite.config.ts]

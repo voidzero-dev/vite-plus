@@ -194,12 +194,10 @@ pub type BoxedResolverFn = Box<
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<ResolveCommandResult>> + 'static>>,
 >;
 
-/// Vite config resolver returning a JSON string for the requested context.
+/// Vite config resolver, by default returning a JSON string for the requested context.
 /// Uses Arc for cloning and Send + Sync for use in UserConfigLoader
-pub type ViteConfigResolverFn<T = String> = Arc<
-    dyn Fn(T) -> Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send + 'static>>
-        + Send
-        + Sync,
+pub type ViteConfigResolverFn<T = String, R = String> = Arc<
+    dyn Fn(T) -> Pin<Box<dyn Future<Output = anyhow::Result<R>> + Send + 'static>> + Send + Sync,
 >;
 
 /// CLI options containing JavaScript resolver functions (using boxed futures for simplicity)
@@ -220,6 +218,7 @@ pub struct CliOptions {
     pub toolchain_manifest_path: String,
     pub vite_plus_package_path: String,
     pub resolve_check_config: ViteConfigResolverFn<crate::JsCheckConfigContext>,
+    pub share_nearest_config: ViteConfigResolverFn<crate::JsNearestConfigContext, ()>,
     pub resolve_universal_vite_config: ViteConfigResolverFn,
     /// Host Node.js version (`process.version`), used for the package-manager
     /// lifecycle env user agent.

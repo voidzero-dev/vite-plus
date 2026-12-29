@@ -3054,7 +3054,7 @@ export interface BindingGeneratedCodeOptions {
 export type BindingHmrUpdate =
   | {
       type: 'Changed';
-      changedIds: Array<string> /** Every module stamped at `gen`. A client drops its factory of each one. */;
+      changedIds: Array<string>; /** Every module stamped at `gen`. A client drops its factory of each one. */
       staleIds: Array<string>;
       gen: number;
     }
@@ -4325,6 +4325,8 @@ export interface CliOptions {
   vitePlusPackagePath: string;
   /** Read dynamic check settings without running Vite plugin hooks. */
   resolveCheckConfig: (err: Error | null, arg: JsCheckConfigContext) => Promise<string>;
+  /** Evaluate the config that several tool runs of `vp check` read, and share it with them. */
+  shareNearestConfig: (err: Error | null, arg: JsNearestConfigContext) => Promise<undefined>;
   /** Resolve dynamic task settings through Vite. */
   resolveUniversalViteConfig: (err: Error | null, arg: string) => Promise<string>;
 }
@@ -4585,6 +4587,15 @@ export interface JsCommandResolvedResult {
   binPath: string;
   envs: Record<string, string>;
   skipVitestRunPrefix?: boolean;
+}
+
+/** The tool runs of `vp check` that start without `-c` and look up a config from `cwd`. */
+export interface JsNearestConfigContext {
+  cwd: string;
+  /** The config field that each run reads, `fmt` or `lint`, in the order of the runs. */
+  reads: Array<string>;
+  /** The environment that the tools get, without the variables that only one tool gets. */
+  envs: Record<string, string>;
 }
 
 /** Whether a script has a command that `rewrite_prettier` leaves on Prettier. */
@@ -4979,6 +4990,12 @@ export interface RunResult {
 }
 
 /**
+ * Whether a tip after `vp <command> <args>` can print. The rules for all optional
+ * notes of both CLIs are in `vp_shared::OptionalNote`.
+ */
+export declare function shouldPrintTip(command: string, args: Array<string>): boolean;
+
+/**
  * Whether the Vite+ banner should be emitted in the current environment.
  *
  * Mirrors `vp_shared::header::should_print_header` so both CLIs apply
@@ -5178,6 +5195,13 @@ export declare namespace oxcNode {
     ) => LoadFnOutput | Promise<LoadFnOutput>,
     helperModuleName?: string | undefined | null,
   ): LoadFnOutput | Promise<LoadFnOutput>;
+  /** The path of the file that `createResolve` finds, for `require()`. */
+  export function resolveForRequire(
+    cwd: string,
+    parent: string,
+    specifier: string,
+    conditions: Array<string>,
+  ): string | null;
   /**
    * Turn the expansion of `import.meta.glob` on or off for this thread; oxc-node's default
    * is off.

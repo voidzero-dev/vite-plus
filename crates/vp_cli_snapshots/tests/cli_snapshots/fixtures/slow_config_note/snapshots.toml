@@ -1,0 +1,19 @@
+[[case]]
+name = "slow_config_note"
+vp = "local"
+# On Windows, pipe-stdin finds only the global vp.exe, not the local vp.cmd.
+link-node-modules = true
+# The baseline variable turns the note off, so that a slow machine cannot change other snapshots.
+unset-env = ["VP_CLI_TEST"]
+steps = [
+  { argv = ["vp", "lint", "src"], comment = "Oxlint loads the config and prints the note after its output." },
+  { argv = ["vp", "fmt", "--check", "src"], comment = "The same with Oxfmt." },
+  { argv = ["vp", "check", "src"], comment = "Both tools reuse the config that vp check loads, so the note prints once." },
+  { argv = ["vp", "pack"], comment = "The pack entry loads the config." },
+  { argv = ["vp", "run", "lint"], comment = "Only vp run prints the note, not the task." },
+  { argv = ["vp", "lint", "--silent", "src"], comment = "No note with --silent." },
+  { argv = ["vp", "fmt", "--", "--list-different", "src"], comment = "The same after a leading --, which `pnpm run` keeps and the local CLI consumes." },
+  { argv = ["vp", "pack", "--logLevel", "silent"], comment = "No note with the log level silent." },
+  { argv = ["vpt", "pipe-stdin", "x", "--", "node", "../node_modules/vite-plus/bin/vp", "lint", "src"], comment = "No note if only stdin is piped, as in a pre-push hook." },
+  { argv = ["vp", "lint", "src"], envs = [["CI", "true"]], comment = "No note in CI." },
+]

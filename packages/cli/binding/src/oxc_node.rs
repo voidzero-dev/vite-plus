@@ -157,6 +157,18 @@ pub fn create_last_resolve<'env>(
     ::oxc_node::create_last_resolve(env, options, specifier, context, next_resolve)
 }
 
+/// The path of the file that `createResolve` finds, for `require()`.
+#[napi(namespace = "oxcNode")]
+pub fn resolve_for_require(
+    env: Env,
+    cwd: String,
+    parent: String,
+    specifier: String,
+    conditions: Vec<String>,
+) -> Result<Option<String>> {
+    ::oxc_node::resolve_for_require(env, cwd, parent, specifier, conditions)
+}
+
 /// Whether one of `names`, each a way to name a module after `--require` or `--import`, is the
 /// first module that Node.js preloads, so that no other code registered hooks before it. Only
 /// for the main thread.

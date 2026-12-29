@@ -1180,6 +1180,7 @@ module.exports.rewritePrettier = nativeBinding.rewritePrettier;
 module.exports.rewriteScripts = nativeBinding.rewriteScripts;
 module.exports.run = nativeBinding.run;
 module.exports.runCommand = nativeBinding.runCommand;
+module.exports.shouldPrintTip = nativeBinding.shouldPrintTip;
 module.exports.shouldPrintVitePlusHeader = nativeBinding.shouldPrintVitePlusHeader;
 module.exports.systemPackageManager = nativeBinding.systemPackageManager;
 module.exports.upsertJsonConfig = nativeBinding.upsertJsonConfig;

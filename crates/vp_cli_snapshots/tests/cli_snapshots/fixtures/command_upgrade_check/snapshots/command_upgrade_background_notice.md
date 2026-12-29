@@ -59,6 +59,18 @@ Supported silent add succeeds without consuming the cached update notice.
 ## `vpt stat-file package-lock.json --assert file`
 
 
+## `GIT_INDEX_FILE=.git/index vp env off`
+
+A command in a git hook does not consume the cached update notice.
+
+```
+✓ Node.js and package-manager management set to system-first.
+
+Selected commands and shims will now prefer system tools, falling back to managed tools.
+
+Run `vp env on` to always use Vite+ managed tools.
+```
+
 ## `vp env off`
 
 The next interactive command displays the cached update notice.

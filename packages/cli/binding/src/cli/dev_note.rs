@@ -12,7 +12,8 @@ use vt_path::AbsolutePath;
 use vt_str::{Str, format};
 
 pub(super) fn resolve(cwd: &AbsolutePath, invocation_dir: Option<&Path>) -> Option<Str> {
-    let (dir, manifest) = script_note::package_for_note(cwd)?;
+    // Only a `vp dev` without arguments gets here, so it cannot ask for quiet output.
+    let (dir, manifest) = script_note::package_for_note(cwd, false)?;
     let (action, command) = suggestion(cwd, dir, &manifest)?;
     let (command, location) =
         match invocation_dir.and_then(|origin| command_from(command, origin, dir.as_path())) {

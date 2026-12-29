@@ -60,7 +60,7 @@ vp pm approve-builds [PACKAGES...] [OPTIONS]
 
 **Positional arguments:**
 
-- `PACKAGES...`: One or more package names to approve.
+- `PACKAGES...`: One or more package names to approve. With pnpm, names require v11.0.0 or later. Earlier versions ignore them, so Vite+ exits with an error.
   - Prefix with `!` to deny (`!core-js`) — pnpm only; for bun this prints a warning explaining the model doesn't support denylisting and skips the denied entries.
   - Omitting all positionals (and `--all`) launches **interactive mode** on pnpm; bun has no interactive picker so we print a `note` asking the user to pass package names explicitly.
 
@@ -117,7 +117,7 @@ Running: pnpm approve-builds
 
 ```bash
 $ vp pm approve-builds esbuild fsevents
-Detected package manager: pnpm@10.32.0
+Detected package manager: pnpm@11.0.0
 Running: pnpm approve-builds esbuild fsevents
 ✔ esbuild approved
 ✔ fsevents approved
@@ -131,7 +131,7 @@ Running: pnpm approve-builds esbuild fsevents
 
 ```bash
 $ vp pm approve-builds esbuild !core-js
-Detected package manager: pnpm@10.32.0
+Detected package manager: pnpm@11.0.0
 Running: pnpm approve-builds esbuild !core-js
 ✔ esbuild approved
 ✗ core-js denied
@@ -160,7 +160,7 @@ Running: bun pm trust --all
 ```
 
 - **pnpm** ≥ v10.32.0: forwards to `pnpm approve-builds --all`.
-- **pnpm** < v10.32.0: errors with a usage hint asking the user to upgrade pnpm or enumerate the packages explicitly.
+- **pnpm** < v10.32.0: errors with a usage hint asking the user to upgrade pnpm.
 - **bun**: forwards to `bun pm trust --all`.
 - **npm / yarn**: warning as above; no-op.
 
@@ -487,7 +487,7 @@ Running: bun pm trust esbuild
 
 ```
 $ vp pm approve-builds esbuild
-Detected package manager: pnpm@10.32.0
+Detected package manager: pnpm@11.0.0
 Running: pnpm approve-builds esbuild
 ERR_PNPM_CONFIG_WRITE_FAILED: cannot write pnpm-workspace.yaml
 exit code: 1

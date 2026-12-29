@@ -18,10 +18,9 @@ import { addHook } from 'pirates';
 
 import { installRequire, registerInThread } from '../../../oxc-node/packages/core/loader.mjs';
 import { installSignalAck } from '../../../oxc-node/packages/core/signal-ack.mjs';
+import { canRegisterSyncHooks, hooksThreadLoadsSync } from './script-hooks-support.ts';
 import {
-  canRegisterSyncHooks,
   hasThreadScriptConfig,
-  hooksThreadLoadsSync,
   isSupportedNodeVersion,
   loaderOptions,
   loadOxcNode,
