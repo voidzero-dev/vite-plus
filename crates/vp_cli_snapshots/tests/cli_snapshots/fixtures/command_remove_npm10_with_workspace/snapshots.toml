@@ -36,3 +36,12 @@ steps = [
   { argv = ["vp", "remove", "-w", "testnpm2", "--", "--no-audit"], cwd = "packages/app", envs = [["npm_config_userconfig", "dry-run.npmrc"]], comment = "The environment variable works the same way." },
   ["vpt", "print-file", "package.json"],
 ]
+
+[[case]]
+name = "npm_remove_keeps_global_npmrc"
+vp = "global"
+steps = [
+  { argv = ["vp", "add", "testnpm2", "-w", "--", "--no-audit"], snapshot = false },
+  { argv = ["vp", "remove", "-w", "testnpm2", "--", "--no-audit"], cwd = "packages/app", envs = [["NPM_CONFIG_PREFIX", "../../global-prefix"]], comment = "The global npmrc sets dry-run, so nothing is removed." },
+  ["vpt", "print-file", "package.json"],
+]

@@ -69,5 +69,6 @@ The outer workspace gets no lockfile.
 
 ```
 package.json
+pnpm-workspace.yaml
 suite
 ```
