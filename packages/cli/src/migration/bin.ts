@@ -1914,6 +1914,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           workspaceInfoOptional,
           importRuleConfig,
           report,
+          { rewritesScripts: false },
         );
         if (bootstrapPending(retainedImportDependencies)) {
           await reconcileBootstrap(retainedImportDependencies);
@@ -2010,6 +2011,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           workspaceInfoOptional,
           resolvedImportRuleConfig,
           report,
+          { rewritesScripts: false },
         );
       }
       updateMigrationProgress('Rewriting toolchain imports across the workspace');

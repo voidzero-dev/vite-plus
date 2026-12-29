@@ -30,7 +30,6 @@ import { isNode } from '../vitest-v5/ast.ts';
 import type { DependencyBag } from './shared.ts';
 import {
   COMMAND_LAUNCHERS,
-  OXC_TOOL_NAMES,
   readCommandRecords,
   readPackageJsonIfExists,
   warnMigration,
@@ -82,13 +81,14 @@ const EXECUTORS = new Set(['npx', 'bunx', 'pnpx', 'vpx']);
 const RUNNERS = new Set([...EXECUTORS, 'npm', 'pnpm', 'yarn', 'bun']);
 // Programs that run the command in their arguments. `RUN` is a Dockerfile instruction.
 const WRAPPERS = new Set(
-  'CMD command corepack cross-env cross-env-shell docker docker-compose dotenv ENTRYPOINT env exec find nice nohup RUN sudo time timeout xargs xvfb-run'.split(
+  'caffeinate CMD command corepack cross-env cross-env-shell docker docker-compose dotenv ENTRYPOINT env exec find nice nohup RUN sudo time timeout xargs xvfb-run'.split(
     ' ',
   ),
 );
 // Programs that run commands given as quoted arguments.
 const LAUNCHERS = new Map([
   ...COMMAND_LAUNCHERS,
+  ['chokidar', (previous: string) => previous === '-c' || previous === '--command'] as const,
   ...['cross-env-shell', 'eval', 'run-p', 'run-s', 'start-server-and-test'].map(
     (name): [string, () => boolean] => [name, () => true],
   ),
@@ -451,6 +451,10 @@ class ToolUses {
     }
     if (name === 'vp' && /^(?:exec|dlx)$/.test(args[0])) {
       this.readRunner('vpx', args.slice(1), place);
+      return;
+    }
+    // `vp run build -- eslint` passes the name to the task.
+    if (name === 'vp' && args[0] === 'run') {
       return;
     }
     if (place.hasBin && (isTool(name) || SCRIPT_TOOLS.has(name))) {
@@ -1060,16 +1064,24 @@ export function collectHookUses(projectPaths: ReadonlyArray<string>): {
   };
 }
 
+interface RemainingRunOptions {
+  /** The hook setup moves the lint-staged rules of the root to its Vite config. */
+  movesStaged?: boolean;
+  /** Set to `false` after the migration of the scripts, which can leave a command of its own. */
+  rewritesScripts?: boolean;
+}
+
 /**
- * Each run of Oxlint or Oxfmt that the migration leaves in a `package.json` script, a lint-staged
- * rule, or a Vite config. It writes `oxlint` in a script as `vp lint`, but it does not change
- * `npx oxlint` or the `staged` block of a Vite config. See `collectKeptScriptTools` for the scripts
- * that keep `oxlint` because its config cannot merge. With `movesStaged`, the hook setup moves the
- * lint-staged rules of the root to its Vite config, so their runs have the name of that file.
+ * Each run of one of the `tools` that the migration leaves in a `package.json` script, a
+ * lint-staged rule, or a Vite config. It writes `oxlint` in a script as `vp lint`, but it does not
+ * change `npx oxlint` or the `staged` block of a Vite config. See `collectKeptScriptTools` for the
+ * scripts that keep `oxlint` because its config cannot merge. With `movesStaged`, the hook setup
+ * moves the lint-staged rules of the root to its Vite config, so their runs have the name of that file.
  */
-export function collectRemainingOxcRuns(
+export function collectRemainingRuns(
   projectPaths: ReadonlyArray<string>,
-  { movesStaged = false }: { movesStaged?: boolean } = {},
+  tools: ReadonlySet<string>,
+  { movesStaged = false, rewritesScripts = true }: RemainingRunOptions = {},
 ): Array<ToolRun> {
   const manifests = readManifests(projectPaths);
   const [rootDir] = projectPaths;
@@ -1082,7 +1094,8 @@ export function collectRemainingOxcRuns(
     const moves = movesStaged && dir === rootDir && !hasStagedConfigInViteConfig(dir);
     for (const { file, field, record } of readCommandRecords(dir)) {
       const scripts = Object.fromEntries(stringsIn(record).entries());
-      const updated = rewriteCoreScriptsObject({ ...pkg, scripts }, dir) ?? scripts;
+      const updated =
+        (rewritesScripts && rewriteCoreScriptsObject({ ...pkg, scripts }, dir)) || scripts;
       collect(moves && field !== 'scripts' ? viteConfig : file, (uses) => {
         for (const command of Object.values(updated)) {
           uses.readShell(command, place);
@@ -1090,14 +1103,14 @@ export function collectRemainingOxcRuns(
       });
     }
     const content = fs.existsSync(viteConfig) ? fs.readFileSync(viteConfig, 'utf8') : '';
-    if ([...OXC_TOOL_NAMES].some((name) => content.includes(name))) {
+    if ([...tools].some((name) => content.includes(name))) {
       // A rule can be in a variable or a function, so each string counts as a command.
       collect(viteConfig, (uses) => {
         uses.readFile(viteConfig, content, { ...place, isCommands: true });
       });
     }
   }
-  return runs.filter(({ tool }) => OXC_TOOL_NAMES.has(tool));
+  return runs.filter(({ tool }) => tools.has(tool));
 }
 
 export function createToolRunCheck(projectPaths: ReadonlyArray<string>, tool: string) {

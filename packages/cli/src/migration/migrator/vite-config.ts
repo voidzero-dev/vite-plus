@@ -108,9 +108,11 @@ import {
   LINT_STAGED_ALL_CONFIG_FILES,
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
+  NON_CWD_SHELL_STATE_COMMANDS,
   OXLINT_OWNER_CONFIG_KEYS,
   packageDeclaresRuntimeDependency,
   readPackageJsonIfExists,
+  resolveCdDirectory,
   rewriteScriptMap,
   SHELL_STATE_COMMANDS,
   warnMigration,
@@ -2280,39 +2282,6 @@ function extractConfigPaths(args: ReadonlyArray<string>): Array<string> {
   return findConfigArgs(args).map(({ value }) => value);
 }
 
-function applyCdDirectory(
-  args: ReadonlyArray<string>,
-  currentCwd: string | undefined,
-): string | undefined {
-  let i = 0;
-  while (i < args.length) {
-    const arg = args[i];
-    if (arg === '--') {
-      i++;
-      break;
-    }
-    if (arg === '-L' || arg === '-P') {
-      i++;
-      continue;
-    }
-    break;
-  }
-  const dirArg = args[i];
-  if (
-    dirArg === undefined ||
-    i + 1 < args.length ||
-    dirArg === '-' ||
-    dirArg.startsWith('~') ||
-    isDynamicShellPath(dirArg)
-  ) {
-    return undefined;
-  }
-  if (currentCwd === undefined) {
-    return undefined;
-  }
-  return path.resolve(currentCwd, dirArg.replaceAll('\\', '/'));
-}
-
 interface PackageManagerWrapperResult {
   start: number;
   cwd: string | undefined;
@@ -2333,7 +2302,6 @@ const NPM_VALUE_FLAGS = new Set([
   '--registry',
 ]);
 
-const NON_CWD_SHELL_STATE_COMMANDS = new Set(['export', 'set', 'unset']);
 const HOOK_DIRS = ['.vite-hooks', '.husky'] as const;
 
 function normalizeCommandName(token: string): string {
@@ -3286,7 +3254,7 @@ function readScriptCommands(script: string, directory: string | undefined): Arra
     if (name === 'cd') {
       hasDirectoryChange = true;
       // After `||`, the command does not always run.
-      cwd = operator === '||' ? undefined : applyCdDirectory(values.slice(start + 1), cwd);
+      cwd = operator === '||' ? undefined : resolveCdDirectory(values.slice(start + 1), cwd);
     } else if (
       // `command cd a` and `builtin cd a` also change the directory.
       values.some((value) => value === 'cd' || value === 'chdir') ||

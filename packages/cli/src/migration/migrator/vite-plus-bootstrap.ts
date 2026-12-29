@@ -74,7 +74,6 @@ import {
   workspaceUsesWebdriverioProvider,
   yarnrcSatisfiesVitePlus,
   yarnSupportsPreapprovedPackages,
-  scriptsNeedTsdown,
   findFormatterInCommands,
   usesPrettier,
 } from '../migrator.ts';
@@ -376,11 +375,7 @@ function reconcileVitePlusBootstrapPackage(
 
   // Match the fresh migration and catalog cleanup. A preserved import still
   // needs its declared dependency in this package.
-  removeBundledDevDependencies(
-    pkg,
-    retainedImportDependencies?.bundled.get(projectPath),
-    scriptsNeedTsdown(pkg) || (ensureVitePlus && catalogAdditions.has('tsdown')),
-  );
+  removeBundledDevDependencies(pkg, retainedImportDependencies?.bundled.get(projectPath));
 
   if (usesAnyOptInProvider && packageManager === PackageManager.npm) {
     const viteAlreadyDirect = installGroups.some(
@@ -493,7 +488,7 @@ export function collectCatalogAdditions(
     const pkg = readJsonFile(packageJsonPath) as BootstrapPackageJson;
     // Migration keeps these declarations, and a `catalog:` reference among them still needs its entry.
     for (const name of REMOVE_PACKAGES) {
-      if (declaresRuntimeDependency(pkg, name) || (name === 'tsdown' && scriptsNeedTsdown(pkg))) {
+      if (declaresRuntimeDependency(pkg, name)) {
         names.add(name);
       }
     }
