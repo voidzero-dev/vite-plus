@@ -315,6 +315,7 @@ pub(crate) fn is_local_package_spec(spec: &str) -> bool {
             && spec.len() >= 3
             && spec.as_bytes()[1] == b':'
             && (spec.as_bytes()[2] == b'\\' || spec.as_bytes()[2] == b'/'))
+        || (is_tarball_path(spec) && split_package_spec(spec).1.is_none())
 }
 
 /// Parse package spec into name and optional version.
@@ -388,12 +389,7 @@ pub(crate) fn non_registry_spec(spec: &str) -> Option<String> {
     }
     let (name, Some(selector)) = split_package_spec(spec) else { return None };
     let is_alias = selector.get(..4).is_some_and(|scheme| scheme.eq_ignore_ascii_case("npm:"));
-    // npm reads `owner/repo.tgz` as a GitHub repository, and any other tarball path as a file.
-    let source = if is_local_package_spec(selector)
-        || (is_tarball_spec(selector)
-            && !selector.contains(':')
-            && selector.matches('/').count() != 1)
-    {
+    let source = if is_local_package_spec(selector) || is_tarball_path(selector) {
         absolute(selector)
     } else if is_alias || is_registry_selector(selector) {
         return None;
@@ -410,6 +406,11 @@ fn is_registry_selector(selector: &str) -> bool {
 // npm also treats a bare tarball filename as a file install.
 fn is_tarball_spec(spec: &str) -> bool {
     spec.ends_with(".tgz") || spec.ends_with(".tar.gz") || spec.ends_with(".tar")
+}
+
+/// npm reads `owner/repo.tgz` as a GitHub repository, and any other tarball path as a file.
+fn is_tarball_path(spec: &str) -> bool {
+    is_tarball_spec(spec) && !spec.contains(':') && spec.matches('/').count() != 1
 }
 
 /// Package name behind an npm alias version part (`npm:<target>[@<spec>]`).
