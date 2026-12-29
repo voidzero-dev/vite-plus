@@ -255,6 +255,8 @@ pub mod version;
 // Category D: Environment Management
 pub mod env;
 pub mod shell;
+#[cfg(windows)]
+mod windows_uninstall;
 
 // Standalone binary commands
 pub mod vpr;
