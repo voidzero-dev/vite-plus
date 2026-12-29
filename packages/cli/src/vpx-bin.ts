@@ -44,10 +44,12 @@ function errorMsg(message: string) {
 function prependLocalBins(env: NodeJS.ProcessEnv, cwd: string): NodeJS.ProcessEnv {
   const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH') ?? 'PATH';
   const entries = (env[key] ?? '').split(path.delimiter).filter(Boolean);
-  const bins = nodeModulesBinPaths(cwd).filter(
-    (bin) => !entries.includes(bin) && statSync(bin, { throwIfNoEntry: false })?.isDirectory(),
+  const bins = nodeModulesBinPaths(cwd).filter((bin) =>
+    statSync(bin, { throwIfNoEntry: false })?.isDirectory(),
   );
-  env[key] = [...bins, ...entries].join(path.delimiter);
+  // On Windows, an entry can have `/` separators.
+  const others = entries.filter((entry) => !bins.includes(path.normalize(entry)));
+  env[key] = [...bins, ...others].join(path.delimiter);
   return env;
 }
 
