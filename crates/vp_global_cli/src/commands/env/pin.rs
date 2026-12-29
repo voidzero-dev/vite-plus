@@ -11,7 +11,7 @@ use std::{io::Write, process::ExitStatus};
 
 use vp_js_runtime::{NodeProvider, VersionSource, nvmrc_version_spans, resolve_node_version};
 use vp_pm_cli::{
-    PackageManagerType, download_package_manager_for_cwd,
+    PackageManagerSpec, PackageManagerType, download_package_manager_for_cwd,
     resolve_package_manager_from_package_json, resolve_package_manager_version_for_cwd,
 };
 use vp_shared::output;
@@ -78,25 +78,14 @@ pub async fn execute(
         ));
     }
 
-    // Reject an invalid hash before the Node.js pin changes a file.
     if let Some((_, _, Some(hash))) = &mut specs.package_manager {
         *hash = vp_pm_cli::semver_integrity_hash(hash)?;
     }
     if let Some(version) = specs.node {
         do_pin(&cwd, &version, no_install, force, target).await?;
     }
-    if let Some((package_manager, version, hash)) = specs.package_manager {
-        pin_package_manager(
-            &package_manager_root,
-            &cwd,
-            package_manager,
-            &version,
-            hash.as_deref(),
-            no_install,
-            force,
-            target,
-        )
-        .await?;
+    if let Some(spec) = specs.package_manager {
+        pin_package_manager(&package_manager_root, &cwd, spec, no_install, force, target).await?;
     }
     Ok(ExitStatus::default())
 }
@@ -881,9 +870,7 @@ fn print_package_manager_target(path: &AbsolutePathBuf, cwd: &AbsolutePathBuf, f
 async fn pin_package_manager(
     root: &AbsolutePathBuf,
     cwd: &AbsolutePathBuf,
-    package_manager: PackageManagerType,
-    version: &str,
-    hash: Option<&str>,
+    (package_manager, version, hash): PackageManagerSpec,
     no_install: bool,
     force: bool,
     target: Option<PinTarget>,
@@ -891,7 +878,7 @@ async fn pin_package_manager(
     if matches!(target, Some(PinTarget::NodeVersion | PinTarget::Nvmrc)) {
         return Err(Error::Other("Node.js file targets cannot pin a package manager".into()));
     }
-    let resolved = resolve_package_manager_version_for_cwd(root, package_manager, version).await?;
+    let resolved = resolve_package_manager_version_for_cwd(root, package_manager, &version).await?;
     package_manager::warn_if_target_differs(root, package_manager).await;
     let package_json_path = root.join(PACKAGE_JSON_FILE);
     let content = tokio::fs::read_to_string(&package_json_path).await?;
@@ -900,7 +887,7 @@ async fn pin_package_manager(
         || (target.is_none() && package_json.get("packageManager").is_some());
     let field = if use_top_level { "packageManager" } else { "devEngines.packageManager" };
     let hash = match hash {
-        Some(hash) => Some(hash.to_string()),
+        Some(hash) => Some(hash),
         None => match existing_hash(&package_json, use_top_level, package_manager, &resolved)
             .map(vp_pm_cli::semver_integrity_hash)
         {
@@ -916,18 +903,17 @@ async fn pin_package_manager(
         && existing_hash(&package_json, true, package_manager, &resolved)
             .and_then(|hash| vp_pm_cli::semver_integrity_hash(hash).ok())
             != hash;
-    let shadowing_top_level = if use_top_level {
-        None
+    let top_level_pin = existing_top_level_pin(&package_json);
+    let (existing_pin, shadowing_top_level) = if use_top_level {
+        (top_level_pin, None)
     } else {
-        existing_package_manager_pin(&content, &package_json, true)
+        (existing_dev_engines_pin(&content), top_level_pin)
     };
     let shadowing_top_level = shadowing_top_level.filter(|(name, version)| {
         PackageManagerType::from_name(name) == Some(package_manager)
             && (version.as_str() != resolved.as_str() || shadows_hash)
     });
-    if let Some((name, version)) =
-        existing_package_manager_pin(&content, &package_json, use_top_level)
-    {
+    if let Some((name, version)) = existing_pin {
         let existing = format!("{name}@{version}");
         let next = format!("{package_manager}@{resolved}");
         if existing != next {
@@ -981,18 +967,16 @@ async fn pin_package_manager(
     Ok(ExitStatus::default())
 }
 
-fn existing_package_manager_pin(
-    content: &str,
-    package_json: &serde_json::Value,
-    top_level: bool,
-) -> Option<(String, String)> {
-    let without_hash = |version: &str| version.split('+').next().unwrap_or(version).to_string();
-    if top_level {
-        let value = package_json.get("packageManager")?.as_str()?;
-        let (name, version) = value.split_once('@')?;
-        return Some((name.into(), without_hash(version)));
-    }
+fn without_hash(version: &str) -> String {
+    version.split('+').next().unwrap_or(version).to_string()
+}
 
+fn existing_top_level_pin(package_json: &serde_json::Value) -> Option<(String, String)> {
+    let (name, version) = package_json.get("packageManager")?.as_str()?.split_once('@')?;
+    Some((name.into(), without_hash(version)))
+}
+
+fn existing_dev_engines_pin(content: &str) -> Option<(String, String)> {
     let package_json: vp_shared::PackageJson = serde_json::from_str(content).ok()?;
     let package_manager = package_json.dev_engines?.package_manager?;
     let entry = package_manager.entries().first()?;
@@ -1333,9 +1317,7 @@ mod tests {
         pin_package_manager(
             &cwd,
             &cwd,
-            PackageManagerType::Pnpm,
-            "10.18.0",
-            None,
+            (PackageManagerType::Pnpm, "10.18.0".into(), None),
             true,
             true,
             None,
@@ -1361,9 +1343,7 @@ mod tests {
         pin_package_manager(
             &cwd,
             &cwd,
-            PackageManagerType::Pnpm,
-            "10.18.0",
-            None,
+            (PackageManagerType::Pnpm, "10.18.0".into(), None),
             true,
             true,
             None,
@@ -1390,9 +1370,7 @@ mod tests {
         pin_package_manager(
             &cwd,
             &cwd,
-            PackageManagerType::Pnpm,
-            "10.18.0",
-            Some("sha512.explicit"),
+            (PackageManagerType::Pnpm, "10.18.0".into(), Some("sha512.explicit".into())),
             true,
             true,
             None,
@@ -1427,9 +1405,7 @@ mod tests {
                     pin_package_manager(
                         &cwd,
                         &cwd,
-                        PackageManagerType::Pnpm,
-                        "10.18.0",
-                        hash,
+                        (PackageManagerType::Pnpm, "10.18.0".into(), hash.map(Into::into)),
                         true,
                         true,
                         None,
