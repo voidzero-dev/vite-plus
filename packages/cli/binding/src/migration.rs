@@ -253,9 +253,11 @@ impl GitignoreMatcher {
 
 /// Rewrite scripts json content using rules from rules_yaml
 ///
+/// For a lint-staged config or a part of the scripts of a `package.json`; `rewritePackageScripts` takes all of them.
+///
 /// # Arguments
 ///
-/// * `scripts_json` - The scripts section of the package.json file as a JSON string
+/// * `scripts_json` - The commands by name, or by file pattern in a lint-staged config, as a JSON string
 /// * `rules_yaml` - The ast-grep rules.yaml as a YAML string
 ///
 /// # Returns
@@ -272,6 +274,17 @@ impl GitignoreMatcher {
 pub fn rewrite_scripts(scripts_json: String, rules_yaml: String) -> Result<Option<String>> {
     let updated =
         vp_migration::rewrite_scripts(&scripts_json, &rules_yaml).map_err(anyhow::Error::from)?;
+    Ok(updated)
+}
+
+/// Rewrite all `scripts` of a `package.json` like `rewriteScripts`, and also `vite` where `pnpm`
+/// or `yarn` starts it. `pnpm vite`, `yarn vite` and `yarn run vite` stay if a script named `vite`
+/// (other than `"vite": "vite"`), `previte`, `postvite` or `vp` would run before or after the
+/// rewrite, so this needs all scripts at once. Values that are not strings stay too.
+#[napi]
+pub fn rewrite_package_scripts(scripts_json: String, rules_yaml: String) -> Result<Option<String>> {
+    let updated = vp_migration::rewrite_package_scripts(&scripts_json, &rules_yaml)
+        .map_err(anyhow::Error::from)?;
     Ok(updated)
 }
 

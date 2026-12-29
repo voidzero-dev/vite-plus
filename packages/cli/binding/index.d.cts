@@ -4865,6 +4865,17 @@ export declare function rewriteNativePreviewPackConfigToTsc(
 ): string | null;
 
 /**
+ * Rewrite all `scripts` of a `package.json` like `rewriteScripts`, and also `vite` where `pnpm`
+ * or `yarn` starts it. `pnpm vite`, `yarn vite` and `yarn run vite` stay if a script named `vite`
+ * (other than `"vite": "vite"`), `previte`, `postvite` or `vp` would run before or after the
+ * rewrite, so this needs all scripts at once. Values that are not strings stay too.
+ */
+export declare function rewritePackageScripts(
+  scriptsJson: string,
+  rulesYaml: string,
+): string | null;
+
+/**
  * Rewrite Prettier scripts: rename `prettier` → `vp fmt` and strip Prettier-only flags.
  *
  * Uses brush-parser to parse shell commands, so it correctly handles env var prefixes,
@@ -4884,9 +4895,11 @@ export declare function rewritePrettier(scriptsJson: string, appendsFiles: boole
 /**
  * Rewrite scripts json content using rules from rules_yaml
  *
+ * For a lint-staged config or a part of the scripts of a `package.json`; `rewritePackageScripts` takes all of them.
+ *
  * # Arguments
  *
- * * `scripts_json` - The scripts section of the package.json file as a JSON string
+ * * `scripts_json` - The commands by name, or by file pattern in a lint-staged config, as a JSON string
  * * `rules_yaml` - The ast-grep rules.yaml as a YAML string
  *
  * # Returns

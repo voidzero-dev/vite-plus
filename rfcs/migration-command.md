@@ -583,8 +583,11 @@ override, and rewrites only the inner command. For example,
 
 The same behavior applies to `eslint` and `prettier` when their optional
 migrations run. Nested launcher forms such as
-`portless --tailscale run bunx --bun vite` are also handled. Other package
-executors remain unchanged and can be addressed separately.
+`portless --tailscale run bunx --bun vite` are also handled.
+
+The [package script rewrite rules](../docs/guide/migrate-rules.md#package-script-rewrite-rules)
+describe how it rewrites `vite` behind `pnpm` and `yarn`.
+Other package executors remain unchanged.
 
 ## Post-Migration Formatting
 
