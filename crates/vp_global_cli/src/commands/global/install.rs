@@ -2658,6 +2658,8 @@ printf '#!/bin/sh\n' > "$package/cli"
     fn test_is_local_package_spec_tarballs() {
         assert!(is_local_package_spec("pkg-1.0.0.tgz"));
         assert!(is_local_package_spec("dist/packages/pkg.tar.gz"));
+        assert!(is_local_package_spec("dist/pkg@1.0.0.tgz"));
+        assert!(is_local_package_spec("dist/pkg@1.0.0/pkg-1.0.0.tgz"));
         // A GitHub repository, URLs, and a package with a name
         assert!(!is_local_package_spec("owner/repo.tgz"));
         assert!(!is_local_package_spec("https://example.org/pkg.tgz"));

@@ -315,7 +315,21 @@ pub(crate) fn is_local_package_spec(spec: &str) -> bool {
             && spec.len() >= 3
             && spec.as_bytes()[1] == b':'
             && (spec.as_bytes()[2] == b'\\' || spec.as_bytes()[2] == b'/'))
-        || (is_tarball_path(spec) && split_package_spec(spec).1.is_none())
+        || is_unnamed_tarball_path(spec)
+}
+
+/// Whether npm reads the whole spec as a tarball path, with no package name before it.
+/// An `@` after a slash belongs to the path, and such a path is no GitHub repository.
+fn is_unnamed_tarball_path(spec: &str) -> bool {
+    match split_package_spec(spec) {
+        (_, None) => is_tarball_path(spec),
+        (name, Some(_)) => {
+            is_tarball_spec(spec)
+                && !spec.contains(':')
+                && !name.starts_with('@')
+                && name.contains('/')
+        }
+    }
 }
 
 /// Parse package spec into name and optional version.
