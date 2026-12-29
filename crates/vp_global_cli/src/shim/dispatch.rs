@@ -208,34 +208,48 @@ fn get_npm_global_prefix(
     node_dir.clone()
 }
 
-/// Whether npm's effective `dry-run` setting was enabled for an install, or
-/// `None` when npm cannot report it.
-///
-/// The probe receives the install's own arguments, so npm applies the same
-/// global mode, config files (`--userconfig`, global-only npmrc lookup), and
-/// flag parsing (`--dry-run false`, `--no-dry-run`, abbreviations) as it did
-/// for the install. The subcommand and package specs become extra keys, so
-/// npm prints one `key=value` line per key, starting with `dry-run`.
-fn npm_dry_run_enabled(
-    args: &[String],
-    npm_path: &AbsolutePath,
-    env: &ToolPathEnv,
-) -> Option<bool> {
-    let output = std::process::Command::new(npm_path.as_path())
-        .args(["config", "get", "dry-run"])
-        .args(args)
-        .envs(env.clone().into_envs())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    npm_dry_run_from_config_output(std::str::from_utf8(&output.stdout).ok()?)
+/// The settings that npm used for an install.
+#[derive(Debug, PartialEq, Eq)]
+struct NpmInstallSettings {
+    dry_run: bool,
+    /// npm prints less than usual, or prints data for a program.
+    quiet: bool,
 }
 
-/// Read the `dry-run=<value>` line that `npm config get dry-run <keys...>` prints.
-fn npm_dry_run_from_config_output(stdout: &str) -> Option<bool> {
-    stdout.lines().find_map(|line| line.strip_prefix("dry-run=")).map(npm_config_bool)
+impl NpmInstallSettings {
+    /// Ask npm for the settings of an install with `args`, or return `None` when npm
+    /// cannot report them.
+    ///
+    /// The probe receives the install's own arguments, so npm applies the same
+    /// global mode, config files (`--userconfig`, global-only npmrc lookup), and
+    /// flag parsing (`--dry-run false`, `--no-dry-run`, abbreviations) as it did
+    /// for the install. The subcommand and package specs become extra keys, so
+    /// npm prints one `key=value` line per key, starting with the keys below.
+    fn read(args: &[String], npm_path: &AbsolutePath, env: &ToolPathEnv) -> Option<Self> {
+        let output = std::process::Command::new(npm_path.as_path())
+            .args(["config", "get", "dry-run", "loglevel", "json", "parseable"])
+            .args(args)
+            .envs(env.clone().into_envs())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        Self::from_config_output(std::str::from_utf8(&output.stdout).ok()?)
+    }
+
+    /// Read the `<key>=<value>` lines that `npm config get <keys...>` prints.
+    fn from_config_output(stdout: &str) -> Option<Self> {
+        let value =
+            |key: &str| stdout.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('='));
+        let enabled = |key| value(key).is_some_and(npm_config_bool);
+        Some(Self {
+            dry_run: npm_config_bool(value("dry-run")?),
+            quiet: matches!(value("loglevel"), Some("silent" | "error" | "warn"))
+                || enabled("json")
+                || enabled("parseable"),
+        })
+    }
 }
 
 /// Parse a boolean npm config value the way npm does. `npm config get` prints
@@ -1223,13 +1237,13 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
     // For npm install/uninstall -g, use spawn+wait so we can post-check/cleanup binaries
     if tool == "npm" {
         if let Some(parsed) = parse_npm_global_install(args) {
-            let exit_code = exec::spawn_tool(&tool_path, args, child_env.clone());
+            let exit_code = exec::spawn_tool(&tool_path, args, child_env.clone()).await;
             if exit_code != 0 {
                 return exit_code;
             }
             // A dry run changes no files in the npm prefix, so the links stay as they are.
             // When npm cannot report the setting, do not guess that the install was real.
-            let Some(dry_run) = npm_dry_run_enabled(args, &tool_path, &child_env) else {
+            let Some(settings) = NpmInstallSettings::read(args, &tool_path, &child_env) else {
                 let config = vp_shared::EnvConfig::get();
                 output::note(&vt_str::format!(
                     "Could not read npm's dry-run setting, so links in {} were not changed.",
@@ -1237,7 +1251,7 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
                 ));
                 return exit_code;
             };
-            if !dry_run {
+            if !settings.dry_run {
                 let node_dir = node_prefix_from_binary(&node_path);
                 let node_version = resolution.as_ref().map_or_else(
                     || read_node_version(&node_path).unwrap_or_else(|| "unknown".into()),
@@ -1251,7 +1265,7 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
                     &node_dir,
                     &node_version,
                 );
-                if tip {
+                if tip && !settings.quiet {
                     global_install_tip::print();
                 }
             }
@@ -1263,7 +1277,7 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
             let node_dir = node_prefix_from_binary(&node_path);
             let npm_prefix = resolve_npm_prefix(&parsed, &tool_path, &node_dir, &child_env);
             let bin_names = collect_bin_names_from_npm(&parsed.packages, &npm_prefix, &node_dir);
-            let exit_code = exec::spawn_tool(&tool_path, args, child_env);
+            let exit_code = exec::spawn_tool(&tool_path, args, child_env).await;
             if exit_code == 0 {
                 remove_npm_global_uninstall_links(&bin_names, &npm_prefix);
             }
@@ -1273,8 +1287,13 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
 
     // The tip needs a terminal, so scripts and CI always use the exec below.
     if tip {
-        let exit_code = exec::spawn_tool(&tool_path, args, child_env);
-        if exit_code == 0 {
+        let exit_code = exec::spawn_tool(&tool_path, args, child_env.clone()).await;
+        // npm gets here without link checks, for example to install from a URL.
+        if exit_code == 0
+            && (tool != "npm"
+                || NpmInstallSettings::read(args, &tool_path, &child_env)
+                    .is_some_and(|settings| !settings.dry_run && !settings.quiet))
+        {
             global_install_tip::print();
         }
         return exit_code;
@@ -2521,17 +2540,30 @@ mod tests {
     }
 
     #[test]
-    fn test_npm_dry_run_from_config_output() {
-        let output = "dry-run=true\ninstall=undefined\npkg=undefined\n";
-        assert_eq!(npm_dry_run_from_config_output(output), Some(true));
+    fn test_npm_install_settings_from_config_output() {
+        let read = |output: &str| {
+            NpmInstallSettings::from_config_output(output)
+                .map(|settings| (settings.dry_run, settings.quiet))
+        };
+        assert_eq!(read("dry-run=true\nloglevel=notice\ninstall=undefined\n"), Some((true, false)));
         // `npm config get` prints environment values unparsed.
-        assert_eq!(npm_dry_run_from_config_output("dry-run=1\ninstall=undefined\n"), Some(true));
+        assert_eq!(read("dry-run=1\nloglevel=notice\njson=1\n"), Some((true, true)));
         // A package spec that looks like the key does not hide the real value.
         let output = "dry-run=false\ninstall=undefined\ndry-run=true=undefined\n";
-        assert_eq!(npm_dry_run_from_config_output(output), Some(false));
+        assert_eq!(read(output), Some((false, false)));
+        for (settings, quiet) in [
+            ("loglevel=silent", true),
+            ("loglevel=warn", true),
+            ("loglevel=info", false),
+            ("loglevel=notice\njson=false\nparseable=true", true),
+            ("loglevel=notice\njson=false\nparseable=false", false),
+        ] {
+            let output = vt_str::format!("dry-run=false\n{settings}\n");
+            assert_eq!(read(output.as_str()), Some((false, quiet)), "{settings}");
+        }
         // `--help` and `--version` replace the key lines with other output.
-        assert_eq!(npm_dry_run_from_config_output("10.9.9\n"), None);
-        assert_eq!(npm_dry_run_from_config_output(""), None);
+        assert_eq!(read("10.9.9\n"), None);
+        assert_eq!(read(""), None);
     }
 
     #[test]

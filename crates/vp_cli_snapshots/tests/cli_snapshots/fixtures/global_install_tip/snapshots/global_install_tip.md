@@ -26,6 +26,33 @@ No tip with --silent.
 ```
 ```
 
+## `npm_config_loglevel=silent npm install -g testnpm2`
+
+No tip if npm's config sets the silent log level.
+
+```
+```
+
+## `npm_config_loglevel=silent npm install -g testnpm2 --loglevel=notice`
+
+The option overrides the config.
+
+```
+
+changed 1 package in <duration>
+note: To keep a CLI working across Node.js versions, try `vp install -g <package>` next time.
+```
+
+## `npm install --location=global testnpm2 --dry-run=true`
+
+No tip after a dry run.
+
+```
+change testnpm2 1.0.1 => 1.0.1
+
+changed 1 package in <duration>
+```
+
 ## `CI=true npm install -g testnpm2`
 
 No tip in CI.

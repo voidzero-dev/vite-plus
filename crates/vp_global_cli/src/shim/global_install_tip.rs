@@ -14,7 +14,7 @@ use crate::commands::global::LEGACY_PACKAGE_MANAGER_PACKAGES;
 /// Whether to print the tip if `tool` succeeds with `args`.
 ///
 /// Ask before the tool starts. On Unix, the shim replaces itself with the tool unless it
-/// has something to do afterwards.
+/// has something to do afterwards. After an install with npm, its settings decide too.
 pub(super) fn applies_to(tool: &str, args: &[String]) -> bool {
     let kind = match tool {
         "npm" => PackageManagerType::Npm,
@@ -22,8 +22,9 @@ pub(super) fn applies_to(tool: &str, args: &[String]) -> bool {
         "bun" => PackageManagerType::Bun,
         _ => return false,
     };
-    installs_global_package(kind, args)
-        && OptionalNote::Tip.should_print(requests_quiet_output(&kind.to_string(), args))
+    // npm also reads these options from its config, so ask npm itself after the install.
+    let quiet = kind != PackageManagerType::Npm && requests_quiet_output(&kind.to_string(), args);
+    installs_global_package(kind, args) && OptionalNote::Tip.should_print(quiet)
 }
 
 pub(super) fn print() {
@@ -57,7 +58,8 @@ fn installs_global_package(kind: PackageManagerType, args: &[String]) -> bool {
 /// `vp install -g` refuses these packages, or cannot link their commands.
 fn is_package_manager(spec: &str) -> bool {
     resolve_package_name(spec).is_some_and(|name| {
-        name == "npm" || LEGACY_PACKAGE_MANAGER_PACKAGES.contains(&name.as_str())
+        matches!(name.as_str(), "npm" | "@pnpm/exe" | "@yarnpkg/cli-dist")
+            || LEGACY_PACKAGE_MANAGER_PACKAGES.contains(&name.as_str())
     })
 }
 
@@ -88,6 +90,8 @@ mod tests {
             ("npm install -g corepack", false),
             ("npm install -g typescript pnpm", false),
             ("pnpm add -g bun@1", false),
+            ("npm install -g @pnpm/exe", false),
+            ("npm install -g @yarnpkg/cli-dist@4", false),
             // These install nothing.
             ("npm install -g typescript --help", false),
             ("pnpm add -g -h typescript", false),
