@@ -1,4 +1,4 @@
-//! The tip after npm, pnpm, or Bun installs a global package.
+//! The tip before npm, pnpm, or Bun installs a global package.
 //!
 //! A command from these installs runs on the Node.js of the current project, so it can
 //! fail in a project with an older version. `vp install -g` keeps the Node.js version of
@@ -14,33 +14,47 @@ use crate::commands::global::LEGACY_PACKAGE_MANAGER_PACKAGES;
 
 /// The command that a tip suggests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Tip {
+enum Tip {
     /// `vp install -g <package>`
     Install,
     /// `vp upgrade`, or `brew upgrade <formula>` if Homebrew manages `vp`
     Upgrade,
 }
 
-/// The tip to print if `tool` succeeds with `args`.
+/// Print the tip if `tool` with `args` installs a global package.
 ///
-/// Ask before the tool starts. On Unix, the shim replaces itself with the tool unless it
-/// has something to do afterwards. After an install with npm, its settings decide too.
-pub(super) fn find(tool: &str, args: &[String]) -> Option<Tip> {
+/// This runs before the tool, so the shim does not have to wait for it, and the user can
+/// still cancel the install and use the other command.
+pub(super) fn print(tool: &str, args: &[String]) {
     let kind = match tool {
         "npm" => PackageManagerType::Npm,
         "pnpm" | "pn" => PackageManagerType::Pnpm,
         "bun" => PackageManagerType::Bun,
-        _ => return None,
+        _ => return,
     };
-    let tip = tip_for_install(kind, args)?;
-    // npm also reads these options from its config, so ask npm itself after the install.
-    let quiet = kind != PackageManagerType::Npm && requests_quiet_output(&kind.to_string(), args);
-    (OptionalNote::Tip.should_print(quiet) && is_typed_in_a_shell()).then_some(tip)
+    let Some(tip) = tip_for_install(kind, args) else { return };
+    let quiet = requests_quiet_output(&kind.to_string(), args);
+    if !OptionalNote::Tip.should_print(quiet) || !is_typed_in_a_shell() {
+        return;
+    }
+    let highlight = |command: &str| style(format!("`{command}`")).for_stderr().blue().bright();
+    output::note(&match tip {
+        Tip::Install => format!(
+            "You can also use {} to keep CLIs working across Node.js versions.",
+            highlight("vp install -g <package>")
+        ),
+        Tip::Upgrade => {
+            // With Homebrew, `vp upgrade` fails and names this command.
+            let upgrade = crate::homebrew::current().map_or_else(
+                || "vp upgrade".to_string(),
+                |homebrew| format!("brew upgrade {}", homebrew.formula),
+            );
+            format!("To update the global Vite+ CLI, run {}.", highlight(&upgrade))
+        }
+    });
 }
 
-/// A script or another program can cancel the install with a signal to the process ID of the
-/// shim. The tool must then have that ID, so the shim cannot wait to print the tip. Ctrl+C
-/// in a shell also reaches a tool that the shim waits for.
+/// A script in a terminal has no user who can act on the tip.
 #[cfg(unix)]
 fn is_typed_in_a_shell() -> bool {
     use std::os::fd::AsRawFd;
@@ -48,30 +62,10 @@ fn is_typed_in_a_shell() -> bool {
     vp_shared::leads_foreground_job(std::io::stdin().as_raw_fd())
 }
 
+/// Windows cannot tell a script from a typed command.
 #[cfg(windows)]
 fn is_typed_in_a_shell() -> bool {
-    // The shim always waits, and the tool ends with it.
     true
-}
-
-impl Tip {
-    pub(super) fn print(self) {
-        let highlight = |command: &str| style(format!("`{command}`")).for_stderr().blue().bright();
-        output::note(&match self {
-            Self::Install => format!(
-                "To keep a CLI working across Node.js versions, try {} next time.",
-                highlight("vp install -g <package>")
-            ),
-            Self::Upgrade => {
-                // With Homebrew, `vp upgrade` fails and names this command.
-                let upgrade = crate::homebrew::current().map_or_else(
-                    || "vp upgrade".to_string(),
-                    |homebrew| format!("brew upgrade {}", homebrew.formula),
-                );
-                format!("To update the global Vite+ CLI, run {}.", highlight(&upgrade))
-            }
-        });
-    }
 }
 
 /// The tip for `args`, or `None` if they install no global package or no command of Vite+
@@ -92,7 +86,9 @@ fn tip_for_install(kind: PackageManagerType, args: &[String]) -> Option<Tip> {
     let installs_global_package = commands.contains(command)
         && !packages.is_empty()
         && options.iter().any(|option| matches!(*option, "-g" | "--global" | "--location=global"))
-        && !options.iter().any(|option| matches!(*option, "-h" | "--help" | "--dry-run"));
+        && !options
+            .iter()
+            .any(|option| matches!(*option, "-h" | "--help" | "--dry-run" | "--dry-run=true"));
     if !installs_global_package {
         return None;
     }
@@ -150,6 +146,7 @@ mod tests {
             ("npm install -g typescript --help", None),
             ("pnpm add -g -h typescript", None),
             ("bun add -g --dry-run typescript", None),
+            ("npm install -g typescript --dry-run=true", None),
         ] {
             let (kind, args) = command.split_once(' ').unwrap();
             let kind = PackageManagerType::from_name(kind).unwrap();

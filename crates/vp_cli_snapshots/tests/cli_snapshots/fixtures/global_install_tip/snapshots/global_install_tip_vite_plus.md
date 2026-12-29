@@ -5,21 +5,21 @@
 ## `npm install -g vite-plus`
 
 ```
+note: To update the global Vite+ CLI, run `vp upgrade`.
 
 added 1 package in <duration>
 note: 'vpr' is a Vite+ default shim; the npm-installed copy is not linked.
 note: 'vpx' is a Vite+ default shim; the npm-installed copy is not linked.
-note: To update the global Vite+ CLI, run `vp upgrade`.
 ```
 
 ## `npm install -g vite-plus@latest`
 
 ```
+note: To update the global Vite+ CLI, run `vp upgrade`.
 
 changed 1 package in <duration>
 note: 'vpr' is a Vite+ default shim; the npm-installed copy is not linked.
 note: 'vpx' is a Vite+ default shim; the npm-installed copy is not linked.
-note: To update the global Vite+ CLI, run `vp upgrade`.
 ```
 
 ## `npm install -g vite-plus@latest --silent`
@@ -34,17 +34,18 @@ note: 'vpx' is a Vite+ default shim; the npm-installed copy is not linked.
 ## `PNPM_HOME=${workspace}/pnpm-home PATH=${workspace}/pnpm-home/bin${PATH_SEPARATOR}${PATH} pnpm add -g vite-plus@latest`
 
 ```
+note: To update the global Vite+ CLI, run `vp upgrade`.
 
 global:
  vite-plus 1.0.0
 
 Done in <duration> using pnpm <version>
-note: To update the global Vite+ CLI, run `vp upgrade`.
 ```
 
 ## `bun add -g vite-plus`
 
 ```
+note: To update the global Vite+ CLI, run `vp upgrade`.
 bun add <version> (<hash>)
 
 installed vite-plus@1.0.0 with binaries:
@@ -53,5 +54,4 @@ installed vite-plus@1.0.0 with binaries:
  - vpx
 
 1 package installed [<duration>]
-note: To update the global Vite+ CLI, run `vp upgrade`.
 ```

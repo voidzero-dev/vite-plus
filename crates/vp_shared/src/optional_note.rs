@@ -102,8 +102,8 @@ pub fn requests_quiet_output(command: &str, args: &[String]) -> bool {
             // Oxlint also accepts `-fjson`.
             ("lint", _) => name.starts_with("-f"),
             ("fmt" | "format", "--list-different" | "--lsp" | "--stdin-filepath") => true,
-            ("pnpm", "-s") => true,
-            ("pnpm", "--loglevel") => matches!(value(), Some("warn" | "error" | "silent")),
+            ("npm" | "pnpm", "-s") => true,
+            ("npm" | "pnpm", "--loglevel") => matches!(value(), Some("warn" | "error" | "silent")),
             ("pnpm", "--reporter") => matches!(value(), Some("silent" | "ndjson")),
             // `--format` selects the module format in `vp pack`.
             ("dev" | "build" | "preview" | "pack", "-l" | "--logLevel" | "--log-level") => {
@@ -175,6 +175,9 @@ mod tests {
             (&["fmt", "--check"], false),
             (&["fmt", "--list-different"], true),
             (&["format", "--stdin-filepath=a.ts"], true),
+            (&["npm", "install", "-g", "x"], false),
+            (&["npm", "install", "-g", "x", "-s"], true),
+            (&["npm", "install", "-g", "x", "--loglevel", "error"], true),
             (&["pnpm", "add", "-g", "x"], false),
             (&["pnpm", "add", "-g", "x", "-s"], true),
             (&["pnpm", "add", "-g", "x", "--loglevel=error"], true),

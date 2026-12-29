@@ -10,11 +10,11 @@ If Homebrew manages `vp`, only `brew upgrade` updates it.
 Homebrew Core
 
 ```
+note: To update the global Vite+ CLI, run `brew upgrade vite-plus`.
 
 added 1 package in <duration>
 note: 'vpr' is a Vite+ default shim; the npm-installed copy is not linked.
 note: 'vpx' is a Vite+ default shim; the npm-installed copy is not linked.
-note: To update the global Vite+ CLI, run `brew upgrade vite-plus`.
 ```
 
 ## `PATH=${workspace}/tap/shims${PATH_SEPARATOR}${PATH} npm install -g vite-plus@latest`
@@ -22,9 +22,9 @@ note: To update the global Vite+ CLI, run `brew upgrade vite-plus`.
 The official tap
 
 ```
+note: To update the global Vite+ CLI, run `brew upgrade voidzero-dev/vite-plus/vp`.
 
 changed 1 package in <duration>
 note: 'vpr' is a Vite+ default shim; the npm-installed copy is not linked.
 note: 'vpx' is a Vite+ default shim; the npm-installed copy is not linked.
-note: To update the global Vite+ CLI, run `brew upgrade voidzero-dev/vite-plus/vp`.
 ```
