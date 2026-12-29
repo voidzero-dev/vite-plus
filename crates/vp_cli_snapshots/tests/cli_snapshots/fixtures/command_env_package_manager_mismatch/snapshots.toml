@@ -73,6 +73,12 @@ steps = [
     { write-line = "n" },
   ] },
   ["vpt", "print-file", "package.json"],
+  { argv = ["vpt", "write-file", "package.json", "{\"devEngines\": {\"packageManager\": {\"name\": \"pnpm\", \"version\": \"10.18.0+build.1 || 10.19.0\"}}}\n"], snapshot = false },
+  { argv = ["vp", "env", "pin", "pnpm@10.18.0", "--no-install"], comment = "a range that starts with the same version also asks", interactions = [
+    { expect-milestone = "confirm:env-pin:ready" },
+    { write-line = "n" },
+  ] },
+  ["vpt", "print-file", "package.json"],
 ]
 
 [[case]]

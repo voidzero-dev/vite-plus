@@ -980,7 +980,11 @@ fn existing_dev_engines_pin(content: &str) -> Option<(String, String)> {
     let package_json: vp_shared::PackageJson = serde_json::from_str(content).ok()?;
     let package_manager = package_json.dev_engines?.package_manager?;
     let entry = package_manager.entries().first()?;
-    Some((entry.name.to_string(), without_hash(entry.version.as_deref().unwrap_or("*"))))
+    let version = entry.version.as_deref().unwrap_or("*");
+    // A range can also contain `+`, so only an exact version has a hash to remove.
+    let is_exact = js_semver::Version::parse(version).is_ok();
+    let version = if is_exact { without_hash(version) } else { version.to_string() };
+    Some((entry.name.to_string(), version))
 }
 
 fn existing_hash<'a>(
