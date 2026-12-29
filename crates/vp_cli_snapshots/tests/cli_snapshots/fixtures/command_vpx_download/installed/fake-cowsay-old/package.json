@@ -1,7 +1,0 @@
-{
-  "name": "fake-cowsay",
-  "version": "1.0.0",
-  "bin": {
-    "fake-cowthink": "cli.js"
-  }
-}

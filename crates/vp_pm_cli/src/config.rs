@@ -119,13 +119,6 @@ impl NpmConfig {
         Self::load_for_project_with_cwd(project_root, None)
     }
 
-    /// Load one npmrc file, without the settings of other files or the environment.
-    pub(crate) fn load_file(path: PathBuf) -> Self {
-        let mut values = HashMap::new();
-        load_npmrc(path, &mut values, ConfigMode::Npm);
-        Self { values }
-    }
-
     fn load_files(
         project_root: Option<PathBuf>,
         cwd: Option<&AbsolutePath>,
@@ -376,7 +369,7 @@ fn normalize_key(key: &str) -> String {
 }
 
 // Config sources expand values once; preserve escaped variables in file paths.
-pub(crate) fn config_path(path: &str, cwd: Option<&AbsolutePath>) -> PathBuf {
+fn config_path(path: &str, cwd: Option<&AbsolutePath>) -> PathBuf {
     let relative = path
         .strip_prefix("~/")
         .or_else(|| if cfg!(windows) { path.strip_prefix("~\\") } else { None });

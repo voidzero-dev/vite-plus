@@ -2,90 +2,90 @@
 
 ## `vpx vp-test-echo hello`
 
-no applies to this run only
+No
 
 **Exit code:** 1
 
-**→ expect-milestone:** `text:vpx-download:ready`
+**→ expect-milestone:** `select:vpx-download:ready`
 
 ```
-`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never):
+? `vp-test-echo` is not installed. Download and run it? ›
+❯ Yes
+  No
+  Always allow downloads
+  Never allow downloads
 ```
 
-**← write-line:** `no`
+**← write-key:** `down`
+
+**→ expect-milestone:** `select:vpx-download:ready`
 
 ```
-`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never): no
+? `vp-test-echo` is not installed. Download and run it? ›
+  Yes
+❯ No
+  Always allow downloads
+  Never allow downloads
+```
+
+**← write-key:** `enter`
+
+```
+✔ `vp-test-echo` is not installed. Download and run it? · No
 ```
 
 ## `vpx -s vp-test-echo hello`
 
 Return alone is a yes
 
-**→ expect-milestone:** `text:vpx-download:ready`
+**→ expect-milestone:** `select:vpx-download:ready`
 
 ```
-`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never):
+? `vp-test-echo` is not installed. Download and run it? ›
+❯ Yes
+  No
+  Always allow downloads
+  Never allow downloads
 ```
 
-**← write-line:** ``
+**← write-key:** `enter`
 
 ```
-`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never):
+✔ `vp-test-echo` is not installed. Download and run it? · Yes
 hello
 ```
 
 ## `vpx -s vp-test-echo hello`
 
-The yes counts for the next runs of this package
+A yes is for one run, so vpx asks again. Escape is a no
+
+**Exit code:** 1
+
+**→ expect-milestone:** `select:vpx-download:ready`
+
+```
+? `vp-test-echo` is not installed. Download and run it? ›
+❯ Yes
+  No
+  Always allow downloads
+  Never allow downloads
+```
+
+**← write-key:** `escape`
+
+```
+```
+
+## `vpt mkdir -p node_modules/vp-test-echo`
+
+
+## `vpt write-file node_modules/vp-test-echo/package.json {}`
+
+
+## `vpx -s vp-test-echo hello`
+
+The project has this package, but no command of that name. The name is not a mistake, so vpx does not ask
 
 ```
 hello
-```
-
-## `vpx vp-test-echo hello`
-
-It does not count without a terminal
-
-**Exit code:** 1
-
-```
-error: vpx: 'vp-test-echo' is not installed
-note: Add it to devDependencies, or run `vpx -y vp-test-echo` to download and run it.
-```
-
-## `vpx vp-test-other hello`
-
-Or for another package
-
-**Exit code:** 1
-
-**→ expect-milestone:** `text:vpx-download:ready`
-
-```
-`vp-test-other` is not installed. Download it from npm and run it? (Yes/no/never):
-```
-
-**← write-line:** `no`
-
-```
-`vp-test-other` is not installed. Download it from npm and run it? (Yes/no/never): no
-```
-
-## `cd other-registry && vpx vp-test-echo hello`
-
-Or in a project with another registry
-
-**Exit code:** 1
-
-**→ expect-milestone:** `text:vpx-download:ready`
-
-```
-`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never):
-```
-
-**← write-line:** `no`
-
-```
-`vp-test-echo` is not installed. Download it from npm and run it? (Yes/no/never): no
 ```

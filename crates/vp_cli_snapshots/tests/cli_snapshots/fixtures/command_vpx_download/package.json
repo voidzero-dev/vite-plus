@@ -1,8 +1,5 @@
 {
   "name": "command-vpx-download",
   "version": "1.0.0",
-  "scripts": {
-    "echo": "vpx -y vp-test-echo hello"
-  },
   "packageManager": "pnpm@10.19.0"
 }

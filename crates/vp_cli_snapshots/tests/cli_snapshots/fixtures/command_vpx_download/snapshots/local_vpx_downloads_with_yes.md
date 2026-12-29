@@ -1,6 +1,6 @@
 # local_vpx_downloads_with_yes
 
-The project-local vpx never asks. It downloads a package by name only with --yes, so that `npx -y` in a package.json script can become `vpx -y`.
+The project-local vpx never asks. It downloads a package by name only with --yes.
 
 ## `vpx vp-test-echo hello`
 

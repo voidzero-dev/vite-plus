@@ -1,7 +1,0 @@
-{
-  "name": "vp-test-echo",
-  "version": "0.9.0",
-  "bin": {
-    "echo-bin": "cli.js"
-  }
-}

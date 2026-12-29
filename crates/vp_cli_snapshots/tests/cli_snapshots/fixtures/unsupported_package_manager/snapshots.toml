@@ -46,10 +46,7 @@ steps = [
   { argv = ["vp", "install"], comment = "A command that runs the package manager fails and names the declaration", continue-on-failure = true },
   { argv = ["vp", "add", "example"], continue-on-failure = true },
   { argv = ["vp", "dlx", "example"], continue-on-failure = true },
-  { argv = ["vpx", "example"], continue-on-failure = true, interactions = [
-    { expect-milestone = "text:vpx-download:ready" },
-    { write-line = "y" },
-  ] },
+  { argv = ["vpx", "-y", "example"], continue-on-failure = true },
   { argv = ["vpt", "list-dir", "."], comment = "No other package manager wrote a lockfile" },
 ]
 

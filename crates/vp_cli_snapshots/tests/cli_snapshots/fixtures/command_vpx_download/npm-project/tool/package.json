@@ -1,7 +1,0 @@
-{
-  "name": "tool",
-  "version": "1.0.0",
-  "bin": {
-    "tool-bin": "cli.js"
-  }
-}

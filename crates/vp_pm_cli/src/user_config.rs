@@ -21,16 +21,16 @@ pub enum ShimMode {
     SystemFirst,
 }
 
-/// What `vpx` does before it downloads a package that is not installed.
+/// What `vpx <name>` does if the package is not installed.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum VpxDownload {
     /// Download without asking
     Allow,
-    /// Ask in a terminal, and refuse elsewhere
+    /// Ask in a terminal, and download elsewhere
     #[default]
     Ask,
-    /// Refuse without asking
+    /// Fail without asking
     Deny,
 }
 
@@ -55,7 +55,7 @@ pub struct Config {
     /// Explicit per-package-manager shim modes. An absent family has not been configured yet.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub package_manager_shim_modes: BTreeMap<String, ShimMode>,
-    /// Whether `vpx` may download a package that is not installed.
+    /// What `vpx <name>` does if the package is not installed.
     #[serde(default, skip_serializing_if = "is_default_vpx_download")]
     pub vpx_download: VpxDownload,
 }

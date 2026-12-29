@@ -291,15 +291,15 @@ impl CommandKind {
 }
 
 /// The manifest of a pnpm project.
-pub(crate) const PROJECT_MANIFESTS: [&str; 3] = ["package.json", "package.json5", "package.yaml"];
+const PROJECT_MANIFESTS: [&str; 3] = ["package.json", "package.json5", "package.yaml"];
 
 /// A directory that holds a manifest or one of these is a project. Without
 /// `--dir`, pnpm runs a command in the nearest project at or above the
 /// directory that it starts in.
-pub(crate) const OTHER_PROJECT_MARKERS: [&str; 4] =
+const OTHER_PROJECT_MARKERS: [&str; 4] =
     ["node_modules", WORKSPACE_MANIFEST, "Cargo.toml", "pyproject.toml"];
 
-pub(crate) const WORKSPACE_MANIFEST: &str = "pnpm-workspace.yaml";
+const WORKSPACE_MANIFEST: &str = "pnpm-workspace.yaml";
 
 /// Options that pnpm accepts before the command and whose value is the next
 /// argument. The scan must not read that value as the command.
@@ -835,17 +835,19 @@ fn global_pm_on_fail() -> Option<OnFail> {
 /// The directory of the global `config.yaml` of pnpm: `PNPM_CONFIG_HOME`, then
 /// `$XDG_CONFIG_HOME/pnpm`, then the default of the platform. An empty variable
 /// counts as unset.
-pub(crate) fn global_config_dir() -> Option<AbsolutePathBuf> {
-    dir_from_env(CONFIG_HOME_VAR).or_else(default_global_config_dir)
-}
-
-/// The same directory without `PNPM_CONFIG_HOME`, which pnpm 11 and older do not read.
-pub(crate) fn default_global_config_dir() -> Option<AbsolutePathBuf> {
-    if let Some(xdg_config_home) = dir_from_env(vp_shared::env_vars::XDG_CONFIG_HOME) {
+fn global_config_dir() -> Option<AbsolutePathBuf> {
+    let dir = |name: &str| {
+        let value = env::var_os(name).filter(|value| !value.is_empty())?;
+        AbsolutePathBuf::new(value.into())
+    };
+    if let Some(config_home) = dir(CONFIG_HOME_VAR) {
+        return Some(config_home);
+    }
+    if let Some(xdg_config_home) = dir(vp_shared::env_vars::XDG_CONFIG_HOME) {
         return Some(xdg_config_home.join("pnpm"));
     }
     if cfg!(windows)
-        && let Some(local_app_data) = dir_from_env("LOCALAPPDATA")
+        && let Some(local_app_data) = dir("LOCALAPPDATA")
     {
         return Some(local_app_data.join("pnpm").join("config"));
     }
@@ -855,11 +857,6 @@ pub(crate) fn default_global_config_dir() -> Option<AbsolutePathBuf> {
     } else {
         home.join(".config").join("pnpm")
     })
-}
-
-fn dir_from_env(name: &str) -> Option<AbsolutePathBuf> {
-    let value = env::var_os(name).filter(|value| !value.is_empty())?;
-    AbsolutePathBuf::new(value.into())
 }
 
 #[cfg(test)]

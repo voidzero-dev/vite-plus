@@ -5,12 +5,8 @@
 //! 1. Local `node_modules/.bin` (walk up from cwd)
 //! 2. Global vp packages (installed via `vp install -g`)
 //! 3. System PATH (excluding vite-plus bin directory)
-//! 4. A command of the project itself, or an installed package whose command has another
-//!    name (`tsc` of `typescript`)
-//! 5. Remote download via `vp dlx`, if the user allows it (see [`super::vpx_download`])
-//!
-//! A version (`vpx eslint@9`), `--package`, or `--shell-mode` asks for a download, so it
-//! goes to `vp dlx` directly. `--yes` still prefers an installed binary.
+//! 4. Remote download via `vp dlx`; in a terminal, `vpx` asks first (see
+//!    [`super::vpx_download`])
 //!
 //! An explicit path (`vpx ./tools/deploy.sh`) names its own program, so it skips the
 //! lookups by name: a file runs, and a package directory goes to `vp dlx`.
@@ -22,13 +18,7 @@ use vp_shared::{PrependOptions, ToolPathEnv, exit_code_from_status, output};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{vpx_download, vpx_script};
-use crate::{
-    commands::{
-        env::{config, package_metadata::validate_package_name},
-        global::install::{extract_binaries, is_javascript_binary},
-    },
-    shim::dispatch,
-};
+use crate::{commands::env::config, shim::dispatch};
 
 /// Parsed vpx flags.
 #[derive(Debug, Default)]
@@ -39,7 +29,7 @@ pub struct VpxFlags {
     pub shell_mode: bool,
     /// Suppress output (-s/--silent)
     pub silent: bool,
-    /// Download a package that is not installed without asking (-y/--yes)
+    /// Download without asking (-y/--yes)
     pub yes: bool,
     /// tsconfig for script mode (--tsconfig)
     pub tsconfig: Option<String>,
@@ -62,7 +52,7 @@ Arguments:
   [args...]        Arguments to pass to the command or script
 
 Options:
-  -p, --package <NAME>  Package(s) to download
+  -p, --package <NAME>  Package(s) to install if not found locally
   -c, --shell-mode      Execute the command within a shell environment
   -s, --silent          Suppress all output except the command's output
   -y, --yes             Download a package that is not installed without asking
@@ -72,12 +62,11 @@ Options:
 
 Before a script, --watch reruns it when a file it uses changes (see `vpx --watch --help`).
 
-If a package is not installed, vpx asks before it downloads it. --yes, a version, --package,
-or --shell-mode downloads without asking.
+In a terminal, vpx asks before it downloads a package that is not installed.
 
 Examples:
-  vpx eslint .                           # Run local eslint (or ask to download it)
-  vpx create-vue@latest my-app           # Download and run create-vue
+  vpx eslint .                           # Run local eslint (or download)
+  vpx create-vue my-app                  # Download and run create-vue
   vpx oxlint@1.85.0 --version            # Run specific version
   vpx -p cowsay -c 'echo \"hi\" | cowsay'  # Shell mode with package
   vpx ./scripts/seed.ts --dry-run        # Run a TypeScript script
@@ -177,7 +166,15 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
         // 1. Try local node_modules/.bin
         if !is_path && let Some(local_bin) = find_local_binary(cwd, &cmd_name) {
             tracing::debug!("vpx: found local binary at {}", local_bin.as_path().display());
-            return execute_binary(&local_bin, &positional[1..], cwd);
+            let child_env = match tool_env(cwd) {
+                Ok(env) => env,
+                Err(error) => {
+                    output::error(&format!("vpx: {error}"));
+                    return 1;
+                }
+            };
+            let cmd_args: Vec<String> = positional[1..].to_vec();
+            return crate::shim::exec::exec_tool(&local_bin, &cmd_args, child_env);
         }
 
         // 2. Try global vp packages
@@ -208,30 +205,19 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
         }
         if let Some(path_bin) = path_bin {
             tracing::debug!("vpx: found on PATH at {}", path_bin.as_path().display());
-            return execute_binary(&path_bin, &positional[1..], cwd);
-        }
-
-        // 4. Try the project itself and an installed package whose command has another name
-        match find_installed_package(cwd, cmd_spec) {
-            Some(InstalledPackage::Binary(file)) => {
-                tracing::debug!("vpx: found package binary at {}", file.as_path().display());
-                return execute_package_file(&file, &positional[1..], cwd).await;
-            }
-            Some(InstalledPackage::NoSingleBinary(names)) if !flags.yes => {
-                output::error(&format!(
-                    "vpx: '{cmd_spec}' is installed, but it has no binary with that name"
-                ));
-                if !names.is_empty() {
-                    output::note(&format!("Run one of its binaries: {}", names.join(", ")));
+            let child_env = match tool_env(cwd) {
+                Ok(env) => env,
+                Err(error) => {
+                    output::error(&format!("vpx: {error}"));
+                    return 1;
                 }
-                return 1;
-            }
-            _ => {}
+            };
+            let cmd_args: Vec<String> = positional[1..].to_vec();
+            return crate::shim::exec::exec_tool(&path_bin, &cmd_args, child_env);
         }
 
-        // A path to a package directory names its source, as a version does.
-        if !is_path {
-            match vpx_download::allow(cwd, cmd_spec, flags.yes).await {
+        if !flags.yes {
+            match vpx_download::confirm(cwd, cmd_spec).await {
                 Ok(true) => {}
                 Ok(false) => return 1,
                 Err(e) => {
@@ -242,7 +228,7 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
         }
     }
 
-    // 5. Fall back to dlx (remote download)
+    // 4. Fall back to dlx (remote download)
     let dlx = vp_pm_cli::PackageManagerCommand::dlx(
         flags.packages,
         flags.shell_mode,
@@ -286,28 +272,6 @@ async fn find_global_binary(cmd: &str) -> Option<GlobalBinary> {
         node_version: metadata.platform.node.clone(),
         path,
     })
-}
-
-/// Execute a binary that is not managed by vp, with the tools of the project on `PATH`.
-fn execute_binary(bin: &AbsolutePath, args: &[String], cwd: &AbsolutePath) -> i32 {
-    match tool_env(cwd) {
-        Ok(env) => crate::shim::exec::exec_tool(bin, args, env),
-        Err(error) => {
-            output::error(&format!("vpx: {error}"));
-            1
-        }
-    }
-}
-
-/// Execute the file that a package declares as its binary, without a launcher.
-async fn execute_package_file(file: &AbsolutePath, args: &[String], cwd: &AbsolutePath) -> i32 {
-    // A `#!` line can have Node.js options, so let the system read it if it can.
-    if vpx_script::has_usable_shebang(file) || !is_javascript_binary(file).unwrap_or(false) {
-        return execute_binary(file, args, cwd);
-    }
-    let mut node_args = vec![file.as_path().display().to_string()];
-    node_args.extend_from_slice(args);
-    vpx_script::run_node(node_args, cwd).await
 }
 
 /// Execute a globally installed binary.
@@ -473,114 +437,14 @@ pub fn find_local_binary(cwd: &AbsolutePath, cmd: &str) -> Option<AbsolutePathBu
     }
 }
 
-/// What the package that `vpx <name>` names can run.
-#[derive(Debug, PartialEq, Eq)]
-enum InstalledPackage {
-    /// The file that its manifest declares
-    Binary(AbsolutePathBuf),
-    /// Its binaries, if it does not have exactly one
-    NoSingleBinary(Vec<String>),
-}
-
-/// Find what `name` runs without a download, from `cwd` up. Like `npm exec`, look for a
-/// command of the project itself, then for an installed package of that name or an alias of it
-/// (`"typescript-next": "npm:typescript@7"`).
-///
-/// Use the binary of a package only if there is no choice: it has one, several names for the
-/// same file, or one with the name of the package without its scope. Two packages can declare
-/// the same command, and `node_modules/.bin` has only one of them, so return the file of this
-/// package. Mirrors `findInstalledPackage` in `packages/cli/src/vpx-script.ts`.
-fn find_installed_package(cwd: &AbsolutePath, name: &str) -> Option<InstalledPackage> {
-    validate_package_name(name).ok()?;
-    let mut current = cwd;
-    loop {
-        if let Some(manifest) = read_manifest(current)
-            && let Some((_, file)) = package_binaries(&manifest, current)
-                .into_iter()
-                .find(|(bin, file)| bin == name && file.as_path().is_file())
-        {
-            return Some(InstalledPackage::Binary(file));
-        }
-
-        let node_modules = current.join("node_modules");
-        let package_dir = node_modules.join(name);
-        let package = read_manifest(&package_dir)
-            .map(|manifest| (manifest, package_dir))
-            .or_else(|| find_alias(&node_modules, name));
-        if let Some((manifest, package_dir)) = package {
-            let mut bins = package_binaries(&manifest, &package_dir);
-            let unscoped = name.rsplit('/').next().unwrap_or(name);
-            let index = match bins.as_slice() {
-                [(_, first), rest @ ..] if rest.iter().all(|(_, file)| file == first) => Some(0),
-                _ => bins.iter().position(|(bin, _)| bin == unscoped),
-            };
-            let Some(index) = index else {
-                let names = bins.into_iter().map(|(bin, _)| bin).collect();
-                return Some(InstalledPackage::NoSingleBinary(names));
-            };
-            let (_, file) = bins.swap_remove(index);
-            return file.as_path().is_file().then_some(InstalledPackage::Binary(file));
-        }
-        match current.parent() {
-            Some(parent) if parent != current => current = parent,
-            _ => return None,
-        }
-    }
-}
-
-fn read_manifest(package_dir: &AbsolutePath) -> Option<serde_json::Value> {
-    let manifest = std::fs::read(package_dir.join("package.json").as_path()).ok()?;
-    serde_json::from_slice(&manifest).ok()
-}
-
-/// Each binary of a package with its file, which can be missing.
-fn package_binaries(
-    manifest: &serde_json::Value,
-    package_dir: &AbsolutePath,
-) -> Vec<(String, AbsolutePathBuf)> {
-    extract_binaries(manifest, package_dir)
-        .into_iter()
-        .filter_map(|bin| Some((bin.name, package_dir.join(bin.path).clean()?)))
-        .collect()
-}
-
-/// Find the package `name` in a `node_modules` directory under another name. With several
-/// aliases, such as one for each major version, none of them is the right one.
-fn find_alias(
-    node_modules: &AbsolutePath,
-    name: &str,
-) -> Option<(serde_json::Value, AbsolutePathBuf)> {
-    let entries = |dir: &AbsolutePath| {
-        std::fs::read_dir(dir.as_path())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| AbsolutePathBuf::new(entry.path()))
-            .collect::<Vec<_>>()
-    };
-    let starts_with = |dir: &AbsolutePathBuf, char: u8| {
-        dir.as_path().file_name().is_some_and(|name| name.as_encoded_bytes()[0] == char)
-    };
-    let mut aliases = entries(node_modules)
-        .into_iter()
-        .filter(|dir| !starts_with(dir, b'.'))
-        .flat_map(|dir| if starts_with(&dir, b'@') { entries(&dir) } else { vec![dir] })
-        .filter_map(|dir| Some((read_manifest(&dir)?, dir)))
-        .filter(|(manifest, _)| manifest["name"] == name);
-    aliases.next().filter(|_| aliases.next().is_none())
-}
-
 /// Check if a package spec includes a version (e.g., `eslint@9`).
 ///
 /// Scoped packages like `@vue/cli` are not version specs, but
 /// `@vue/cli@5.0.0` is. An `@` in an explicit path, as in `./@scope/deploy.sh`, is part
-/// of the path. A `file:` spec names its source, as a version does.
+/// of the path.
 pub fn has_version_spec(spec: &str) -> bool {
     if vpx_script::is_explicit_path(spec) {
         return false;
-    }
-    if spec.starts_with("file:") {
-        return true;
     }
     if spec.starts_with('@') {
         // Scoped package: @scope/pkg@version
@@ -851,13 +715,15 @@ mod tests {
     #[test]
     fn test_parse_vpx_args_yes() {
         for flag in ["-y", "--yes"] {
-            let args: Vec<String> =
-                [flag, "cowsay", "-y"].iter().map(ToString::to_string).collect();
-            let (flags, positional) = parse_vpx_args(&args);
-            assert!(flags.yes);
-            assert_eq!(positional, vec!["cowsay", "-y"]);
+            let (flags, positional) = parse_vpx_args(&[flag.into(), "create-vue".into()]);
+            assert!(flags.yes, "{flag}");
+            assert_eq!(positional, vec!["create-vue"]);
         }
-        assert!(!parse_vpx_args(&["cowsay".to_string(), "--yes".to_string()]).0.yes);
+        // After the package, `--yes` belongs to its command.
+        let args: Vec<String> = vec!["create-vue".into(), "--yes".into()];
+        let (flags, positional) = parse_vpx_args(&args);
+        assert!(!flags.yes);
+        assert_eq!(positional, args);
     }
 
     #[test]
@@ -1039,77 +905,6 @@ mod tests {
 
         let result = find_local_binary(&temp_path, "playwright");
         assert!(result.is_none());
-    }
-
-    // =========================================================================
-    // find_installed_package tests
-    // =========================================================================
-
-    #[test]
-    fn finds_the_file_of_an_installed_package() {
-        #[derive(serde::Deserialize)]
-        struct Cases {
-            #[serde(rename = "installedPackages")]
-            installed_packages: InstalledPackages,
-        }
-        #[derive(serde::Deserialize)]
-        struct InstalledPackages {
-            cwd: String,
-            manifests: std::collections::BTreeMap<String, serde_json::Value>,
-            files: Vec<String>,
-            cases: std::collections::BTreeMap<String, serde_json::Value>,
-        }
-        let Cases { installed_packages: table } =
-            serde_json::from_str(include_str!("vpx_script_cases.json")).unwrap();
-
-        let temp_dir = tempfile::tempdir().unwrap();
-        let root = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-        let write = |path: &str, content: &str| {
-            let path = root.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path.as_path(), content).unwrap();
-        };
-        for (dir, manifest) in &table.manifests {
-            write(&format!("{dir}/package.json"), &manifest.to_string());
-        }
-        for file in &table.files {
-            write(file, "");
-        }
-
-        let cwd = root.join(&table.cwd);
-        for (name, expected) in table.cases {
-            let actual = match find_installed_package(&cwd, &name) {
-                Some(InstalledPackage::Binary(file)) => {
-                    let file = file.as_path().strip_prefix(root.as_path()).unwrap();
-                    serde_json::json!(
-                        file.to_str().unwrap().split('\\').collect::<Vec<_>>().join("/")
-                    )
-                }
-                Some(InstalledPackage::NoSingleBinary(names)) => serde_json::json!(names),
-                None => serde_json::Value::Null,
-            };
-            assert_eq!(actual, expected, "{name}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_system_reads_the_shebang_of_an_executable_file() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let temp_dir = tempfile::tempdir().unwrap();
-        let file = AbsolutePathBuf::new(temp_dir.path().join("cli.js")).unwrap();
-        for (content, mode, expected) in [
-            ("#!/usr/bin/env -S node --no-warnings\n", 0o755, true),
-            ("#!/usr/bin/env node\n", 0o644, false),
-            ("#!/usr/bin/env node\r\n", 0o755, false),
-            ("console.log(1)\n", 0o755, false),
-        ] {
-            std::fs::write(file.as_path(), content).unwrap();
-            std::fs::set_permissions(file.as_path(), std::fs::Permissions::from_mode(mode))
-                .unwrap();
-            assert_eq!(vpx_script::has_usable_shebang(&file), expected, "{content:?} {mode:o}");
-        }
     }
 
     // =========================================================================

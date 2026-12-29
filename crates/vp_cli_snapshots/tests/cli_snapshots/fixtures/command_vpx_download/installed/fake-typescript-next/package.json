@@ -1,7 +1,0 @@
-{
-  "name": "fake-typescript",
-  "version": "7.0.0",
-  "bin": {
-    "fake-tsc": "tsc.js"
-  }
-}

@@ -42,20 +42,11 @@ the same applies to pnpm dlx
 pnpm@12.28.0 dlx lockfile-probe
 ```
 
-## `vpx lockfile-probe`
+## `vpx -y lockfile-probe`
 
 pnpm does not switch for dlx, so vpx runs the installed 12.28.0
 
-**→ expect-milestone:** `text:vpx-download:ready`
-
 ```
-`lockfile-probe` is not installed. Download it from npm and run it? (Yes/no/never):
-```
-
-**← write-line:** `y`
-
-```
-`lockfile-probe` is not installed. Download it from npm and run it? (Yes/no/never): y
 pnpm@12.28.0 dlx lockfile-probe
 ```
 

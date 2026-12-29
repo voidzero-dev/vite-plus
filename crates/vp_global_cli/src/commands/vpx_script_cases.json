@@ -1,5 +1,5 @@
 {
-  "$comment": "Script detection cases shared by crates/vp_global_cli/src/commands/vpx_script.rs and packages/cli/src/__tests__/vpx-script.spec.ts, so the global vpx and the project-local bin decide the same way. `files` are created in a temporary project directory that is the cwd; `{cwd}` in `args` and `script` stands for that directory. `expect` is \"package\", { \"error\": message }, or { \"script\": arguments, \"tsconfig\": path, \"watch\": true }, where `watch` runs the arguments with the watcher instead of Node.js. `scriptExtensions`, `nodeOptionsWithValue`, `nodeOptionsWithoutEntry`, and `watchOptionsWithValue` are the lists both implementations must declare. `packageSpecs` gives, for a package spec, whether it names a version and which binary it runs. `explicitPrograms` checks an explicit path that package mode runs as a program: `executable` lists the files made executable, `expect` is \"ok\" or { \"error\", \"note\" }, and `unixOnly` cases depend on mode bits. `installedPackages` gives, for a package name, the file that it runs without a download, or the binaries if the package has no single one: `manifests` holds the package.json files by directory, and `files` are created too.",
+  "$comment": "Script detection cases shared by crates/vp_global_cli/src/commands/vpx_script.rs and packages/cli/src/__tests__/vpx-script.spec.ts, so the global vpx and the project-local bin decide the same way. `files` are created in a temporary project directory that is the cwd; `{cwd}` in `args` and `script` stands for that directory. `expect` is \"package\", { \"error\": message }, or { \"script\": arguments, \"tsconfig\": path, \"watch\": true }, where `watch` runs the arguments with the watcher instead of Node.js. `scriptExtensions`, `nodeOptionsWithValue`, `nodeOptionsWithoutEntry`, and `watchOptionsWithValue` are the lists both implementations must declare. `packageSpecs` gives, for a package spec, whether it names a version and which binary it runs. `explicitPrograms` checks an explicit path that package mode runs as a program: `executable` lists the files made executable, `expect` is \"ok\" or { \"error\", \"note\" }, and `unixOnly` cases depend on mode bits.",
   "scriptExtensions": [".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"],
   "nodeOptionsWithValue": [
     "-C",
@@ -124,74 +124,8 @@
     { "spec": "./deploy.sh", "versioned": false, "command": "./deploy.sh" },
     { "spec": "./@scope/deploy.sh", "versioned": false, "command": "./@scope/deploy.sh" },
     { "spec": "../app@2/deploy.sh", "versioned": false, "command": "../app@2/deploy.sh" },
-    { "spec": "/opt/@scope/deploy", "versioned": false, "command": "/opt/@scope/deploy" },
-    { "spec": ".", "versioned": false, "command": "." },
-    { "spec": "..", "versioned": false, "command": ".." },
-    { "spec": "file:./tool", "versioned": true, "command": "file:./tool" }
+    { "spec": "/opt/@scope/deploy", "versioned": false, "command": "/opt/@scope/deploy" }
   ],
-  "installedPackages": {
-    "cwd": "packages/app",
-    "manifests": {
-      ".": {
-        "name": "root",
-        "bin": { "root-tool": "tools/root.js", "not-built": "dist/cli.js", "outside": "../cli.js" }
-      },
-      "packages/app": { "name": "@acme/app", "bin": "./cli.js" },
-      "packages/app/node_modules/nearest": { "name": "nearest", "bin": "cli.js" },
-      "node_modules/nearest": { "name": "nearest", "bin": "cli.js" },
-      "node_modules/typescript": { "name": "typescript", "bin": { "tsc": "./bin/tsc" } },
-      "node_modules/typescript-next": { "name": "typescript", "bin": { "tsc": "./bin/tsc" } },
-      "node_modules/cowsay-old": { "name": "cowsay", "bin": { "cowthink": "cli.js" } },
-      "node_modules/@acme/figlet": { "name": "figlet", "bin": "cli.js" },
-      "node_modules/lint-8": { "name": "lint", "bin": "cli.js" },
-      "node_modules/lint-9": { "name": "lint", "bin": "cli.js" },
-      "node_modules/same-file": { "name": "same-file", "bin": { "x": "cli.js", "y": "./cli.js" } },
-      "node_modules/choice": { "name": "choice", "bin": { "one": "1.js", "two": "2.js" } },
-      "node_modules/@acme/tool": {
-        "name": "@acme/tool",
-        "bin": { "one": "1.js", "tool": "2.js" }
-      },
-      "node_modules/library": { "name": "library" },
-      "node_modules/no-file": { "name": "no-file", "bin": "cli.js" }
-    },
-    "files": [
-      "cli.js",
-      "tools/root.js",
-      "packages/app/cli.js",
-      "packages/app/node_modules/nearest/cli.js",
-      "node_modules/nearest/cli.js",
-      "node_modules/typescript/bin/tsc",
-      "node_modules/typescript-next/bin/tsc",
-      "node_modules/cowsay-old/cli.js",
-      "node_modules/@acme/figlet/cli.js",
-      "node_modules/lint-8/cli.js",
-      "node_modules/lint-9/cli.js",
-      "node_modules/same-file/cli.js",
-      "node_modules/choice/1.js",
-      "node_modules/choice/2.js",
-      "node_modules/@acme/tool/1.js",
-      "node_modules/@acme/tool/2.js"
-    ],
-    "cases": {
-      "app": "packages/app/cli.js",
-      "root-tool": "tools/root.js",
-      "not-built": null,
-      "outside": null,
-      "nearest": "packages/app/node_modules/nearest/cli.js",
-      "typescript": "node_modules/typescript/bin/tsc",
-      "typescript-next": "node_modules/typescript-next/bin/tsc",
-      "cowsay": "node_modules/cowsay-old/cli.js",
-      "figlet": "node_modules/@acme/figlet/cli.js",
-      "lint": null,
-      "same-file": "node_modules/same-file/cli.js",
-      "choice": ["one", "two"],
-      "@acme/tool": "node_modules/@acme/tool/2.js",
-      "library": [],
-      "no-file": null,
-      "not-installed": null,
-      "../node_modules/typescript": null
-    }
-  },
   "explicitPrograms": [
     {
       "name": "an executable file",
@@ -215,18 +149,6 @@
       "files": { "tools/package.json": "{}" },
       "token": "./tools",
       "expect": "ok"
-    },
-    {
-      "name": "the current directory",
-      "files": { "package.json": "{}" },
-      "token": ".",
-      "expect": "ok"
-    },
-    {
-      "name": "the current directory without a package.json",
-      "files": { "src/.keep": "" },
-      "token": ".",
-      "expect": { "error": "'.' is a directory without a package.json" }
     },
     {
       "name": "a directory without a package.json",

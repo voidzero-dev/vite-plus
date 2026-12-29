@@ -393,11 +393,7 @@ fn is_script(token: &str, cwd: &AbsolutePath) -> Result<bool, ScriptError> {
 }
 
 pub fn is_explicit_path(token: &str) -> bool {
-    if matches!(token, "." | "..")
-        || token.starts_with("./")
-        || token.starts_with("../")
-        || token.starts_with('/')
-    {
+    if token.starts_with("./") || token.starts_with("../") || token.starts_with('/') {
         return true;
     }
     if cfg!(windows) {
@@ -414,29 +410,20 @@ pub fn is_explicit_path(token: &str) -> bool {
 }
 
 fn has_vpx_shebang(path: &AbsolutePath) -> bool {
-    shebang(path).is_some_and(|line| {
-        line.split_whitespace().any(|word| {
-            let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
-            name == "vpx" || name == "vpx.exe"
-        })
-    })
-}
-
-/// Whether the system can run the file with the interpreter of its `#!` line. The line cannot
-/// end with a carriage return, which would belong to the last word.
-pub fn has_usable_shebang(path: &AbsolutePath) -> bool {
-    cfg!(unix)
-        && std::fs::metadata(path.as_path()).is_ok_and(|metadata| is_executable(&metadata))
-        && shebang(path).is_some_and(|line| !line.ends_with('\r'))
-}
-
-/// The first line of the file without `#!`.
-fn shebang(path: &AbsolutePath) -> Option<String> {
     let mut head = [0_u8; 256];
-    let read =
-        std::fs::File::open(path.as_path()).and_then(|mut file| file.read(&mut head)).ok()?;
-    let line = head[..read].strip_prefix(b"#!")?.split(|byte| *byte == b'\n').next()?;
-    Some(String::from_utf8_lossy(line).into_owned())
+    let Ok(read) = std::fs::File::open(path.as_path()).and_then(|mut file| file.read(&mut head))
+    else {
+        return false;
+    };
+    let head = &head[..read];
+    let Some(line) = head.strip_prefix(b"#!") else {
+        return false;
+    };
+    let line = line.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    String::from_utf8_lossy(line).split_whitespace().any(|word| {
+        let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+        name == "vpx" || name == "vpx.exe"
+    })
 }
 
 /// Find the `vite-plus/dist` directory holding `entries`: the project's `vite-plus`
@@ -536,7 +523,7 @@ pub async fn execute(
 
 /// Run Node.js with `args` through the core `node` shim, with every `node_modules/.bin`
 /// from `cwd` up first on `PATH`, so a script gets the same runtime selection as `vp node`.
-pub(super) async fn run_node(args: Vec<String>, cwd: &AbsolutePath) -> i32 {
+async fn run_node(args: Vec<String>, cwd: &AbsolutePath) -> i32 {
     let env = match super::vpx::local_bin_env(cwd) {
         Ok(env) => env,
         Err(error) => {

@@ -22,25 +22,25 @@ The other commands give stricter control over where a binary comes from:
 vpx [options] <pkg[@version]> [args...]
 ```
 
-`vpx` looks for the binary in local `node_modules/.bin` directories, Vite+-managed global packages, and the system `PATH`, in that order. If none has it, `vpx` runs a command that the project itself declares in `bin`, or the single command of an installed package: `vpx typescript` runs `tsc`. The package can also be installed under an alias, such as `"typescript-next": "npm:typescript@7"`. If the package is not installed, `vpx` [asks before it downloads the package](#download-confirmation) and runs it via `vp dlx`. With `pkg@version`, `--package/-p`, or `--shell-mode`, it runs via `vp dlx` directly.
+`vpx` looks for the binary in local `node_modules/.bin` directories, Vite+-managed global packages, and the system `PATH`, in that order. If none has it, `vpx` downloads the package and runs it via `vp dlx`. In a terminal, it [asks first](#download-confirmation). With `pkg@version`, `--package/-p`, or `--shell-mode`, it runs via `vp dlx` directly.
 
 ### Options
 
 - `-p, --package <name>` installs the named package before running the command. Repeat it for each package, including the one that provides the command
 - `-c, --shell-mode` executes the command inside a shell
 - `-s, --silent` suppresses Vite+ output and only shows the command output
-- `-y, --yes` downloads the package without asking if it is not installed
+- `-y, --yes` downloads a package that is not installed without asking
 
 ### Examples
 
 ```bash
 vpx eslint .
-vpx create-vue@latest my-app
+vpx create-vue my-app
 vpx oxlint@1.85.0 --version
 vpx -p cowsay -c 'echo "hi" | cowsay'
 ```
 
-Package managers and `vp run` put `node_modules/.bin` first on `PATH`, so `package.json` scripts run the `vpx` bin of the project's `vite-plus` package. That bin does not need the global CLI, and it looks only in the project: in local `node_modules/.bin` directories, then for a command of the project or the single command of an installed package. It runs an installed binary directly, as the global `vpx` does, and `pkg@version`, `--package/-p`, or `--shell-mode` via `vp dlx`. Without `--yes`, a binary that is not installed is an error, so a script never downloads a package by accident:
+Package managers and `vp run` put `node_modules/.bin` first on `PATH`, so `package.json` scripts run the `vpx` bin of the project's `vite-plus` package. That bin does not need the global CLI, and it looks only in local `node_modules/.bin` directories. It runs an installed binary directly, as the global `vpx` does, and `pkg@version`, `--package/-p`, or `--shell-mode` via `vp dlx`. Without `--yes`, a binary that is not installed is an error, so a script never downloads a package by accident:
 
 ```
 error: vpx: 'eslint' is not installed in node_modules
@@ -49,26 +49,18 @@ note: Add it to devDependencies, or run `vp dlx eslint` to download and run it.
 
 ### Download Confirmation
 
-A mistyped name can be the name of another package on npm. So the global `vpx` asks before it downloads a package that is not installed:
+A mistyped name can be the name of another package on npm. So in a terminal, the global `vpx` asks before it downloads a package that is not installed:
 
 ```
 $ vpx cowsay hello
-`cowsay` is not installed. Download it from npm and run it? (Yes/no/never):
+? `cowsay` is not installed. Download and run it? ›
+❯ Yes
+  No
+  Always allow downloads
+  Never allow downloads
 ```
 
-- `yes`, or Return alone, downloads the package. `vpx` does not ask for that package again for one day, unless the package manager or its registry settings change. After that it asks again, because the latest version may contain new code. If the project sets its own registry, the answer counts only in the current directory.
-- `no` stops this run.
-- `never` stops this run and saves `"vpxDownload": "deny"`, so that `vpx` does not ask again for any package.
-
-In CI, without a terminal, or in a background job, `vpx` fails instead of asking. To download there, use `--yes`. It also works with `"vpxDownload": "deny"`:
-
-```bash
-vpx -y cowsay hello
-```
-
-`vp dlx`, `pkg@version`, a local package (`./tool` or `file:./tool`), `--package/-p`, and `--shell-mode` do not need a confirmation.
-
-To change the default, set `vpxDownload` in `config.json`, in the [config directory of Vite+](/guide/global-cli#vp-home):
+`Yes` and `No` count for this run only. `Always allow downloads` and `Never allow downloads` save the answer as `vpxDownload` in `config.json`, in the [config directory of Vite+](/guide/global-cli#vp-home):
 
 ```json [config.json]
 {
@@ -76,9 +68,11 @@ To change the default, set `vpxDownload` in `config.json`, in the [config direct
 }
 ```
 
-- `"ask"` (default) asks in a terminal and fails elsewhere.
-- `"allow"` downloads any package without asking, also in CI.
-- `"deny"` fails without asking.
+- `"ask"` (default) asks in a terminal. In CI, or if nobody can answer, `vpx` downloads the package without asking.
+- `"allow"` never asks.
+- `"deny"` fails if the package is not installed, also in CI. `vpx --yes` still downloads it.
+
+The question and the setting are only for a package name. `pkg@version`, a URL, a local package such as `./tool`, `--package/-p`, `--shell-mode`, and `vp dlx` say what to run, so they never ask and also work with `"deny"`.
 
 ## Running Scripts
 

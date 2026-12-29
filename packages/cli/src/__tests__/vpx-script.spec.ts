@@ -45,7 +45,6 @@ import {
   checkExplicitProgram,
   commandName,
   detectScript,
-  findInstalledPackage,
   hasVersionSpec,
   NODE_OPTIONS_WITH_VALUE,
   NODE_OPTIONS_WITHOUT_ENTRY,
@@ -99,12 +98,6 @@ const detectionTable: {
     unixOnly?: boolean;
     expect: 'ok' | { error: string; note?: string };
   }>;
-  installedPackages: {
-    cwd: string;
-    manifests: Record<string, { name: string; bin?: string | Record<string, string> }>;
-    files: Array<string>;
-    cases: Record<string, string | Array<string> | null>;
-  };
   cases: Array<DetectionCase>;
 } = JSON.parse(
   readFileSync(
@@ -304,7 +297,7 @@ describe('packageInvocation', () => {
     });
   });
 
-  it('downloads a package that is not installed with --yes', () => {
+  it('downloads a package with --yes only if it is not installed', () => {
     expect(runPackage(['--yes', '-s', 'eslint', '.'], project({}))).toEqual({
       command: 'dlx',
       args: ['--silent', 'eslint', '.'],
@@ -316,50 +309,6 @@ describe('packageInvocation', () => {
       file: path.join(dir, bin),
       args: ['.'],
     });
-  });
-
-  it('finds the file of an installed package the way the global CLI does', () => {
-    const { cwd, manifests, files, cases } = detectionTable.installedPackages;
-    const dir = project({
-      ...Object.fromEntries(files.map((file) => [file, ''])),
-      ...Object.fromEntries(
-        Object.entries(manifests).map(([name, manifest]) => [
-          `${name}/package.json`,
-          JSON.stringify(manifest),
-        ]),
-      ),
-    });
-    for (const [name, expected] of Object.entries(cases)) {
-      const found = findInstalledPackage(name, path.join(dir, cwd));
-      const actual =
-        found && 'file' in found
-          ? path.relative(dir, found.file).replaceAll(path.sep, '/')
-          : (found?.binaries ?? null);
-      expect(actual, name).toEqual(expected);
-    }
-  });
-
-  it('runs the binary of an installed package before it downloads one with --yes', () => {
-    const dir = project({
-      'node_modules/pkg/package.json': '{ "name": "pkg", "bin": { "other": "cli.js" } }',
-      'node_modules/pkg/cli.js': '#!/usr/bin/env node\n',
-      'node_modules/tools/package.json': '{ "name": "tools", "bin": { "a": "a.js", "b": "b.js" } }',
-    });
-    const file = path.join(dir, 'node_modules/pkg/cli.js');
-    // Without the execute bit, the system cannot start the file.
-    const viaNode = { command: 'run', file: process.execPath, args: [file, 'x'] };
-    expect(runPackage(['-y', 'pkg', 'x'], dir)).toEqual(viaNode);
-    expect(runPackage(['pkg', 'x'], dir)).toEqual(viaNode);
-    chmodSync(file, 0o755);
-    expect(runPackage(['pkg', 'x'], dir)).toEqual(
-      process.platform === 'win32' ? viaNode : { command: 'run', file, args: ['x'] },
-    );
-
-    expect(runPackage(['tools'], dir)).toEqual({
-      error: "'tools' is installed, but it has no binary with that name",
-      note: 'Run one of its binaries: a, b',
-    });
-    expect(runPackage(['-y', 'tools'], dir)).toEqual({ command: 'dlx', args: ['tools'] });
   });
 
   it('downloads a versioned package, and anything with --package or --shell-mode', () => {
