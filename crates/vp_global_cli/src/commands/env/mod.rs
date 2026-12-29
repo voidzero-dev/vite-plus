@@ -39,12 +39,8 @@ use crate::{
 
 /// Run `path --version` and return the version without a `v` prefix.
 pub(crate) async fn read_tool_version(path: &AbsolutePath) -> Option<String> {
-    let output =
-        tokio::process::Command::new(path.as_path()).arg("--version").output().await.ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v').to_string())
+    let mut command = tokio::process::Command::new(path.as_path());
+    parse_version(&vp_pm_cli::query_version(&mut command).await.ok()?)
 }
 
 /// Probe the executable in the directory where it will run. External version
@@ -68,17 +64,11 @@ async fn ensure_node_installed(version: &str) -> Result<(), vp_js_runtime::Error
 
 /// Run `node --version` in `cwd` and return the version without a `v` prefix.
 pub(crate) async fn node_version(node: &AbsolutePath, cwd: &AbsolutePath) -> Option<String> {
-    let output = tokio::process::Command::new(node.as_path())
-        .current_dir(cwd.as_path())
-        .arg("--version")
-        .env_remove("NODE_OPTIONS")
-        .output()
-        .await
-        .ok()?;
-    parse_node_version(&output)
+    let mut command = tokio::process::Command::new(node.as_path());
+    parse_version(&vp_pm_cli::query_version(command.current_dir(cwd)).await.ok()?)
 }
 
-pub(super) fn parse_node_version(output: &std::process::Output) -> Option<String> {
+pub(super) fn parse_version(output: &std::process::Output) -> Option<String> {
     let version = std::str::from_utf8(&output.stdout).ok()?.trim();
     let version = version.strip_prefix('v').unwrap_or(version);
     (output.status.success() && !version.is_empty()).then(|| version.to_owned())
