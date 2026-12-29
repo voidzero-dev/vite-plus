@@ -24,8 +24,9 @@ vp = "global"
 skip-platforms = ["windows"]
 unset-env = ["VP_CLI_TEST"]
 env = { VP_PNPM_VERSION = "11.24.0", VP_BUN_VERSION = "1.3.11" }
-comment = "SIGTERM to a shim that waits for a global install ends the installer too."
+comment = "A signal to the shim ends the install, also when only the shim receives it. The tool gets the signal once: npm rolls the install back after the first one, and a second one kills it."
 steps = [
-  { argv = ["node", "cancel-install.mjs", "pnpm"], timeout = 60000 },
-  { argv = ["node", "cancel-install.mjs", "bun"], timeout = 60000 },
+  { argv = ["node", "cancel-install.mjs", "npm", "SIGINT:shim", "SIGINT:group", "SIGTERM:group"], timeout = 60000 },
+  { argv = ["node", "cancel-install.mjs", "pnpm", "SIGINT:shim", "SIGINT:group", "SIGTERM:shim"], timeout = 60000 },
+  { argv = ["node", "cancel-install.mjs", "bun", "SIGINT:shim", "SIGINT:group", "SIGTERM:shim"], timeout = 60000 },
 ]

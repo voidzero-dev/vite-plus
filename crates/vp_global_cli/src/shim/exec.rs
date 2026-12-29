@@ -26,12 +26,12 @@ fn sync_child_pwd(cmd: &mut std::process::Command) {
 /// Spawn a tool as a child process and wait for completion.
 ///
 /// Unlike `exec_tool()`, this does NOT replace the current process on Unix,
-/// allowing the caller to run code after the tool exits. SIGTERM still ends the tool.
+/// allowing the caller to run code after the tool exits. Signals still reach the tool.
 pub async fn spawn_tool(path: &AbsolutePath, args: &[String], env: ToolPathEnv) -> i32 {
     #[cfg(unix)]
     {
         let cmd = tool_command(path, args, env, None);
-        exit_code(path, vp_command::run_forwarding_sigterm(cmd.into()).await)
+        exit_code(path, vp_command::run_forwarding_signals(cmd.into()).await)
     }
 
     #[cfg(windows)]

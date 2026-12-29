@@ -25,6 +25,8 @@ use vt_path::{AbsolutePath, AbsolutePathBuf};
 mod child_job;
 mod external_tool;
 mod ps1_shim;
+#[cfg(unix)]
+mod signal_forwarding;
 
 #[cfg(windows)]
 pub use child_job::run_in_place;
@@ -33,6 +35,8 @@ pub use external_tool::{
     is_global_package, is_managed_install,
 };
 pub use ps1_shim::{is_in_node_modules_bin, rewrite_cmd_to_powershell};
+#[cfg(unix)]
+pub use signal_forwarding::run_forwarding_signals;
 
 #[cfg(feature = "fspy")]
 bitflags! {
@@ -158,44 +162,28 @@ pub async fn execute_with_terminal_guard(mut cmd: Command) -> Result<ExitStatus,
 /// For a process that is PID 1. The kernel discards a signal that PID 1 does not
 /// handle, so `docker stop` would wait for its timeout and then kill the container.
 #[cfg(unix)]
-pub async fn execute_forwarding_sigterm(cmd: Command) -> Result<ExitStatus, Error> {
-    let _guard = TerminalStateGuard::save(nix::libc::STDIN_FILENO);
-    run_forwarding_sigterm(cmd).await.map_err(|e| Error::Anyhow(e.into()))
-}
-
-/// Run a command and forward SIGTERM to it, so that it does not outlive this process.
-///
-/// SIGINT keeps its default action. A terminal sends it to both processes, and a native
-/// child would inherit an ignored SIGINT.
-#[cfg(unix)]
-pub async fn run_forwarding_sigterm(mut cmd: Command) -> std::io::Result<ExitStatus> {
+pub async fn execute_forwarding_sigterm(mut cmd: Command) -> Result<ExitStatus, Error> {
     use nix::{
-        sys::signal::{SigHandler, Signal, kill, signal as set_signal_action},
+        sys::signal::{Signal, kill},
         unistd::Pid,
     };
     use tokio::signal::unix::{SignalKind, signal};
 
+    let _guard = TerminalStateGuard::save(nix::libc::STDIN_FILENO);
     // Listen before the spawn, so that no signal is lost.
-    let mut sigterm = signal(SignalKind::terminate())?;
-    let result = async {
-        let mut child = cmd.spawn()?;
-        loop {
-            tokio::select! {
-                status = child.wait() => return status,
-                _ = sigterm.recv() => {
-                    if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
-                        // This fails only if the child is gone, and then `wait` returns.
-                        let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
-                    }
+    let mut sigterm = signal(SignalKind::terminate()).map_err(|e| Error::Anyhow(e.into()))?;
+    let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+    loop {
+        tokio::select! {
+            status = child.wait() => return status.map_err(|e| Error::Anyhow(e.into())),
+            _ = sigterm.recv() => {
+                if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+                    // This fails only if the child is gone, and then `wait` returns.
+                    let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
                 }
             }
         }
     }
-    .await;
-    // Tokio keeps its handler, so a later SIGTERM would not end this process.
-    // SAFETY: the default action runs no code of this process.
-    let _ = unsafe { set_signal_action(Signal::SIGTERM, SigHandler::SigDfl) };
-    result
 }
 
 /// Replace this process with the command, which keeps the process ID.
