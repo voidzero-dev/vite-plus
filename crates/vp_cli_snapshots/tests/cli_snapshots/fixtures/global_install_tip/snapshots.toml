@@ -1,0 +1,15 @@
+[[case]]
+name = "global_install_tip"
+vp = "global"
+# The baseline variable turns tips off, so that they cannot change other snapshots.
+unset-env = ["VP_CLI_TEST"]
+env = { VP_PNPM_VERSION = "11.24.0", VP_BUN_VERSION = "1.3.11" }
+steps = [
+  { argv = ["npm", "install", "-g", "testnpm2"], tty = false, comment = "No tip without a terminal." },
+  { argv = ["npm", "install", "-g", "testnpm2"], comment = "The tip follows a successful install in a terminal." },
+  { argv = ["npm", "install", "-g", "testnpm2", "--silent"], comment = "No tip with --silent." },
+  { argv = ["npm", "install", "-g", "testnpm2"], envs = [["CI", "true"]], comment = "No tip in CI." },
+  { argv = ["pnpm", "add", "-g", "testnpm2"], envs = [["PNPM_HOME", "${workspace}/pnpm-home"], ["PATH", "${workspace}/pnpm-home/bin${PATH_SEPARATOR}${PATH}"]], comment = "The shim waits for pnpm and then prints the tip." },
+  { argv = ["bun", "add", "-g", "testnpm2"], comment = "The same with Bun." },
+  { argv = ["bun", "add", "-g", "./missing"], comment = "No tip after a failed install, and the exit code of Bun stays.", continue-on-failure = true },
+]

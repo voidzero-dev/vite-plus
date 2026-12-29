@@ -90,6 +90,12 @@ vp update -g ./my-tool
 
 An update without `--latest` or a version specification installs the release that the recorded tag or range resolves to. If that release is deprecated or its `engines.node` excludes the Node.js version the update uses, the update installs the newest release above the installed version, up to the resolved one, that has neither problem. When no such release exists, the installed version stays, and a warning gives the reason. `--latest` and an explicit version specification install the release that the request resolves to, with a warning when it is deprecated or its `engines.node` excludes that Node.js version.
 
+## Packages From npm, pnpm, or Bun
+
+You can still use `npm install -g`, `pnpm add -g`, and `bun add -g`. The package manager then stores the package in its own global directory, and the installed command runs on the Node.js version of the current project. It can fail in a project whose version it does not support.
+
+A command from `vp install -g` always runs on the Node.js version that Vite+ installed it with. For this reason, Vite+ prints a tip about `vp install -g` after a global install with npm, pnpm, or Bun in a terminal. The tip does not appear in CI or with options such as `--silent`.
+
 ## Tools That Update Themselves
 
 Some tools update themselves with `npm install -g`. This updates npm's copy, not the one that Vite+ installed, and the command can keep running the older version. `vp env doctor` warns when it finds a newer copy in a global folder of npm.

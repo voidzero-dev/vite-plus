@@ -102,6 +102,9 @@ pub fn requests_quiet_output(command: &str, args: &[String]) -> bool {
             // Oxlint also accepts `-fjson`.
             ("lint", _) => name.starts_with("-f"),
             ("fmt" | "format", "--list-different" | "--lsp" | "--stdin-filepath") => true,
+            ("npm" | "pnpm", "-s") | ("npm", "-q" | "-p" | "--parseable") => true,
+            ("npm" | "pnpm", "--loglevel") => matches!(value(), Some("warn" | "error" | "silent")),
+            ("pnpm", "--reporter") => matches!(value(), Some("silent" | "ndjson")),
             // `--format` selects the module format in `vp pack`.
             ("dev" | "build" | "preview" | "pack", "-l" | "--logLevel" | "--log-level") => {
                 matches!(value(), Some("warn" | "error" | "silent"))
@@ -172,6 +175,13 @@ mod tests {
             (&["fmt", "--check"], false),
             (&["fmt", "--list-different"], true),
             (&["format", "--stdin-filepath=a.ts"], true),
+            (&["npm", "install", "-g", "x"], false),
+            (&["npm", "install", "-g", "x", "-s"], true),
+            (&["npm", "install", "-g", "x", "--loglevel=error"], true),
+            (&["npm", "install", "-g", "x", "--loglevel", "verbose"], false),
+            (&["pnpm", "add", "-g", "x", "--reporter", "ndjson"], true),
+            (&["pnpm", "add", "-g", "x", "--reporter=append-only"], false),
+            (&["bun", "add", "-g", "x", "--silent"], true),
             (&["pack", "--format", "esm"], false),
             (&["pack", "-l", "silent"], true),
             (&["build", "--logLevel", "info"], false),

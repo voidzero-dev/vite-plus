@@ -13,7 +13,7 @@ use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 
 use super::{
     cache::{self, ResolveCache, ResolveCacheEntry},
-    exec, is_core_shim_tool, npm_launcher,
+    exec, global_install_tip, is_core_shim_tool, npm_launcher,
 };
 use crate::{
     commands::{
@@ -45,7 +45,7 @@ struct NpmGlobalCommand {
 const NPM_VALUE_FLAGS: &[&str] = &["--registry", "--tag", "--cache", "--tmp"];
 
 /// Install subcommands recognized by npm.
-const NPM_INSTALL_SUBCOMMANDS: &[&str] = &["install", "i", "add"];
+pub(super) const NPM_INSTALL_SUBCOMMANDS: &[&str] = &["install", "i", "add"];
 
 /// Uninstall subcommands recognized by npm.
 const NPM_UNINSTALL_SUBCOMMANDS: &[&str] = &["uninstall", "un", "remove", "rm"];
@@ -153,7 +153,7 @@ fn is_local_path(spec: &str) -> bool {
             && (spec.as_bytes()[2] == b'\\' || spec.as_bytes()[2] == b'/'))
 }
 
-fn resolve_package_name(spec: &str) -> Option<String> {
+pub(super) fn resolve_package_name(spec: &str) -> Option<String> {
     // Local path — read package.json to get the actual name
     if is_local_path(spec) {
         let pkg_json_path = current_dir().ok()?.join(spec).join("package.json");
@@ -1218,6 +1218,8 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
         }
     }
 
+    let tip = global_install_tip::applies_to(tool, args);
+
     // For npm install/uninstall -g, use spawn+wait so we can post-check/cleanup binaries
     if tool == "npm" {
         if let Some(parsed) = parse_npm_global_install(args) {
@@ -1249,6 +1251,9 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
                     &node_dir,
                     &node_version,
                 );
+                if tip {
+                    global_install_tip::print();
+                }
             }
             return exit_code;
         }
@@ -1264,6 +1269,15 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
             }
             return exit_code;
         }
+    }
+
+    // The tip needs a terminal, so scripts and CI always use the exec below.
+    if tip {
+        let exit_code = exec::spawn_tool(&tool_path, args, child_env);
+        if exit_code == 0 {
+            global_install_tip::print();
+        }
+        return exit_code;
     }
 
     // Execute the tool (normal path — exec replaces process on Unix)
