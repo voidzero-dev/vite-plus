@@ -1,0 +1,23 @@
+[[case]]
+name = "global_install_vite_plus"
+vp = "global"
+comment = "The commands of `vite-plus` are the global CLI itself, so only `vp upgrade` can update it. Nothing is downloaded or recorded."
+steps = [
+  { argv = ["vp", "install", "-g", "vite-plus"], continue-on-failure = true },
+  { argv = ["vp", "install", "-g", "vite-plus@latest"], continue-on-failure = true },
+  { argv = ["vp", "add", "-g", "vp-test-echo", "vite-plus"], comment = "Other packages in the same command are not installed either", continue-on-failure = true },
+  { argv = ["vp", "update", "-g", "vite-plus"], continue-on-failure = true },
+  { argv = ["vp", "list", "-g"] },
+]
+
+[[case]]
+name = "global_install_vite_plus_recorded"
+vp = "global"
+comment = "Older versions of Vite+ recorded `vite-plus` as a global package. An update of all packages skips it and still updates the others."
+steps = [
+  { argv = ["vpt", "write-file", "$VP_HOME/packages/vite-plus.json", '{"name":"vite-plus","version":"1.12.0","platform":{"node":"22.18.0"},"bins":[],"manager":"npm","installedAt":"2026-01-01T00:00:00Z"}'], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/packages/vp-test-echo.json", '{"name":"vp-test-echo","version":"0.9.0","platform":{"node":"22.18.0"},"bins":[],"manager":"npm","installedAt":"2026-01-01T00:00:00Z"}'], snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g"] },
+  { argv = ["vp", "remove", "-g", "vite-plus"] },
+  { argv = ["vp", "list", "-g"] },
+]

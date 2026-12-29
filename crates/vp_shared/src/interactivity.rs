@@ -61,6 +61,16 @@ pub fn is_background_job(fd: std::os::fd::RawFd) -> bool {
     foreground != -1 && foreground != own
 }
 
+/// Whether a shell with job control started this process as the foreground job. This is false
+/// in a background job, and when a script or another program started this process.
+#[cfg(unix)]
+#[must_use]
+pub fn leads_foreground_job(fd: std::os::fd::RawFd) -> bool {
+    use nix::libc;
+    // SAFETY: both calls only read process state.
+    unsafe { libc::tcgetpgrp(fd) == libc::getpid() }
+}
+
 /// True when vp can show interactive prompts: stdin and stdout are terminals,
 /// the terminal is capable, and this is not a CI environment.
 ///

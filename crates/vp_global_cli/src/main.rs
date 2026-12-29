@@ -197,14 +197,14 @@ fn move_package_flags_after_run(
     })
 }
 
-fn should_prompt_for_correction() -> bool {
+fn can_ask_on_stderr() -> bool {
     !vp_shared::is_ci_environment()
         && vp_shared::is_stdin_terminal()
         && vp_shared::is_stderr_terminal()
 }
 
 fn prompt_to_run_suggested_command(suggestion: &str) -> bool {
-    if !should_prompt_for_correction() {
+    if !can_ask_on_stderr() {
         return false;
     }
 
@@ -681,7 +681,7 @@ async fn run() -> ExitCode {
                     match correction {
                         // Without a prompt, print the command, like the local CLI, so that
                         // a CI log shows how to fix the script.
-                        Some((_, suggestion)) if !should_prompt_for_correction() => {
+                        Some((_, suggestion)) if !can_ask_on_stderr() => {
                             print_subcommand_suggestion(&suggestion);
                             clap_error_to_exit_code(&e)
                         }

@@ -44,7 +44,7 @@ pub use http::{
     shared_http_client_without_redirects, shared_tls_settings,
 };
 #[cfg(unix)]
-pub use interactivity::is_background_job;
+pub use interactivity::{is_background_job, leads_foreground_job};
 pub use interactivity::{
     is_ci_environment, is_git_commit_hook, is_interactive_terminal, is_stderr_terminal,
     is_stdin_terminal, is_stdout_terminal,
