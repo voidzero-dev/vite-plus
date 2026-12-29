@@ -185,7 +185,7 @@ A mistyped name can be the name of a malicious package. So `vpx` asks before it 
 - **`Always` and `Never` count for all packages.** They save `allow` or `deny`.
 - **`--yes` skips the question and the setting**, like `npx --yes`.
 
-The question and the setting do not apply if the user names the source: a version, a URL, a Git repository, a path to a package directory, `--package`, or `--shell-mode`. `vpx` also does not ask for a package that is in a `node_modules` directory from the current directory up. The lookup misses such a package if its command has another name, as `tsc` of `typescript` has, but its name is not a mistake.
+The question and the setting do not apply if the user names the source: a version, a URL, a Git repository, a path to a package directory, `--package`, or `--shell-mode`. `vpx` also does not ask for a package that is in a `node_modules` directory from the current directory up. The lookup misses such a package if its command has another name, as `tsc` of `typescript` has, but its name is not a mistake. An alias such as `"vite": "npm:@voidzero-dev/vite-plus-core@…"` holds a different package, so `vpx vite` asks.
 
 `vp dlx` never asks, because its name says that it downloads. The project-local `vpx` bin, which runs in `package.json` scripts, never asks either: without `--yes`, it does not download a package by name at all.
 

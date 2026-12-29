@@ -79,7 +79,7 @@ A yes is for one run, so vpx asks again. Escape is a no
 ## `vpt mkdir -p node_modules/vp-test-echo`
 
 
-## `vpt write-file node_modules/vp-test-echo/package.json {}`
+## `vpt write-file node_modules/vp-test-echo/package.json '{"name":"vp-test-echo"}'`
 
 
 ## `vpx -s vp-test-echo hello`

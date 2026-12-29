@@ -72,11 +72,14 @@ fn config_path() -> Result<vt_str::Str, Error> {
 
 /// Whether the package is in a `node_modules` directory from `cwd` up. The lookup by command
 /// misses it if its command has another name, as `tsc` of `typescript` has. The name is not a
-/// mistake then.
+/// mistake then. An alias has the directory, but holds a different package.
 fn is_installed(cwd: &AbsolutePath, name: &str) -> bool {
-    cwd.as_path()
-        .ancestors()
-        .any(|dir| dir.join("node_modules").join(name).join("package.json").is_file())
+    cwd.as_path().ancestors().any(|dir| {
+        std::fs::read(dir.join("node_modules").join(name).join("package.json"))
+            .ok()
+            .and_then(|json| serde_json::from_slice::<serde_json::Value>(&json).ok())
+            .is_some_and(|manifest| manifest["name"] == name)
+    })
 }
 
 /// Ask on stderr, so that stdout has only the output of the command. Escape is a no. Returns
@@ -157,8 +160,13 @@ mod tests {
         std::fs::create_dir_all(package.as_path()).unwrap();
         assert!(!is_installed(&src, "@acme/tool"));
 
-        std::fs::write(package.join("package.json").as_path(), "{}").unwrap();
+        let manifest = package.join("package.json");
+        std::fs::write(manifest.as_path(), r#"{"name":"@acme/tool"}"#).unwrap();
         assert!(is_installed(&src, "@acme/tool"));
         assert!(!is_installed(&src, "@acme/tol"));
+
+        // `"@acme/tool": "npm:@acme/other@1"` installs a different package under this name.
+        std::fs::write(manifest.as_path(), r#"{"name":"@acme/other"}"#).unwrap();
+        assert!(!is_installed(&src, "@acme/tool"));
     }
 }

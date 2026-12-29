@@ -18,7 +18,7 @@ steps = [
     { write-key = "escape" },
   ] },
   { argv = ["vpt", "mkdir", "-p", "node_modules/vp-test-echo"], snapshot = false },
-  { argv = ["vpt", "write-file", "node_modules/vp-test-echo/package.json", "{}"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/vp-test-echo/package.json", '{"name":"vp-test-echo"}'], snapshot = false },
   { argv = ["vpx", "-s", "vp-test-echo", "hello"], comment = "The project has this package, but no command of that name. The name is not a mistake, so vpx does not ask" },
 ]
 
