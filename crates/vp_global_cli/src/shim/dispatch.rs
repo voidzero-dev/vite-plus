@@ -600,14 +600,22 @@ pub(crate) fn create_bin_link(
     }
 }
 
+#[cfg(windows)]
+struct NpmInterpreter {
+    assignments: Vec<String>,
+    program: String,
+    args: Vec<String>,
+}
+
 /// Parse the program and arguments without evaluating the shebang as shell
 /// code. Only JavaScript entry points can reach here with no shebang.
 #[cfg(windows)]
-fn npm_interpreter(shebang: &str) -> Option<(String, Vec<String>)> {
+fn npm_interpreter(shebang: &str) -> Option<NpmInterpreter> {
+    let mut assignments = Vec::new();
     if shebang.is_empty() {
-        return Some(("node".into(), Vec::new()));
+        return Some(NpmInterpreter { assignments, program: "node".into(), args: Vec::new() });
     }
-    if shebang.contains(['\0', '\r']) {
+    if shebang.contains(['\0', '\r', '\n']) {
         return None;
     }
     let words = shell_words::split(shebang.strip_prefix("#!")?).ok()?;
@@ -616,6 +624,18 @@ fn npm_interpreter(shebang: &str) -> Option<(String, Vec<String>)> {
     if program.rsplit('/').next()? == "env" {
         words.next_if(|word| word == "-S");
         program = words.next()?;
+        // env [-S] [NAME=value ...] program [args ...]. Only consume
+        // assignments before the program, never flags like --import=file.
+        while let Some((name, _)) = program.split_once('=') {
+            let mut bytes = name.bytes();
+            if !matches!(bytes.next()?, b'a'..=b'z' | b'A'..=b'Z' | b'_')
+                || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return None;
+            }
+            assignments.push(program);
+            program = words.next()?;
+        }
     }
     // A POSIX path such as /bin/sh names sh.exe on Windows. Only a plain
     // executable name may be interpolated into the batch file.
@@ -627,7 +647,24 @@ fn npm_interpreter(shebang: &str) -> Option<(String, Vec<String>)> {
     if name.contains('*') || validate_bin_name(name).is_err() {
         return None;
     }
-    Some((name.to_owned(), words.collect()))
+    Some(NpmInterpreter { assignments, program: name.to_owned(), args: words.collect() })
+}
+
+/// SET takes a raw string, not a Windows argv argument. Escape cmd.exe
+/// metacharacters even inside values containing literal double quotes.
+#[cfg(windows)]
+fn npm_cmd_set(assignment: &str) -> String {
+    let mut line = String::from("set ");
+    for c in assignment.chars() {
+        match c {
+            '%' => line.push('%'),
+            '^' | '"' | '&' | '|' | '<' | '>' | '(' | ')' => line.push('^'),
+            _ => {}
+        }
+        line.push(c);
+    }
+    line.push_str("\r\n");
+    line
 }
 
 /// Quote a literal argument for cmd.exe (delayed expansion disabled) and
@@ -670,21 +707,28 @@ fn write_npm_bin_wrappers(
     let source = source_path.as_path().to_string_lossy();
     let direct_sh = || vt_str::format!("#!/bin/sh\nexec {} \"$@\"\n", shell_words::quote(&source));
     let (cmd, sh) = if let Some((prefix, shebang)) = script {
-        let Some((program, args)) = npm_interpreter(shebang) else {
+        let Some(NpmInterpreter { assignments, program, args }) = npm_interpreter(shebang) else {
             output::error(&vt_str::format!("Invalid interpreter for '{bin_name}'"));
             return false;
         };
         let exe = prefix.join(vt_str::format!("{program}.exe"));
         let exe = exe.as_path().to_string_lossy();
+        let cmd_env: String = assignments.iter().map(|var| npm_cmd_set(var)).collect();
         let argv = args.iter().map(String::as_str).chain([source.as_ref()]);
         let cmd_args = argv.clone().map(npm_cmd_arg).collect::<Vec<_>>().join(" ");
         // Git Bash can execute a script via its own shebang. Don't give a
         // .js file directly to cmd.exe, which would use its file association.
         let sh = if program.eq_ignore_ascii_case("node") {
+            let mut sh_env = String::new();
+            if !assignments.is_empty() {
+                sh_env.push_str("export ");
+                sh_env.push_str(&shell_words::join(&assignments));
+                sh_env.push('\n');
+            }
             let sh_args = shell_words::join(argv);
             vt_str::format!(
                 "#!/bin/sh\n\
-                 if [ -x \"{node}\" ]; then exec \"{node}\" {sh_args} \"$@\"; fi\n\
+                 {sh_env}if [ -x \"{node}\" ]; then exec \"{node}\" {sh_args} \"$@\"; fi\n\
                  exec node {sh_args} \"$@\"\n",
                 node = escape_posix_double_quoted_string(&exe),
             )
@@ -695,7 +739,7 @@ fn write_npm_bin_wrappers(
             vt_str::format!(
                 "@echo off\r\n\
                  setlocal DisableDelayedExpansion\r\n\
-                 set \"_prog={exe}\"\r\n\
+                 {cmd_env}set \"_prog={exe}\"\r\n\
                  if not exist \"%_prog%\" set \"_prog={program}\"\r\n\
                  if \"%_prog%\"==\"{program}\" set \"PATHEXT=%PATHEXT:;.JS;=;%\"\r\n\
                  \"%_prog%\" {cmd_args} %*\r\n\
@@ -2701,13 +2745,32 @@ mod tests {
             ("#!/bin/sh -e", "sh", vec!["-e"]),
             ("#!/usr/bin/env deno.EXE run ./node", "deno", vec!["run", "./node"]),
         ] {
-            let (actual_program, actual_args) = npm_interpreter(shebang).unwrap();
-            assert_eq!(actual_program, program, "{shebang}");
-            assert_eq!(actual_args, args, "{shebang}");
+            let parsed = npm_interpreter(shebang).unwrap();
+            assert!(parsed.assignments.is_empty(), "{shebang}");
+            assert_eq!(parsed.program, program, "{shebang}");
+            assert_eq!(parsed.args, args, "{shebang}");
         }
         assert!(npm_interpreter("#!/usr/bin/env node --import 'unfinished").is_none());
         assert!(npm_interpreter("#!/usr/bin/env %PATH%").is_none());
         assert!(npm_interpreter("#!/usr/bin/env *").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_npm_interpreter_env_assignments() {
+        let parsed = npm_interpreter("#!/usr/bin/env -S NODE_NO_WARNINGS=1 node").unwrap();
+        assert_eq!(parsed.assignments, ["NODE_NO_WARNINGS=1"]);
+        assert_eq!(parsed.program, "node");
+        assert!(parsed.args.is_empty());
+
+        let parsed = npm_interpreter("#!/usr/bin/env A=1 _B2='a b=c' bun --preload=hook").unwrap();
+        assert_eq!(parsed.assignments, ["A=1", "_B2=a b=c"]);
+        assert_eq!(parsed.program, "bun");
+        assert_eq!(parsed.args, ["--preload=hook"]);
+
+        assert!(npm_interpreter("#!/usr/bin/env -S A=1").is_none());
+        assert!(npm_interpreter("#!/usr/bin/env -S =1 node").is_none());
+        assert!(npm_interpreter("#!/usr/bin/env -S A&B=1 node").is_none());
     }
 
     #[cfg(windows)]
