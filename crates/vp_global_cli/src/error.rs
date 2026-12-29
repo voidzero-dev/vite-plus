@@ -79,7 +79,7 @@ pub enum Error {
     /// `VP_ENV_FORBIDDEN=1` rejects a command that only applies to managed
     /// Node.js or package managers.
     #[error(
-        "{var}=1: Vite+ does not manage Node.js or package managers, so `{command}` is not available",
+        "{var}=1: Vite+ does not manage Node.js or package managers, so `{command}` is not available. Use the tools on PATH, or unset {var}",
         var = vp_shared::env_vars::VP_ENV_FORBIDDEN
     )]
     ManagedCommandForbidden { command: Str },
