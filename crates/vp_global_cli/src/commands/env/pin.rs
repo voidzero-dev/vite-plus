@@ -895,11 +895,10 @@ async fn pin_package_manager(
     let use_top_level = matches!(target, Some(PinTarget::PackageManager))
         || (target.is_none() && package_json.get("packageManager").is_some());
     let field = if use_top_level { "packageManager" } else { "devEngines.packageManager" };
-    let hash = hash
-        .map(str::to_owned)
-        .or_else(|| existing_hash(&package_json, use_top_level, package_manager, &resolved));
+    let hash =
+        hash.or_else(|| existing_hash(&package_json, use_top_level, package_manager, &resolved));
     let pinned_version =
-        hash.as_ref().map_or_else(|| resolved.to_string(), |hash| format!("{resolved}+{hash}"));
+        hash.map_or_else(|| resolved.to_string(), |hash| format!("{resolved}+{hash}"));
     let shadowing_top_level =
         if use_top_level { None } else { existing_package_manager_pin(&content, true) };
     let shadowing_top_level = shadowing_top_level.filter(|(name, version)| {
@@ -952,7 +951,7 @@ async fn pin_package_manager(
     if no_install {
         output::note("Package manager will be downloaded on first use.");
     } else if let Err(error) =
-        download_package_manager_for_cwd(root, package_manager, &resolved, hash.as_deref()).await
+        download_package_manager_for_cwd(root, package_manager, &resolved, hash).await
     {
         output::warn(&format!("Failed to download {package_manager} {resolved}: {error}"));
     }
@@ -975,12 +974,12 @@ fn existing_package_manager_pin(content: &str, top_level: bool) -> Option<(Strin
 }
 
 /// The integrity hash that the manifest already has for this version.
-fn existing_hash(
-    package_json: &serde_json::Value,
+fn existing_hash<'a>(
+    package_json: &'a serde_json::Value,
     top_level: bool,
     package_manager: PackageManagerType,
     version: &str,
-) -> Option<String> {
+) -> Option<&'a str> {
     let name = package_manager.to_string();
     let pinned = if top_level {
         package_json["packageManager"].as_str()?.strip_prefix(&name)?.strip_prefix('@')?
@@ -989,8 +988,7 @@ fn existing_hash(
         let entries = field.as_array().map_or(std::slice::from_ref(field), Vec::as_slice);
         entries.iter().find(|entry| entry["name"] == name.as_str())?["version"].as_str()?
     };
-    let hash = pinned.strip_prefix(version)?.strip_prefix('+')?;
-    Some(hash.to_string())
+    pinned.strip_prefix(version)?.strip_prefix('+')
 }
 
 fn set_dev_engines_package_manager(
