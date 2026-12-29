@@ -339,7 +339,7 @@ fn npm_config_env() -> impl Iterator<Item = (String, String)> {
     npm_config_env_from(env::vars_os())
 }
 
-pub(crate) fn npm_config_env_from(
+fn npm_config_env_from(
     vars: impl Iterator<Item = (OsString, OsString)>,
 ) -> impl Iterator<Item = (String, String)> {
     vars.filter_map(|(key, value)| {
@@ -349,7 +349,7 @@ pub(crate) fn npm_config_env_from(
     })
 }
 
-pub(crate) fn normalize_env_key(raw_key: &str) -> String {
+fn normalize_env_key(raw_key: &str) -> String {
     raw_key.cow_replace('_', "-").cow_to_ascii_lowercase().into_owned()
 }
 

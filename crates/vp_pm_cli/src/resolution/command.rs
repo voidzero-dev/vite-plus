@@ -13,8 +13,8 @@ pub(crate) struct ResolvedCommand {
     pub(crate) args: Vec<String>,
     pub(crate) env: BTreeMap<String, String>,
     pub(crate) pre_run: Vec<PreRunAction>,
-    /// Run from the npm workspace root instead of the caller's directory.
-    pub(crate) from_npm_workspace_root: bool,
+    /// Pass the npm workspace root as `--prefix` when run from another directory.
+    pub(crate) npm_workspace_prefix: bool,
 }
 
 impl ResolvedCommand {
@@ -28,7 +28,7 @@ impl ResolvedCommand {
             // `npm exec -- <spec>` runs `<spec>` as a bin of that package instead.
             env.insert("npm_config_package".to_string(), String::new());
         }
-        Self { program, args: Vec::new(), env, pre_run: Vec::new(), from_npm_workspace_root: false }
+        Self { program, args: Vec::new(), env, pre_run: Vec::new(), npm_workspace_prefix: false }
     }
 }
 
@@ -104,27 +104,16 @@ impl CommandBuilder {
         self
     }
 
-    /// Runs npm from the workspace root when `-w` or `-r` selects the packages.
+    /// Stops npm from selecting the current workspace member when `-w` or `-r` selects the packages.
     ///
-    /// In a workspace member, npm selects that member by default. `--include-workspace-root` only
-    /// adds the root to it, and `--workspaces` doesn't widen it.
-    pub(crate) fn npm_workspace_scope(&mut self, root_or_recursive: bool) -> &mut Self {
-        self.command.from_npm_workspace_root = root_or_recursive;
+    /// `--include-workspace-root` only adds the root to that member, and `--workspaces` doesn't
+    /// widen it. An explicit `--workspace` already replaces it.
+    pub(crate) fn npm_workspace_prefix(&mut self, condition: bool) -> &mut Self {
+        self.command.npm_workspace_prefix = condition;
         self
     }
 
-    pub(crate) fn build(mut self) -> ResolvedCommand {
-        // An explicit `--workspace`, from `--filter` or forwarded to npm, replaces the default
-        // selection and can be a relative path, so stay in the caller's directory.
-        if self
-            .command
-            .args
-            .iter()
-            .take_while(|arg| *arg != "--")
-            .any(|arg| arg == "-w" || arg == "--workspace" || arg.starts_with("--workspace="))
-        {
-            self.command.from_npm_workspace_root = false;
-        }
+    pub(crate) fn build(self) -> ResolvedCommand {
         self.command
     }
 }

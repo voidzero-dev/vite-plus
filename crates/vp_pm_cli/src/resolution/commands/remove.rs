@@ -79,9 +79,9 @@ impl Npm {
             return cmd.into();
         }
 
-        cmd.npm_workspace_scope(args.workspace_root || args.recursive);
         cmd.arg("uninstall").repeated("--workspace", args.filter.iter());
         if args.workspace_root || args.recursive {
+            cmd.npm_workspace_prefix(args.filter.is_empty());
             cmd.arg("--include-workspace-root");
         }
         cmd.arg_if("--workspaces", args.recursive)
@@ -380,22 +380,6 @@ mod tests {
 
         assert_eq!(command.program, "npm");
         assert_eq!(command.args, vec!["uninstall", "--workspace", "app", "lodash"]);
-    }
-
-    #[test]
-    fn npm_remove_runs_from_workspace_root_for_unfiltered_scopes() {
-        for (args, from_workspace_root) in [
-            (vec!["lodash"], false),
-            (vec!["-w", "lodash"], true),
-            (vec!["-r", "lodash"], true),
-            (vec!["-w", "--filter", "app", "lodash"], false),
-            (vec!["-r", "--filter", "app", "lodash"], false),
-        ] {
-            let command = expect_run(
-                resolve(&npm("10.9.4"), parse_args::<RemoveArgs>(args.clone()).unwrap()).outcome,
-            );
-            assert_eq!(command.from_npm_workspace_root, from_workspace_root, "{args:?}");
-        }
     }
 
     #[test]

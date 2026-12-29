@@ -882,17 +882,17 @@ mod tests {
     }
 
     #[test]
-    fn npm_workspace_scopes_run_from_the_workspace_root() {
+    fn npm_workspace_scopes_pass_the_workspace_prefix() {
         let manager = package_manager(PackageManagerType::Npm, "11.19.0");
-        for (args, from_workspace_root) in [
-            (vec!["remove", "-w", "react", "--", "--workspace=../utils"], false),
-            (vec!["remove", "-w", "react", "--", "--workspace", "../utils"], false),
-            (vec!["remove", "-r", "react", "--", "-w", "../utils"], false),
-            (vec!["remove", "-w", "react", "--", "--no-audit"], true),
+        for (args, expected) in [
+            (vec!["remove", "react"], false),
+            (vec!["remove", "-w", "react"], true),
+            (vec!["remove", "-r", "react"], true),
+            (vec!["remove", "-w", "--filter", "app", "react"], false),
         ] {
             let resolution = parse(&args).unwrap().resolve_for_manager(&manager).unwrap();
             let command = expect_run(resolution.outcome);
-            assert_eq!(command.from_npm_workspace_root, from_workspace_root, "{args:?}");
+            assert_eq!(command.npm_workspace_prefix, expected, "{args:?}");
         }
     }
 

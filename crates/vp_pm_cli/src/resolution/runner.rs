@@ -1,11 +1,10 @@
-use std::{collections::HashMap, ffi::OsString, process::ExitStatus};
+use std::{collections::HashMap, ffi::OsStr, process::ExitStatus};
 
 use vt_path::{AbsolutePath, AbsolutePathBuf};
-use vt_workspace::{WorkspaceFile, find_workspace_root, load_package_graph};
+use vt_workspace::{WorkspaceFile, find_workspace_root};
 
 use crate::{
     Error,
-    config::{normalize_env_key, npm_config_env_from},
     resolution::{
         CommandResolution, Resolution,
         command::{PreRunAction, ResolvedCommand},
@@ -29,108 +28,54 @@ pub(crate) async fn run_resolution(
 }
 
 async fn run_command(cwd: &AbsolutePath, command: ResolvedCommand) -> Result<ExitStatus, Error> {
-    let ResolvedCommand { program, mut args, env, pre_run, from_npm_workspace_root } = command;
+    let ResolvedCommand { program, mut args, env, pre_run, npm_workspace_prefix } = command;
     run_pre_run_actions(cwd, pre_run).await?;
 
-    let mut env = env.into_iter().collect::<HashMap<_, _>>();
-    let workspace_root = if from_npm_workspace_root { find_npm_workspace_root(cwd)? } else { None };
-    if workspace_root.is_some() {
-        resolve_npm_config_args(cwd, &mut args);
-        env.extend(resolve_npm_config_env(cwd, std::env::vars_os()));
-    }
-    let cwd = workspace_root.as_deref().unwrap_or(cwd);
-    if workspace_root.is_some() && is_npm_workspace_member(cwd) {
-        // npm would select the outer workspace. Only `--prefix` keeps it in this one.
-        args.splice(0..0, ["--prefix".to_string(), cwd.as_path().display().to_string()]);
+    let env = env.into_iter().collect::<HashMap<_, _>>();
+    // npm looks for its global config under `--prefix`, so pass the real path too. The lookup fails
+    // when the user's npm config selects a workspace, and npm then doesn't need the prefix.
+    if npm_workspace_prefix
+        && let Some(root) = find_npm_workspace_root(cwd)?
+        && let Some(global_config) = npm_global_config(&program, &env, cwd).await
+    {
+        args.splice(
+            0..0,
+            [
+                vt_str::format!("--prefix={}", root.as_path().display()).to_string(),
+                vt_str::format!("--globalconfig={global_config}").to_string(),
+            ],
+        );
     }
     Ok(vp_command::run_command(&program, args, &env, cwd).await?)
 }
 
+/// Returns the npm workspace root when `cwd` is inside one of its members.
 fn find_npm_workspace_root(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf>, Error> {
     match find_workspace_root(cwd) {
         Ok((root, _)) if matches!(root.workspace_file, WorkspaceFile::NpmWorkspaceJson(_)) => {
-            Ok(Some(root.path.to_absolute_path_buf()))
+            Ok((root.path.as_ref() != cwd).then(|| root.path.to_absolute_path_buf()))
         }
         Ok(_) | Err(vt_workspace::Error::PackageJsonNotFound(_)) => Ok(None),
         Err(err) => Err(err.into()),
     }
 }
 
-/// npm settings that npm resolves from the directory it runs in.
-const NPM_PATH_CONFIGS: [&str; 8] = [
-    "cache",
-    "cafile",
-    "globalconfig",
-    "logs-dir",
-    "node-gyp",
-    "prefix",
-    "provenance-file",
-    "userconfig",
-];
-
-/// Makes relative paths in npm config flags absolute, so npm can run from another directory.
-fn resolve_npm_config_args(cwd: &AbsolutePath, args: &mut [String]) {
-    let mut is_path_value = false;
-    for arg in args {
-        if arg == "--" {
-            break;
-        }
-        if std::mem::take(&mut is_path_value) && !arg.starts_with('-') {
-            *arg = resolve_npm_path(cwd, arg);
-        } else if let Some(flag) = arg.strip_prefix("--") {
-            match flag.split_once('=') {
-                Some((name, value)) if NPM_PATH_CONFIGS.contains(&name) => {
-                    *arg = vt_str::format!("--{name}={}", resolve_npm_path(cwd, value)).to_string();
-                }
-                Some(_) => {}
-                None => is_path_value = NPM_PATH_CONFIGS.contains(&flag),
-            }
-        }
-    }
-}
-
-/// Like [`resolve_npm_config_args`], for `npm_config_*` environment variables.
-fn resolve_npm_config_env(
+async fn npm_global_config(
+    npm: &str,
+    env: &HashMap<String, String>,
     cwd: &AbsolutePath,
-    vars: impl Iterator<Item = (OsString, OsString)>,
-) -> Vec<(String, String)> {
-    npm_config_env_from(vars)
-        .filter(|(key, _)| {
-            normalize_env_key(key)
-                .strip_prefix("npm-config-")
-                .is_some_and(|name| NPM_PATH_CONFIGS.contains(&name))
-        })
-        .map(|(key, value)| {
-            let value = resolve_npm_path(cwd, &value);
-            (key, value)
-        })
-        .collect()
-}
-
-fn resolve_npm_path(cwd: &AbsolutePath, path: &str) -> String {
-    // npm ignores empty values and expands `~/` itself.
-    if path.is_empty() || path.starts_with("~/") {
-        return path.to_string();
-    }
-    cwd.join(path).as_path().display().to_string()
-}
-
-/// Whether the npm workspace root at `root` is itself a member of an outer npm workspace.
-///
-/// Like npm, this looks past packages and workspaces in between that don't include `root`.
-fn is_npm_workspace_member(root: &AbsolutePath) -> bool {
-    let mut dir = root.parent().map(AbsolutePath::to_absolute_path_buf);
-    while let Some((outer, _)) = dir.and_then(|dir| find_workspace_root(&dir).ok()) {
-        if matches!(outer.workspace_file, WorkspaceFile::NpmWorkspaceJson(_))
-            && load_package_graph(&outer).is_ok_and(|graph| {
-                graph.node_weights().any(|package| *package.absolute_path == *root)
-            })
-        {
-            return true;
-        }
-        dir = outer.path.parent().map(AbsolutePath::to_absolute_path_buf);
-    }
-    false
+) -> Option<String> {
+    let npm = vp_command::resolve_bin(npm, env.get("PATH").map(OsStr::new), cwd).ok()?;
+    let output = tokio::process::Command::new(npm.as_path())
+        // `npm config` rejects workspaces, which npm selects by default in a member.
+        .args(["config", "get", "globalconfig", "--workspaces=false"])
+        .envs(env)
+        .current_dir(cwd)
+        .output()
+        .await
+        .ok()?;
+    let path = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    (output.status.success() && !path.is_empty()).then_some(path)
 }
 
 async fn run_pre_run_actions(cwd: &AbsolutePath, actions: Vec<PreRunAction>) -> Result<(), Error> {
@@ -208,97 +153,28 @@ mod tests {
     }
 
     #[test]
-    fn npm_workspace_root_is_found_only_for_members() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let root = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-        for (dir, package_json) in [
-            ("", r#"{"workspaces":["packages/*"]}"#),
-            ("packages/app", "{}"),
-            ("examples/demo", "{}"),
-        ] {
-            let dir = root.join(dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("package.json"), package_json).unwrap();
-        }
-
-        for dir in ["", "packages/app"] {
-            assert_eq!(find_npm_workspace_root(&root.join(dir)).unwrap(), Some(root.clone()));
-        }
-        // This package isn't a member, so npm must not edit the workspace root.
-        assert_eq!(find_npm_workspace_root(&root.join("examples/demo")).unwrap(), None);
-    }
-
-    #[test]
-    fn nested_npm_workspace_is_detected_only_for_members() {
+    fn npm_workspace_root_is_found_only_from_members() {
         let temp_dir = tempfile::tempdir().unwrap();
         let outer = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
         for (dir, package_json) in [
-            ("", r#"{"workspaces":["suites/*","group/member"]}"#),
-            ("suites/member", r#"{"workspaces":["packages/*"]}"#),
-            ("group", "{}"),
-            ("group/member", r#"{"workspaces":["packages/*"]}"#),
-            ("examples/standalone", r#"{"workspaces":["packages/*"]}"#),
+            ("", r#"{"workspaces":["suite"]}"#),
+            ("suite", r#"{"workspaces":["packages/*"]}"#),
+            ("suite/packages/app", "{}"),
+            ("suite/examples/demo", "{}"),
         ] {
             let dir = outer.join(dir);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("package.json"), package_json).unwrap();
         }
+        let suite = outer.join("suite");
+        let find = |dir: &str| find_npm_workspace_root(&suite.join(dir)).unwrap();
 
-        assert!(is_npm_workspace_member(&outer.join("suites/member")));
-        assert!(is_npm_workspace_member(&outer.join("group/member")));
-        assert!(!is_npm_workspace_member(&outer.join("examples/standalone")));
-        assert!(!is_npm_workspace_member(&outer));
-    }
-
-    #[test]
-    fn relative_npm_config_paths_are_resolved_from_the_caller() {
-        let cwd = vt_path::current_dir().unwrap();
-        let path = |name: &str| cwd.join(name).as_path().display().to_string();
-
-        let mut args = [
-            "uninstall",
-            "--userconfig",
-            "dry-run.npmrc",
-            "--cache=.cache",
-            "--globalconfig=~/npmrc",
-            "--tag",
-            "next",
-            "--",
-            "--cafile=ca.pem",
-        ]
-        .map(ToString::to_string);
-        resolve_npm_config_args(&cwd, &mut args);
-        assert_eq!(
-            args,
-            [
-                "uninstall".to_string(),
-                "--userconfig".to_string(),
-                path("dry-run.npmrc"),
-                vt_str::format!("--cache={}", path(".cache")).to_string(),
-                "--globalconfig=~/npmrc".to_string(),
-                "--tag".to_string(),
-                "next".to_string(),
-                "--".to_string(),
-                "--cafile=ca.pem".to_string(),
-            ]
-        );
-
-        let vars = [
-            ("npm_config_userconfig", "dry-run.npmrc"),
-            ("NPM_CONFIG_LOGS_DIR", "logs"),
-            ("npm_config_cache", ""),
-            ("npm_config_tag", "next"),
-            ("PATH", "bin"),
-        ]
-        .map(|(key, value)| (OsString::from(key), OsString::from(value)));
-        assert_eq!(
-            resolve_npm_config_env(&cwd, vars.into_iter()),
-            [
-                ("npm_config_userconfig".to_string(), path("dry-run.npmrc")),
-                ("NPM_CONFIG_LOGS_DIR".to_string(), path("logs")),
-                ("npm_config_cache".to_string(), String::new()),
-            ]
-        );
+        assert_eq!(find("packages/app"), Some(suite.clone()));
+        std::fs::write(outer.join("pnpm-workspace.yaml"), "packages:\n  - suite\n").unwrap();
+        assert_eq!(find("packages/app"), Some(suite.clone()));
+        // npm must not edit the root for its own directory or for a package it doesn't include.
+        assert_eq!(find_npm_workspace_root(&suite).unwrap(), None);
+        assert_eq!(find("examples/demo"), None);
     }
 
     #[tokio::test]
