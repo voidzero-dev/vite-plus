@@ -895,6 +895,11 @@ async fn pin_package_manager(
     let use_top_level = matches!(target, Some(PinTarget::PackageManager))
         || (target.is_none() && package_json.get("packageManager").is_some());
     let field = if use_top_level { "packageManager" } else { "devEngines.packageManager" };
+    let hash = hash
+        .map(str::to_owned)
+        .or_else(|| existing_hash(&package_json, use_top_level, package_manager, &resolved));
+    let pinned_version =
+        hash.as_ref().map_or_else(|| resolved.to_string(), |hash| format!("{resolved}+{hash}"));
     let shadowing_top_level =
         if use_top_level { None } else { existing_package_manager_pin(&content, true) };
     let shadowing_top_level = shadowing_top_level.filter(|(name, version)| {
@@ -917,28 +922,13 @@ async fn pin_package_manager(
     let mut changed = false;
     let updated = vp_shared::edit_json_object(&content, |obj| {
         if use_top_level {
-            let prefix = format!("{package_manager}@{resolved}");
-            let existing = obj.get("packageManager").and_then(serde_json::Value::as_str);
-            let next = hash.map_or_else(
-                || {
-                    existing
-                        .filter(|value| {
-                            *value == prefix
-                                || value
-                                    .strip_prefix(&prefix)
-                                    .is_some_and(|suffix| suffix.starts_with('+'))
-                        })
-                        .unwrap_or(&prefix)
-                        .to_string()
-                },
-                |hash| format!("{prefix}+{hash}"),
-            );
+            let next = format!("{package_manager}@{pinned_version}");
             if obj.get("packageManager").and_then(serde_json::Value::as_str) != Some(&next) {
                 obj.insert("packageManager".into(), serde_json::Value::String(next));
                 changed = true;
             }
         } else {
-            set_dev_engines_package_manager(obj, package_manager, &resolved);
+            set_dev_engines_package_manager(obj, package_manager, &pinned_version);
             changed = true;
         }
     })
@@ -962,7 +952,7 @@ async fn pin_package_manager(
     if no_install {
         output::note("Package manager will be downloaded on first use.");
     } else if let Err(error) =
-        download_package_manager_for_cwd(root, package_manager, &resolved, hash).await
+        download_package_manager_for_cwd(root, package_manager, &resolved, hash.as_deref()).await
     {
         output::warn(&format!("Failed to download {package_manager} {resolved}: {error}"));
     }
@@ -970,20 +960,37 @@ async fn pin_package_manager(
 }
 
 fn existing_package_manager_pin(content: &str, top_level: bool) -> Option<(String, String)> {
+    let without_hash = |version: &str| version.split('+').next().unwrap_or(version).to_string();
     if top_level {
         let package_json: serde_json::Value = serde_json::from_str(content).ok()?;
         let value = package_json.get("packageManager")?.as_str()?;
         let (name, version) = value.split_once('@')?;
-        return Some((
-            name.into(),
-            version.split_once('+').map_or(version, |(version, _)| version).into(),
-        ));
+        return Some((name.into(), without_hash(version)));
     }
 
     let package_json: vp_shared::PackageJson = serde_json::from_str(content).ok()?;
     let package_manager = package_json.dev_engines?.package_manager?;
     let entry = package_manager.entries().first()?;
-    Some((entry.name.to_string(), entry.version.as_deref().unwrap_or("*").to_string()))
+    Some((entry.name.to_string(), without_hash(entry.version.as_deref().unwrap_or("*"))))
+}
+
+/// The integrity hash that the manifest already has for this version.
+fn existing_hash(
+    package_json: &serde_json::Value,
+    top_level: bool,
+    package_manager: PackageManagerType,
+    version: &str,
+) -> Option<String> {
+    let name = package_manager.to_string();
+    let pinned = if top_level {
+        package_json["packageManager"].as_str()?.strip_prefix(&name)?.strip_prefix('@')?
+    } else {
+        let field = &package_json["devEngines"]["packageManager"];
+        let entries = field.as_array().map_or(std::slice::from_ref(field), Vec::as_slice);
+        entries.iter().find(|entry| entry["name"] == name.as_str())?["version"].as_str()?
+    };
+    let hash = pinned.strip_prefix(version)?.strip_prefix('+')?;
+    Some(hash.to_string())
 }
 
 fn set_dev_engines_package_manager(
@@ -1372,6 +1379,46 @@ mod tests {
 
         let content = tokio::fs::read_to_string(cwd.join("package.json")).await.unwrap();
         assert!(content.contains("pnpm@10.18.0+sha512.explicit"));
+    }
+
+    #[tokio::test]
+    async fn dev_engines_package_manager_pin_handles_integrity_suffix() {
+        for (existing, hash, expected) in [
+            ("10.18.0+sha512.keep", None, "10.18.0+sha512.keep"),
+            ("10.17.0+sha512.stale", None, "10.18.0"),
+            ("10.17.0+sha512.stale", Some("sha512.explicit"), "10.18.0+sha512.explicit"),
+        ] {
+            let pnpm = serde_json::json!({ "name": "pnpm", "version": existing });
+            let npm = serde_json::json!({ "name": "npm", "version": "11.0.0" });
+            for package_manager in [pnpm.clone(), serde_json::json!([npm, pnpm])] {
+                let temp_dir = TempDir::new().unwrap();
+                let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+                let path = cwd.join("package.json");
+                let manifest =
+                    serde_json::json!({ "devEngines": { "packageManager": package_manager } });
+                tokio::fs::write(&path, manifest.to_string()).await.unwrap();
+
+                pin_package_manager(
+                    &cwd,
+                    &cwd,
+                    PackageManagerType::Pnpm,
+                    "10.18.0",
+                    hash,
+                    true,
+                    true,
+                    None,
+                )
+                .await
+                .unwrap();
+
+                let content = tokio::fs::read_to_string(&path).await.unwrap();
+                let manifest: serde_json::Value = serde_json::from_str(&content).unwrap();
+                let field = &manifest["devEngines"]["packageManager"];
+                let entry = field.get(0).unwrap_or(field);
+                assert_eq!(entry["name"], "pnpm");
+                assert_eq!(entry["version"], expected);
+            }
+        }
     }
 
     #[test]
