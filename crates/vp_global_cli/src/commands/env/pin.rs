@@ -1437,7 +1437,9 @@ mod tests {
                     pin_package_manager(&cwd, &cwd, pnpm, "10.18.0", Some(hash), true, true, None)
                 };
 
-                assert!(pin("sha512-!!").await.is_err());
+                for invalid in ["sha512-!!", "sha512-", "sha512.", "sha512.!!"] {
+                    assert!(pin(invalid).await.is_err(), "{invalid}");
+                }
                 assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), manifest);
 
                 pin("sha512-+/8=").await.unwrap();
