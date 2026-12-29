@@ -26,7 +26,7 @@ rust-version = "1.92.0"
 absolute_paths_not_starting_with_crate = "warn"
 non_ascii_idents = "warn"
 unit_bindings = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)', 'cfg(coverage_nightly)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)", "cfg(coverage_nightly)"] }
 unsafe_op_in_unsafe_fn = "warn"
 unused_unsafe = "warn"
 unused_must_use = "allow"
