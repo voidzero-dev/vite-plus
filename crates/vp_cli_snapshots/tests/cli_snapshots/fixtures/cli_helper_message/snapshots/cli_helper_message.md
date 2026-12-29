@@ -404,11 +404,14 @@ Options:
   -p, --package <NAME>  Package(s) to install if not found locally
   -c, --shell-mode      Execute the command within a shell environment
   -s, --silent          Suppress all output except the command's output
+  -y, --yes             Download a package that is not installed without asking
       --tsconfig <PATH> tsconfig.json to use when running a script
   -v, --version         Print the Vite+ version
   -h, --help            Print help
 
 Before a script, --watch reruns it when a file it uses changes (see `vpx --watch --help`).
+
+In a terminal, vpx asks before it downloads a package that is not installed.
 
 Examples:
   vpx eslint .                           # Run local eslint (or download)

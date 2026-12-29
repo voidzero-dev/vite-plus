@@ -366,10 +366,12 @@ async fn check_shim_mode(scope: EnvScope) -> Option<(config::Config, Option<Abso
                     );
                     system_node_path = Some(system_node);
                 } else {
-                    print_warning(
-                        "System Node.js",
-                        &style("not found (will fall back to managed)").yellow().to_string(),
-                    );
+                    let message = if vp_shared::EnvConfig::get().env_forbidden {
+                        "not found"
+                    } else {
+                        "not found (will fall back to managed)"
+                    };
+                    print_warning("System Node.js", &style(message).yellow().to_string());
                 }
             }
         }
@@ -870,7 +872,12 @@ async fn check_current_resolution(
             return (print_system_node(&system_node).await, None);
         }
         print_warning("System Node.js", &style("not found in PATH").yellow().to_string());
-        print_hint("Install Node.js or run 'vp env on' to use managed Node.js.");
+        // VP_ENV_FORBIDDEN=1 rejects `vp env on`.
+        print_hint(if vp_shared::EnvConfig::get().env_forbidden {
+            "Install Node.js."
+        } else {
+            "Install Node.js or run 'vp env on' to use managed Node.js."
+        });
         return (true, None);
     }
     match config::select_default_system_node(config, cwd).await {
@@ -904,7 +911,11 @@ async fn check_current_resolution(
                 print_check(&style(output::CHECK).green().to_string(), "Node binary", "installed");
             } else {
                 print_warning("Node binary", &style("not installed").yellow().to_string());
-                print_hint("Version will be downloaded on first use.");
+                print_hint(if vp_shared::EnvConfig::get().env_forbidden {
+                    "VP_ENV_FORBIDDEN=1 prevents the download of this version."
+                } else {
+                    "Version will be downloaded on first use."
+                });
             }
             (true, Some(resolution))
         }

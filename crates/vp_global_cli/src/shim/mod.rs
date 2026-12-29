@@ -12,6 +12,7 @@ mod bypass;
 mod cache;
 pub(crate) mod dispatch;
 pub(crate) mod exec;
+mod global_install_tip;
 mod npm_launcher;
 pub(crate) mod system_node;
 

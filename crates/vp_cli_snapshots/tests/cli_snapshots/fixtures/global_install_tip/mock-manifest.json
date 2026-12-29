@@ -1,0 +1,23 @@
+{
+  "vite-plus": {
+    "name": "vite-plus",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "vite-plus",
+        "version": "1.0.0",
+        "bin": {
+          "vp": "./bin/vp",
+          "vpr": "./bin/vpr",
+          "vpx": "./bin/vpx"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/vite-plus/-/vite-plus-1.0.0.tgz",
+          "integrity": "sha512-OUbZJO2NH2fIeREsGVKZNvW4XjWPVgMjq/nm5rjy7V4mJOqr7nKEQJfsjgBk+f9bsolZlN1ebR+KZEb+L5CBFQ=="
+        }
+      }
+    }
+  }
+}

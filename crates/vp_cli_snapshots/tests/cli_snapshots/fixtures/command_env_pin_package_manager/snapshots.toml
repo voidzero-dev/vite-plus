@@ -47,6 +47,17 @@ steps = [
   { argv = ["vpt", "write-file", "package.json", "{\"name\":\"command-env-pin-package-manager\",\"private\":true,\"packageManager\":\"pnpm@10.18.0\"}\n"], snapshot = false },
   { argv = ["vp", "env", "pin", "pnpm@11.0.0", "--target", "dev-engines", "--no-install", "--force"], comment = "pinning a shadowed same-family devEngines version explains which declaration remains effective" },
   { argv = ["vpt", "print-file", "package.json"], comment = "both explicitly targeted declarations remain unchanged except for the new devEngines pin" },
+  { argv = ["vp", "env", "pin", "pnpm@10.18.0+sha512.abc123", "--target", "dev-engines", "--no-install", "--force"], comment = "the top-level field also shadows a hash for the same version" },
+]
+
+[[case]]
+name = "env_pin_dev_engines_checks_a_kept_hash"
+vp = "global"
+seed-runtime = false
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{\"devEngines\": {\"packageManager\": {\"name\": \"pnpm\", \"version\": \"10.18.0+sha512.abc123\"}}}\n"], snapshot = false },
+  { argv = ["vp", "env", "pin", "pnpm@10.18.0"], comment = "a pin to the same version does not ask, and checks the download against the hash" },
+  { argv = ["vpt", "grep-file", "package.json", "10.18.0+sha512.abc123"], comment = "the hash stays" },
 ]
 
 [[case]]
@@ -65,6 +76,8 @@ vp = "global"
 seed-runtime = false
 cwd = "packages/app"
 steps = [
+  { argv = ["vp", "env", "pin", "22.13.0", "yarn@4.12.0+sha512-!!", "--no-install", "--force"], comment = "an invalid hash also stops the Node.js pin", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], continue-on-failure = true },
   { argv = ["vp", "env", "pin", "22.13.0", "yarn@4.12.0", "--no-install", "--force"] },
   { argv = ["vpt", "print-file", "../../package.json", "package.json"], comment = "Node is local while the package manager belongs to the workspace" },
   { argv = ["vp", "env", "pin", "--unpin"] },

@@ -107,11 +107,31 @@ fn should_print_env_header(subcommand: &EnvSubcommands) -> bool {
 }
 
 fn should_print_env_clean_tip(subcommand: &EnvSubcommands) -> bool {
+    // VP_ENV_FORBIDDEN=1 rejects `vp env clean`.
+    if vp_shared::EnvConfig::get().env_forbidden {
+        return false;
+    }
     match subcommand {
         EnvSubcommands::List { json, .. } => !json,
         EnvSubcommands::ListRemote { json, .. } => !json,
         _ => false,
     }
+}
+
+/// Fail when `VP_ENV_FORBIDDEN=1` rejects `command`, which only applies to
+/// managed Node.js or package managers.
+///
+/// A command calls this after its branches that only display or clear a
+/// setting, so those forms still run.
+///
+/// # Errors
+///
+/// Returns [`Error::ManagedCommandForbidden`] when `VP_ENV_FORBIDDEN=1`.
+fn ensure_managed_command_allowed(command: &str) -> Result<(), Error> {
+    if vp_shared::EnvConfig::get().env_forbidden {
+        return Err(Error::ManagedCommandForbidden { command: command.into() });
+    }
+    Ok(())
 }
 
 /// Execute the env command based on the provided arguments.
