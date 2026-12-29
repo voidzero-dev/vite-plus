@@ -810,6 +810,21 @@ fn active_toolchain_manifest(cwd: &vt_path::AbsolutePath) -> Option<vp_toolchain
     vp_toolchain::load_manifest(&manifest_path).ok()
 }
 
+/// Report an error if `packages` contain `vite-plus`. Its commands are the global CLI
+/// itself, so a managed copy would never run.
+fn rejects_global_cli(packages: &[String], action: &str) -> bool {
+    let rejected = packages.iter().any(|package| {
+        global::parse_package_spec(package).is_ok_and(|(name, _)| name == "vite-plus")
+    });
+    if rejected {
+        output::error(&format!(
+            "Cannot {action} vite-plus globally with `vp {action} -g`.\n\
+             Use `vp upgrade` to update the global CLI."
+        ));
+    }
+    rejected
+}
+
 async fn managed_install(
     packages: &[String],
     node: Option<&str>,
@@ -817,6 +832,9 @@ async fn managed_install(
     ignore_scripts: bool,
     concurrency: Option<usize>,
 ) -> Result<ExitStatus, Error> {
+    if rejects_global_cli(packages, "install") {
+        return Ok(exit_status(1));
+    }
     let targets = packages.iter().cloned().map(InstallTarget::from).collect::<Vec<_>>();
     if let Err((package_name, error)) = global::install::install(
         &targets,
@@ -875,6 +893,9 @@ async fn managed_update(
     reinstall_node_mismatch: bool,
     ignore_node_mismatch: bool,
 ) -> Result<ExitStatus, Error> {
+    if rejects_global_cli(packages, "update") {
+        return Ok(exit_status(1));
+    }
     let concurrency = concurrency.unwrap_or(DEFAULT_GLOBAL_INSTALL_CONCURRENCY);
     let mut to_update: Vec<InstallTarget> = Vec::new();
     let mut node_mismatches: Vec<NodeMismatchPackage> = Vec::new();
