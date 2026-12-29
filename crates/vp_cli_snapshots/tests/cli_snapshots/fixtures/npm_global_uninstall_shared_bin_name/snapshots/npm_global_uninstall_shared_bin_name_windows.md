@@ -44,10 +44,10 @@ Linked 'npm-global-shared-cli' to <home>/.vite-plus/bin/npm-global-shared-cli.cm
 ```
 @echo off
 setlocal DisableDelayedExpansion
-set "_node=<npm-prefix>/node.exe"
-if not exist "%_node%" set "_node=node"
-if "%_node%"=="node" set "PATHEXT=%PATHEXT:;.JS;=;%"
-"%_node%" "<npm-prefix>/node_modules/npm-global-shared-pkg-b/./cli.js" %*
+set "_prog=<npm-prefix>/node.exe"
+if not exist "%_prog%" set "_prog=node"
+if "%_prog%"=="node" set "PATHEXT=%PATHEXT:;.JS;=;%"
+"%_prog%" "<npm-prefix>/node_modules/npm-global-shared-pkg-b/./cli.js" %*
 exit /b %ERRORLEVEL%
 ```
 

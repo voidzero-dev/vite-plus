@@ -60,10 +60,16 @@ steps = [
 name = "windows_non_node_shebang"
 vp = "global"
 skip-platforms = ["linux", "macos"]
+requires = ["cmd"]
 steps = [
   { tty = false, argv = ["npm", "install", "-g", "--ignore-scripts", "./pkg-a"] },
   { tty = false, argv = ["npm", "install", "-g", "--ignore-scripts", "--force", "./pkg-b"] },
   { tty = false, argv = ["npm", "uninstall", "-g", "--ignore-scripts", "npm-global-shared-pkg-a"] },
   { tty = false, argv = ["vpt", "print-file", "$VP_HOME/bin/npm-global-shared-cli"] },
   { tty = false, argv = ["git", "-c", "alias.shared=!bash npm-global-shared-cli", "shared", "two words"] },
+  { tty = false, argv = ["vpt", "print-file", "$VP_HOME/bin/npm-global-shared-cli.cmd"] },
+  ["vpt", "grep-file", "$VP_HOME/bin/npm-global-shared-cli.cmd", "sh.exe"],
+  # Git for Windows provides sh.exe on PATH. Pass cmd.exe its switches unchanged.
+  { tty = false, argv = ["git", "-c", "alias.shared-cmd=!MSYS2_ARG_CONV_EXCL=* cmd.exe /d /c npm-global-shared-cli.cmd", "shared-cmd", "two words"] },
+  ["vp", "env", "which", "npm-global-shared-cli"],
 ]
