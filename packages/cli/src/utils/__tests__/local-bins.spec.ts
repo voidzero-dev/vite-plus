@@ -45,12 +45,17 @@ describe('prependLocalBins', () => {
     expect(env.PATH?.split(path.delimiter)).toEqual([appBin, rootBin, system]);
   });
 
-  it('adds a directory once', () => {
+  it.each([
+    ['the nearest one', (appBin: string) => [appBin]],
+    ['both in the other order', (appBin: string, rootBin: string) => [rootBin, appBin]],
+  ])('keeps the order when PATH already has %s', (_name, known) => {
     const rootBin = bin();
+    const appBin = bin('apps', 'web');
     const system = path.join(dir, 'system-bin');
-    const start = [system, rootBin].join(path.delimiter);
-    // A package manager script already has the directory on PATH.
-    expect(prependLocalBins({ PATH: start }, dir).PATH).toBe(start);
+    // A package manager script already has such a directory on PATH.
+    const start = [system, ...known(appBin, rootBin)].join(path.delimiter);
+    const env = prependLocalBins({ PATH: start }, path.join(dir, 'apps', 'web'));
+    expect(env.PATH?.split(path.delimiter)).toEqual([appBin, rootBin, system]);
   });
 
   it('changes the PATH variable that the environment has, whatever its case', () => {
