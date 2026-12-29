@@ -80,6 +80,8 @@ async fn npm_global_config(
         // `npm config` rejects workspaces, which npm selects by default in a member.
         .args(["config", "get", "globalconfig", "--workspaces=false"])
         .envs(env)
+        // User preloads can print to stdout.
+        .env_remove("NODE_OPTIONS")
         .current_dir(cwd)
         .output()
         .await
