@@ -568,7 +568,11 @@ mod tests {
         };
         let vp_home = std::env::var_os(vp_shared::env_vars::VP_HOME);
         temp_env::with_vars(
-            [("PATH", path.as_deref()), (vp_shared::env_vars::VP_HOME, vp_home.as_deref())],
+            [
+                ("PATH", path.as_deref()),
+                (vp_shared::env_vars::VP_HOME, vp_home.as_deref()),
+                (vp_shared::env_vars::VP_ENV_FORBIDDEN, None),
+            ],
             || {
                 // A Windows machine that gets Node.js only through Vite+ has no
                 // system `node.exe`. CI installs one, so CI still runs the checks.
