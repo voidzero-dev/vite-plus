@@ -709,6 +709,7 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
         glob: 'oxlint --ignore-pattern "src/(a|b)/**" -c \'oxlint.config.ts\'',
         attached: 'oxlint -coxlint.config.ts src && oxlint -c=oxlint.config.ts src',
         format: 'vp format -c oxfmt.config.ts',
+        separator: 'vp lint -- -c oxlint.config.ts src',
         env: 'oxlint -c $CONFIG_DIR/oxlint.config.ts',
         other: 'oxlint -c oxlint.deno.config.ts',
       },
@@ -727,6 +728,7 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
       glob: 'vp lint --ignore-pattern "src/(a|b)/**" -c \'vite.config.ts\'',
       attached: 'vp lint -cvite.config.ts src && vp lint -c=vite.config.ts src',
       format: 'vp format -c vite.config.ts',
+      separator: 'vp lint -- -c vite.config.ts src',
       env: 'vp lint -c $CONFIG_DIR/oxlint.config.ts',
       other: 'vp lint -c oxlint.deno.config.ts',
     });

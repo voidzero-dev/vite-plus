@@ -981,7 +981,8 @@ function replaceConfigArgs(command: string, cwd: string): string {
     if (start === -1 || directory === undefined) {
       continue;
     }
-    const args = start + 2;
+    // `vp` removes the first `--`, so the tool still reads the arguments after it.
+    const args = start + (values[start + 2] === '--' ? 3 : 2);
     for (const { index, value } of findConfigArgs(values.slice(args))) {
       const token = tokens[args + index];
       const file = path.resolve(directory, value);
