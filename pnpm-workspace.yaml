@@ -9,23 +9,22 @@ catalogPrune: true
 catalog:
   '@anthropic-ai/claude-agent-sdk': ^0.3.346
   '@clack/core': ^1.5.1
-  '@cloudflare/oxlint-config': ^0.3.0
+  '@cloudflare/oxlint-config': ^0.4.0
   '@e18e/eslint-plugin': ^0.8.1
   '@emnapi/core': 2.0.0-rc.1
   '@emnapi/runtime': 2.0.0-rc.1
   '@napi-rs/cli': ^3.13.0
   '@napi-rs/wasm-runtime': 1.3.1
   '@nkzw/safe-word-list': ^3.1.0
-  '@oxc-node/cli': ^1.2.1
-  '@oxc-node/core': ^1.2.1
+  '@oxc-node/cli': ^1.3.0
+  '@oxc-node/core': ^1.3.0
   '@oxc-project/runtime': =0.164.0
   '@oxc-project/types': =0.164.0
   # Kept at the oxlint version by .github/scripts/upgrade-deps.ts
-  '@oxlint/plugins': =1.99.0
+  '@oxlint/plugins': =1.100.0
   '@rolldown/pluginutils': ^1.0.0
   '@tsdown/css': =0.23.13
   '@tsdown/exe': =0.23.13
-  '@types/cross-spawn': ^6.0.6
   '@types/ini': ^4.1.1
   '@types/node': 24.10.3
   '@types/validate-npm-package-name': ^4.0.2
@@ -46,14 +45,14 @@ catalog:
   bingo: ^0.18.0
   cac: ^7.1.0
   cjs-module-lexer: ^2.3.0
-  cross-spawn: ^7.1.2
+  cross-spawn: ^8.0.0
   detect-indent: ^8.0.0
   detect-newline: ^4.0.1
   emnapi: 2.0.0-rc.1
   execa: ^9.2.0
   fresh-import: ^0.3.0
   glob: ^14.0.0
-  ini: ^6.0.0
+  ini: ^7.0.0
   jsonc-parser: ^3.3.1
   # Kept in lockstep with the bundled @tsdown/css by .github/scripts/upgrade-deps.ts
   lightningcss: ^1.33.0
@@ -61,9 +60,9 @@ catalog:
   locate-character: ^3.0.0
   minimatch: ^11.0.0
   nanotar: ^0.3.0
-  oxc-parser: =0.164.0
-  oxfmt: =0.84.0
-  oxlint: =1.99.0
+  oxc-parser: =0.165.1
+  oxfmt: =0.85.0
+  oxlint: =1.100.0
   package-manager-detector: ^1.10.0
   pathe: ^2.0.3
   picocolors: ^1.1.1

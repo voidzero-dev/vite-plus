@@ -13,6 +13,21 @@ steps = [
 ]
 
 [[case]]
+name = "npm_global_uninstall_other_node_version"
+vp = "global"
+skip-platforms = ["windows"]
+steps = [
+  { tty = false, argv = ["npm", "install", "-g", "./npm-global-prefix-pkg"], envs = [["NPM_CONFIG_PREFIX", "${workspace}/node-24"]], comment = "Each Node.js version has its own npm prefix" },
+  { tty = false, argv = ["npm", "install", "-g", "./npm-global-prefix-pkg"], envs = [["VP_NODE_VERSION", "26.12.1"], ["NPM_CONFIG_PREFIX", "${workspace}/node-26"]], comment = "The link now runs the copy of Node.js 26" },
+  { tty = false, argv = ["npm", "uninstall", "-g", "npm-global-prefix-pkg"], envs = [["NPM_CONFIG_PREFIX", "${workspace}/node-24"]], comment = "This removes only the copy of Node.js 24" },
+  ["vpt", "stat-file", "node-24/lib/node_modules/npm-global-prefix-pkg", "--assert", "missing"],
+  ["npm-global-prefix-cli"],
+  { tty = false, argv = ["npm", "uninstall", "-g", "npm-global-prefix-pkg"], envs = [["VP_NODE_VERSION", "26.12.1"], ["NPM_CONFIG_PREFIX", "${workspace}/node-26"]], comment = "This removes the copy that the link runs" },
+  ["vpt", "stat-file", "$VP_HOME/bin/npm-global-prefix-cli", "--assert", "missing"],
+  ["vpt", "stat-file", "$VP_HOME/bins/npm-global-prefix-cli.json", "--assert", "missing"],
+]
+
+[[case]]
 name = "npm_global_uninstall_dry_run"
 vp = "global"
 skip-platforms = ["windows"]

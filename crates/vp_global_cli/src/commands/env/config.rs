@@ -77,6 +77,29 @@ pub fn get_node_modules_dir(prefix: &AbsolutePath, package_name: &str) -> Absolu
     }
 }
 
+/// Returns the package that npm linked this global command for, and the file of the
+/// package that the command launches.
+pub(crate) fn npm_command_target(
+    command: &std::path::Path,
+) -> Option<(String, std::path::PathBuf)> {
+    #[cfg(windows)]
+    let (node_modules, file) = {
+        let shim =
+            (command.extension()? == "cmd").then(|| std::fs::read_to_string(command))?.ok()?;
+        let (file, _) = shim.split_once(r"\node_modules\")?.1.split_once('"')?;
+        ("node_modules", file.replace('\\', "/"))
+    };
+    #[cfg(not(windows))]
+    let (node_modules, file) = {
+        let link = std::fs::read_link(command).ok()?;
+        let file = link.to_str()?.strip_prefix("../lib/node_modules/")?;
+        ("../lib/node_modules", file.to_owned())
+    };
+    let (end, _) = file.match_indices('/').nth(usize::from(file.starts_with('@')))?;
+    let path = command.parent()?.join(node_modules).join(&file);
+    Some((file[..end].to_owned(), path))
+}
+
 /// Environment variable for per-shell session Node.js version override.
 /// Set by `vp env use` command.
 pub const VERSION_ENV_VAR: &str = vp_shared::env_vars::VP_NODE_VERSION;

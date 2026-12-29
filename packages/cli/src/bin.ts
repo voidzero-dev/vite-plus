@@ -15,16 +15,18 @@ import { isMainThread } from 'node:worker_threads';
 
 import { getEnv } from '@voidzero-dev/vite-task-client';
 
-import type { InProcessCommand } from '../binding/index.js';
+import type { InProcessCommand, JsNearestConfigContext } from '../binding/index.js';
 import { ensureBlockingStdio, run } from '../binding/index.js';
 import { maybePrintCommandHelp } from './help.ts';
 import { applyToolInitConfigToViteConfig, inspectInitCommand } from './init-config.ts';
+import type { LoadUserConfigResult } from './load-user-config.ts';
 import { doc } from './resolve-doc.ts';
 import { fmt } from './resolve-fmt.ts';
 import { lint } from './resolve-lint.ts';
 import { pack } from './resolve-pack.ts';
 import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
+import { initSlowConfigNote } from './slow-config-note.ts';
 import { errorMessage } from './utils/error.ts';
 import { globalCliFixedDir, invocationDir } from './utils/invocation-dir.ts';
 import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
@@ -35,11 +37,14 @@ setUserAgent();
 
 // A nested vp command starts its own invocation.
 delete process.env.VP_CONFIG_SNAPSHOT_FILE;
+let checkRootFile: string | undefined;
+let checkRootEntry: string | undefined;
 let checkSnapshotFile: string | undefined;
 
 function checkTool(resolve: typeof lint) {
   return async () => {
     const tool = await resolve();
+    Object.assign(tool.envs, slowConfigNoteEnvs);
     if (checkSnapshotFile) {
       tool.envs.VP_CONFIG_SNAPSHOT_FILE = checkSnapshotFile;
     }
@@ -63,15 +68,36 @@ async function loadCliConfig(
   }
   const { cwd, noFmt } = context;
   const { resolveConfigFields } = await import('./resolve-vite-config.js');
-  const result = await resolveConfigFields(command, cwd, noFmt);
+  const result: LoadUserConfigResult | undefined = await resolveConfigFields(command, cwd, noFmt);
   const config = JSON.stringify({ configFile: result?.path, ...result?.config });
   if (command === 'check' && result) {
-    const { writeCheckSnapshot } = await import('./config-snapshot.ts');
-    checkSnapshotFile = writeCheckSnapshot(result, process.cwd(), noFmt);
+    const { serializeConfig, writeCheckSnapshot } = await import('./config-snapshot.ts');
+    const skipFmt = noFmt || result.config.check?.fmt === false;
+    checkRootFile = result.path;
+    checkRootEntry = serializeConfig({ result, fields: skipFmt ? ['lint'] : ['lint', 'fmt'] });
+    checkSnapshotFile = checkRootEntry && writeCheckSnapshot([checkRootEntry], process.cwd());
   }
   // Rust can spawn tasks as soon as this promise settles.
   restoreBlockingStdin();
   return config;
+}
+
+async function shareNearestConfig(
+  err: Error | null,
+  context: JsNearestConfigContext,
+): Promise<undefined> {
+  if (err) {
+    throw err;
+  }
+  const { evaluateNearestConfig } = await import('./check-package-config.ts');
+  const entry = await evaluateNearestConfig(context, checkRootFile);
+  if (entry) {
+    const { writeCheckSnapshot } = await import('./config-snapshot.ts');
+    const entries = checkRootEntry ? [checkRootEntry, entry] : [entry];
+    checkSnapshotFile = writeCheckSnapshot(entries, context.cwd) ?? checkSnapshotFile;
+  }
+  restoreBlockingStdin();
+  return undefined;
 }
 
 /**
@@ -176,6 +202,7 @@ if (args[0] === 'help' && args[1]) {
 }
 
 const command = args[0];
+const slowConfigNoteEnvs = initSlowConfigNote(args);
 
 // A cached task does not see this variable, because it selects the Vite that the
 // task runs. Request it from `vp run`, which then adds its value to the cache key.
@@ -223,7 +250,11 @@ if (maybePrintCommandHelp(args)) {
     const result = await run({
       nodeExecPath: process.execPath,
       lint: checkTool(lint),
-      pack,
+      pack: async (err, context) => {
+        const tool = await pack(err, context);
+        Object.assign(tool.envs, slowConfigNoteEnvs);
+        return tool;
+      },
       fmt: checkTool(fmt),
       vite,
       test,
@@ -231,6 +262,7 @@ if (maybePrintCommandHelp(args)) {
       toolchainManifestPath: path.join(cliDistDir, 'toolchain.json'),
       vitePlusPackagePath,
       resolveCheckConfig: (err, context) => loadCliConfig('check', err, context),
+      shareNearestConfig,
       resolveUniversalViteConfig: (err, cwd) => loadCliConfig('run', err, { cwd }),
       nodeVersion: process.version,
       explicitChdir,

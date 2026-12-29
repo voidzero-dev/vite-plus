@@ -14,6 +14,7 @@ import {
 import type { WorkspacePackage } from '../../types/index.ts';
 import { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
+import { resolveOxcBin } from '../../utils/constants.ts';
 import type { JsonValue } from '../../utils/json-value.ts';
 import { isPlainObject, parseJsonObject } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile, readJsonValue, writeJsonFile } from '../../utils/json.ts';
@@ -35,10 +36,11 @@ import {
   collectInstalledPackageCounts,
   collectWorkspaceDirs,
   createEsmViteConfig,
+  createToolRunCheck,
   findFormatDifference,
-  findRulesBeyondOxlint,
   findUnsupportedTypes,
   getWorkspaceProjectPaths,
+  hasKeptEslintUses,
   keepPackagesLoadedByName,
   readInjectedDefaults,
   removeEslintPeers,
@@ -98,11 +100,26 @@ export function detectPrettierProject(projectPath: string, packages?: Array<Work
   };
 }
 
+/** Whether Oxfmt formats a file that matches the glob, after `.gitignore` and `.prettierignore`. */
+async function hasFormattedFiles(projectPath: string, glob: string): Promise<boolean> {
+  const { stderr } = await runCommandSilently({
+    command: process.execPath,
+    args: [resolveOxcBin('oxfmt'), '--check', glob],
+    cwd: projectPath,
+    envs: process.env,
+  });
+  return !stderr.includes('Expected at least one target file.');
+}
+
 /**
  * Oxfmt lists conversion notes under "Please review:" on stderr after a successful migration.
  * The `printWidth` note reports a default that Oxfmt kept, so it can be omitted.
+ * Oxfmt also lists each file type that Prettier needs a plugin for, so omit the types that it formats no files of.
  */
-function extractReviewNotes(output: Buffer): string | undefined {
+async function extractReviewNotes(
+  output: Buffer,
+  projectPath: string,
+): Promise<string | undefined> {
   const lines = output.toString().replaceAll('\r\n', '\n').split('\n');
   const start = lines.findIndex((line) => line.trim() === 'Please review:');
   if (start === -1) {
@@ -130,6 +147,21 @@ function extractReviewNotes(output: Buffer): string | undefined {
           noteText,
         )
       ) {
+        continue;
+      }
+      const [, globs] =
+        /^- Oxfmt also formats ("\*\*\/\*\.\w+"(?:, "\*\*\/\*\.\w+")*) by default,/.exec(
+          noteText,
+        ) ?? [];
+      if (globs) {
+        const quotedGlobs = globs.split(', ');
+        const formatted = await Promise.all(
+          quotedGlobs.map((glob) => hasFormattedFiles(projectPath, glob.slice(1, -1))),
+        );
+        const used = quotedGlobs.filter((_, index) => formatted[index]);
+        if (used.length > 0) {
+          notes.push(`  ${note.replace(globs, used.join(', '))}`);
+        }
         continue;
       }
     }
@@ -176,7 +208,7 @@ async function runPrettierMigrateStep(
       const existingOxfmtConfig = stderr.includes('Oxfmt config file already exists.');
       if (stderr.includes('Failed to merge .oxfmtrc.json into ')) {
         spinner.stop('Prettier migration skipped');
-        return { status: 'unmerged', reviewNotes: extractReviewNotes(result.stderr) };
+        return { status: 'unmerged', reviewNotes: await extractReviewNotes(result.stderr, cwd) };
       }
       spinner.stop(
         unsupportedConfig || existingOxfmtConfig ? 'Prettier migration skipped' : failMessage,
@@ -199,7 +231,7 @@ async function runPrettierMigrateStep(
       promptLog.info(manualHint);
       return { status: 'failed' };
     }
-    return { status: 'migrated', reviewNotes: extractReviewNotes(result.stderr) };
+    return { status: 'migrated', reviewNotes: await extractReviewNotes(result.stderr, cwd) };
   } catch {
     spinner.stop(failMessage);
     promptLog.info(manualHint);
@@ -341,8 +373,7 @@ export async function migratePrettierToOxfmt(
     );
   }
   const eslintMigrated = options?.eslintMigrated ?? options?.report?.eslintMigrated;
-  // The ESLint migration only leaves such rules if it keeps ESLint for them.
-  const keepsEslint = !eslintMigrated || findRulesBeyondOxlint(workspace).length > 0;
+  const keepsEslint = !eslintMigrated || hasKeptEslintUses(workspace);
   const eslintUsesPrettier = keepsEslint && isPrettierUsedByEslint(projectPath, packages);
   const keepPrettier = eslintUsesPrettier || keptCommands.length > 0;
   if (eslintUsesPrettier) {
@@ -396,7 +427,7 @@ export async function migratePrettierToOxfmt(
     if (options?.report) {
       removeEslintPeers(PRETTIER_ESLINT_PLUGIN, options.report);
     }
-  } else if (!eslintUsesPrettier) {
+  } else if (!keepPrettier) {
     warnMigration(
       `${PRETTIER_ESLINT_PLUGIN} is still installed. If a lint config turns on its prettier/prettier rule, turn it off, because the rule no longer finds the project's Prettier config.`,
       options?.report,
@@ -439,11 +470,19 @@ function findKeptPrettierCommands(
   converted: ConvertedConfig,
 ): Array<{ name: string; reason: string }> {
   const kept: Array<{ name: string; reason: string }> = [];
-  const records = getWorkspaceProjectPaths(workspace).flatMap(readCommandRecords);
-  for (const { record, ...source } of records) {
+  const projectPaths = getWorkspaceProjectPaths(workspace);
+  const runsPrettier = createToolRunCheck(projectPaths, 'prettier');
+  for (const { record, ...source } of projectPaths.flatMap(readCommandRecords)) {
     for (const key of Object.keys(record)) {
+      const place = commandSource(source, key);
       const reason = recordCommands({ [key]: record[key] })
-        .map((command) => findKeepReason(command, commandSource(source, key), converted))
+        .map(
+          (command) =>
+            findKeepReason(command, place, converted) ??
+            (runsPrettier(rewriteCommand(command, place), source.file)
+              ? 'does not automatically replace prettier in this command'
+              : undefined),
+        )
         .find(Boolean);
       if (reason) {
         kept.push({ name: commandName(source, key, workspace.rootDir), reason });
@@ -476,6 +515,11 @@ function findKeepReason(
     : 'does not support how it uses stdin or stdout';
 }
 
+function rewriteCommand(command: string, source: CommandSource): string {
+  const rewrite = (serialized: string) => rewritePrettier(serialized, appendsFiles(source));
+  return rewriteScriptMap({ command }, rewrite)?.command ?? command;
+}
+
 /** Rewrite the commands in a scripts or lint-staged record that `vp fmt` can replace. */
 function rewritePrettierCommands(
   serialized: string,
@@ -486,15 +530,12 @@ function rewritePrettierCommands(
   let changed = false;
   const rewrite = (command: JsonValue, key: string): JsonValue => {
     const place = commandSource(source, key);
-    const updated =
-      typeof command === 'string' &&
-      !findFormatDifference(command, place, converted) &&
-      rewritePrettier(JSON.stringify({ command }), appendsFiles(place));
-    if (!updated) {
+    if (typeof command !== 'string' || findFormatDifference(command, place, converted)) {
       return command;
     }
-    changed = true;
-    return parseJsonObject(updated).command ?? command;
+    const updated = rewriteCommand(command, place);
+    changed ||= updated !== command;
+    return updated;
   };
   for (const [key, value = null] of Object.entries(record)) {
     record[key] = Array.isArray(value)

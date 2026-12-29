@@ -127,6 +127,27 @@ export function hasVitePlusDependency(
   return Boolean(pkg?.dependencies?.[VITE_PLUS_NAME] || pkg?.devDependencies?.[VITE_PLUS_NAME]);
 }
 
+export function isVitePlusDeclaredInAncestors(cwd: string): boolean {
+  let currentDir = path.resolve(cwd);
+  while (true) {
+    const packageJsonPath = path.join(currentDir, 'package.json');
+    try {
+      const pkg = readJsonFile(packageJsonPath);
+      if (hasVitePlusDependency(pkg)) {
+        return true;
+      }
+    } catch {
+      // no package.json at this level
+    }
+    const parentDir = path.dirname(currentDir);
+    if (parentDir === currentDir) {
+      break;
+    }
+    currentDir = parentDir;
+  }
+  return false;
+}
+
 export function hasPackageManagerDeclaration(
   pkg?: { packageManager?: unknown; devEngines?: unknown } | null,
 ): boolean {

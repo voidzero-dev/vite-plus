@@ -1100,6 +1100,19 @@ export function collectRemainingOxcRuns(
   return runs.filter(({ tool }) => OXC_TOOL_NAMES.has(tool));
 }
 
+export function createToolRunCheck(projectPaths: ReadonlyArray<string>, tool: string) {
+  const manifests = readManifests(projectPaths);
+  return (command: string, file: string): boolean => {
+    if (!command.includes(tool)) {
+      return false;
+    }
+    const place = { cwd: path.dirname(file), hasBin: true };
+    const read = (uses: ToolUses) => uses.readShell(command, place);
+    const { runs } = readUses(manifests, projectPaths[0], file, read, false);
+    return runs.some((run) => run.tool === tool);
+  };
+}
+
 const readManifests = (projectPaths: Iterable<string>): Manifests =>
   new Map(
     Array.from(projectPaths, (dir): [string, Manifest | undefined] => [

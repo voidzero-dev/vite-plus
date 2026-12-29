@@ -1,0 +1,8 @@
+{
+  "name": "slow-config-note-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ]
+}

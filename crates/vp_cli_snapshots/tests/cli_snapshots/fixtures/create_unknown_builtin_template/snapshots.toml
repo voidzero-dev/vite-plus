@@ -1,0 +1,7 @@
+[[case]]
+name = "create_unknown_builtin_template"
+vp = "local"
+steps = [
+  { argv = ["vp", "create", "vite:app", "--directory", "existing-project", "--interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks"], comment = "stops before the prompt that offers to remove the existing files", continue-on-failure = true },
+  ["vpt", "print-file", "existing-project/keep.txt"],
+]

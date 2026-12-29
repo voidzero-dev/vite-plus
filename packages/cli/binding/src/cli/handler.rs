@@ -12,6 +12,7 @@ use vt_path::AbsolutePath;
 use vt_str::Str;
 
 use super::{
+    help::initializes_config,
     resolver::{PackageCli, SubcommandResolver, cache_config_for, resolve_vite_config_fields},
     types::{CLIArgs, SynthesizableSubcommand, ViteConfigResolverFn},
 };
@@ -115,11 +116,16 @@ impl CommandHandler for VitePlusCommandHandler {
                 }) {
                     return Ok(HandledCommand::Verbatim);
                 }
+                let package_cli = self.resolver.package_cli(&command.cwd);
+                // The tool only writes its own config file. A child `vp` then merges it
+                // into the Vite config.
+                if initializes_config(&subcmd) {
+                    return Ok(child_vp(command, package_cli, UserCacheConfig::disabled()));
+                }
                 // A package with its own `vite-plus` runs every built-in in a child
                 // `vp` of that installation, which resolves the built-in's tools.
                 // Check is a composite command (fmt + lint), so it always runs in a
                 // child `vp`.
-                let package_cli = self.resolver.package_cli(&command.cwd);
                 if matches!(subcmd, SynthesizableSubcommand::Check { .. })
                     || package_cli.as_ref().is_some_and(|cli| !cli.is_running())
                 {

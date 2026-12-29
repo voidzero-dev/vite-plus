@@ -394,7 +394,6 @@
     "@nkzw/safe-word-list": "catalog:",
     "@tsdown/css": "catalog:",
     "@tsdown/exe": "catalog:",
-    "@types/cross-spawn": "catalog:",
     "@types/ini": "catalog:",
     "@types/validate-npm-package-name": "catalog:",
     "@varlock/ci-env-info": "catalog:",

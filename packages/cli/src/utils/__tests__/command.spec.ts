@@ -2,7 +2,7 @@ import { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 import { assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {

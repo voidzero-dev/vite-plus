@@ -387,7 +387,7 @@ pub fn resolve_app_target(command: &str, cwd: &AbsolutePath) -> Result<AppTarget
     // No package was selected, so the dev launcher won't print a script note.
     if command == "dev"
         && root_dev_script.is_some_and(|script| !matches!(script.trim(), "" | "vp dev"))
-        && !vp_shared::is_running_script()
+        && vp_shared::OptionalNote::Correction.should_print(false)
     {
         output::raw_stderr("  Or run the root dev script:  vpr dev");
     }

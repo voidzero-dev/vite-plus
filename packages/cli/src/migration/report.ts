@@ -38,6 +38,8 @@ export interface MigrationReport {
   eslintMigrated: boolean;
   /** The Oxlint config that the ESLint migration created. The project had none before. */
   generatedOxlintConfig?: string;
+  /** The ESLint config that the migration converted but kept. */
+  keptEslintConfig?: string;
   /** ESLint packages that stay because Oxlint JS plugins need them as peers. */
   eslintPeers: Array<EslintPeer>;
   prettierMigrated: boolean;

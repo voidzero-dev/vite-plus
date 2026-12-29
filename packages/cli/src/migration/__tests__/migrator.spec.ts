@@ -1892,6 +1892,36 @@ describe('rewriteEslintPackageJson', () => {
   });
 
   it.each([
+    ['pnpm exec eslint .', 'pnpm exec eslint .'],
+    ['eslint src && npx eslint test', 'vp lint src && npx eslint test'],
+  ])('keeps eslint and its config for %j', async (command, script) => {
+    const devDependencies = { eslint: '^9.0.0', 'eslint-plugin-jsonc': '^2.0.0' };
+    const pkgPath = writePkg({
+      scripts: { lint: command },
+      devDependencies,
+      'lint-staged': { '*.ts': 'npx eslint --fix' },
+    });
+    const configPath = path.join(tmpDir, 'eslint.config.js');
+    fs.writeFileSync(configPath, 'export default [];\n');
+    const report = createMigrationReport();
+
+    await migrateEslintToOxlint(tmpDir, false, undefined, undefined, { silent: true, report });
+
+    expect(readJson(pkgPath)).toEqual({
+      scripts: { lint: script },
+      devDependencies,
+      'lint-staged': { '*.ts': 'npx eslint --fix' },
+    });
+    expect(fs.existsSync(configPath)).toBe(true);
+    expect(report.warnings).toEqual(
+      ['scripts "lint"', 'lint-staged "*.ts"'].map(
+        (name) =>
+          `Kept eslint and its config for package.json ${name}, because vp lint does not automatically replace eslint in this command.`,
+      ),
+    );
+  });
+
+  it.each([
     'eslint-plugin-acme/oxlint',
     './node_modules/eslint-plugin-acme/dist/index.js',
     'file:///repo/node_modules/.pnpm/eslint-plugin-acme@1.0.0/node_modules/eslint-plugin-acme/index.js',

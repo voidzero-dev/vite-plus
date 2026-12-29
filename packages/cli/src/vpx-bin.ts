@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
 
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 
 import { exitCodeFromClose } from './utils/command.ts';
 import { errorMessage } from './utils/error.ts';

@@ -84,6 +84,7 @@ const guideSidebar = [
           { text: 'GitHub Actions Cache', link: '/guide/github-actions-cache' },
         ],
       },
+      { text: 'Writing Plugins', link: '/guide/writing-plugins' },
       {
         text: 'Running Binaries',
         items: [
