@@ -356,7 +356,15 @@ async fn execute_with_version(
         vp_command::resolve_bin(cmd, Some(child_env.path()), cwd).ok()
     });
     let mut child = match program {
-        Some(path) => tokio::process::Command::new(path.as_path()),
+        Some(path) => {
+            // Match shim dispatch so Ctrl+C doesn't leave an interactive
+            // managed batch launcher waiting for confirmation.
+            let (program, prefix_args) =
+                vp_command::rewrite_cmd_to_powershell(&path).unwrap_or_else(|| (path, Vec::new()));
+            let mut child = tokio::process::Command::new(program.as_path());
+            child.args(prefix_args);
+            child
+        }
         None => tokio::process::Command::new(cmd),
     };
     child.args(args).envs(child_env.into_envs());

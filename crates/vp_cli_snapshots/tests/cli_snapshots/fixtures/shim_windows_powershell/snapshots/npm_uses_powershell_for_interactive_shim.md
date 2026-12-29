@@ -20,3 +20,21 @@ Non-interactive npm calls retain the batch launcher.
 launcher=cmd
 arguments, environment, cwd, and Node selection preserved
 ```
+
+## `vp env exec --npm 10.8.2 npm --flag 'value with spaces' path\file`
+
+Explicit npm selection uses the same interactive PowerShell launcher.
+
+```
+launcher=ps1
+arguments, environment, cwd, and Node selection preserved
+```
+
+## `vp env exec --npm 10.8.2 npm --flag 'value with spaces' path\file`
+
+With piped stdin, env exec keeps the batch launcher.
+
+```
+launcher=cmd
+arguments, environment, cwd, and Node selection preserved
+```
