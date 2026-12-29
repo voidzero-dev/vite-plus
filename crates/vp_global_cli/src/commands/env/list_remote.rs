@@ -12,7 +12,7 @@ use vp_pm_cli::{
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
-    config,
+    config, ensure_managed_command_allowed,
     list::{list_complete_package_manager_versions, list_installed_versions, use_color},
     package_manager,
     spec::EnvScope,
@@ -62,6 +62,7 @@ pub async fn execute(
     json: bool,
     sort: SortingMethod,
 ) -> Result<ExitStatus, Error> {
+    ensure_managed_command_allowed("vp env list-remote")?;
     let (mut scope, pattern) = parse_scope_and_pattern(scope, pattern)?;
     if lts_only {
         if matches!(scope, EnvScope::PackageManagers | EnvScope::PackageManager(_)) {

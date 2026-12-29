@@ -13,7 +13,7 @@ use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 
 use super::{
     cache::{self, ResolveCache, ResolveCacheEntry},
-    exec, is_core_shim_tool, npm_launcher,
+    exec, global_install_tip, is_core_shim_tool, npm_launcher,
 };
 use crate::{
     commands::{
@@ -45,7 +45,7 @@ struct NpmGlobalCommand {
 const NPM_VALUE_FLAGS: &[&str] = &["--registry", "--tag", "--cache", "--tmp"];
 
 /// Install subcommands recognized by npm.
-const NPM_INSTALL_SUBCOMMANDS: &[&str] = &["install", "i", "add"];
+pub(super) const NPM_INSTALL_SUBCOMMANDS: &[&str] = &["install", "i", "add"];
 
 /// Uninstall subcommands recognized by npm.
 const NPM_UNINSTALL_SUBCOMMANDS: &[&str] = &["uninstall", "un", "remove", "rm"];
@@ -153,7 +153,7 @@ fn is_local_path(spec: &str) -> bool {
             && (spec.as_bytes()[2] == b'\\' || spec.as_bytes()[2] == b'/'))
 }
 
-fn resolve_package_name(spec: &str) -> Option<String> {
+pub(super) fn resolve_package_name(spec: &str) -> Option<String> {
     // Local path — read package.json to get the actual name
     if is_local_path(spec) {
         let pkg_json_path = current_dir().ok()?.join(spec).join("package.json");
@@ -1374,6 +1374,8 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
             set_active_node(&version, "system PATH");
         }
     }
+
+    global_install_tip::print(tool, args);
 
     // For npm install/uninstall -g, use spawn+wait so we can post-check/cleanup binaries
     if tool == "npm" {

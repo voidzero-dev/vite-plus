@@ -9,7 +9,7 @@ use vp_js_runtime::{
     NodeProvider, NodeVersionEntry, ProjectNodeVersion, select_project_node_version,
 };
 use vp_pm_cli::PackageManagerType;
-pub use vp_pm_cli::{Config, ShimMode, get_config_path, load_config, save_config};
+pub use vp_pm_cli::{Config, ShimMode, VpxDownload, get_config_path, load_config, save_config};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use crate::{error::Error, shim::system_node};
