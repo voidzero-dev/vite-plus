@@ -519,7 +519,9 @@ pub(crate) fn npm_wrapper_source(content: &str) -> Option<String> {
     match lines.next() {
         None => command.strip_prefix('"').map(str::to_owned),
         Some("setlocal DisableDelayedExpansion") => {
-            Some(command.strip_prefix("\"%_node%\" \"")?.replace("%%", "%"))
+            // The quoted script path follows any Node.js shebang arguments.
+            let (_, source) = command.strip_prefix("\"%_node%\" ")?.rsplit_once('"')?;
+            Some(source.replace("%%", "%"))
         }
         _ => None,
     }
@@ -594,6 +596,47 @@ pub(crate) fn create_bin_link(
     }
 }
 
+/// Recover the arguments npm would put before the script, without evaluating
+/// the shebang as shell code. Accept both direct Node paths and env [-S] node.
+#[cfg(windows)]
+fn npm_node_args(shebang: &str) -> Option<Vec<String>> {
+    if shebang.contains(['\0', '\r']) {
+        return None;
+    }
+    let words = shell_words::split(shebang.strip_prefix("#!")?).ok()?;
+    let mut words = words.into_iter().peekable();
+    let mut program = words.next()?;
+    if program.rsplit('/').next()? == "env" {
+        words.next_if(|word| word == "-S");
+        program = words.next()?;
+    }
+    matches!(program.rsplit('/').next()?, "node" | "node.exe").then(|| words.collect())
+}
+
+/// Quote a literal argument for cmd.exe (delayed expansion disabled) and
+/// Node's Windows argv parser. Double percent signs and embedded quotes,
+/// and double runs of backslashes immediately before a quote.
+#[cfg(windows)]
+fn npm_cmd_arg(arg: &str) -> String {
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        match c {
+            '%' => quoted.push('%'),
+            '"' => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes));
+                quoted.push('"');
+            }
+            _ => {}
+        }
+        quoted.push(c);
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+    }
+    quoted.extend(std::iter::repeat_n('\\', backslashes));
+    quoted.push('"');
+    quoted
+}
+
 /// npm-installed packages have no PackageMetadata for the trampoline to dispatch.
 /// Normally we forward to npm's launcher. When it was removed, a Node entry point
 /// needs the same runtime lookup relative to the original npm prefix.
@@ -602,15 +645,19 @@ fn write_npm_bin_wrappers(
     bin_dir: &AbsolutePath,
     bin_name: &str,
     source_path: &AbsolutePath,
-    node_prefix: Option<&AbsolutePath>,
+    node_launch: Option<(&AbsolutePath, &str)>,
 ) -> bool {
     use crate::commands::env::setup::escape_posix_double_quoted_string;
 
     let cmd_path = bin_dir.join(vt_str::format!("{bin_name}.cmd"));
     let source = source_path.as_path().to_string_lossy();
-    let (cmd, sh) = if let Some(prefix) = node_prefix {
+    let (cmd, sh) = if let Some((prefix, shebang)) = node_launch {
         let node = prefix.join("node.exe");
         let node = node.as_path().to_string_lossy();
+        let args = npm_node_args(shebang).unwrap_or_default();
+        let argv = args.iter().map(String::as_str).chain([source.as_ref()]);
+        let cmd_args = argv.clone().map(npm_cmd_arg).collect::<Vec<_>>().join(" ");
+        let sh_args = shell_words::join(argv);
         (
             vt_str::format!(
                 "@echo off\r\n\
@@ -618,17 +665,15 @@ fn write_npm_bin_wrappers(
                  set \"_node={node}\"\r\n\
                  if not exist \"%_node%\" set \"_node=node\"\r\n\
                  if \"%_node%\"==\"node\" set \"PATHEXT=%PATHEXT:;.JS;=;%\"\r\n\
-                 \"%_node%\" \"{source}\" %*\r\n\
+                 \"%_node%\" {cmd_args} %*\r\n\
                  exit /b %ERRORLEVEL%\r\n",
                 node = node.replace('%', "%%"),
-                source = source.replace('%', "%%"),
             ),
             vt_str::format!(
                 "#!/bin/sh\n\
-                 if [ -x \"{node}\" ]; then exec \"{node}\" \"{source}\" \"$@\"; fi\n\
-                 exec node \"{source}\" \"$@\"\n",
+                 if [ -x \"{node}\" ]; then exec \"{node}\" {sh_args} \"$@\"; fi\n\
+                 exec node {sh_args} \"$@\"\n",
                 node = escape_posix_double_quoted_string(&node),
-                source = escape_posix_double_quoted_string(&source),
             ),
         )
     } else {
@@ -772,7 +817,10 @@ fn remove_npm_global_uninstall_links(
                 continue;
             }
             #[cfg(windows)]
-            let Ok(is_js) = crate::commands::global::install::is_javascript_binary(&source_path)
+            let mut header = [0; 8192];
+            #[cfg(windows)]
+            let Ok((is_js, shebang)) =
+                crate::commands::global::install::inspect_binary(&source_path, &mut header)
             else {
                 continue;
             };
@@ -783,8 +831,8 @@ fn remove_npm_global_uninstall_links(
             {
                 let cmd_path = bin_dir.join(vt_str::format!("{bin_name}.cmd"));
                 let _ = std::fs::remove_file(cmd_path.as_path());
-                let node_prefix = is_js.then_some(npm_prefix);
-                write_npm_bin_wrappers(&bin_dir, bin_name, &source_path, node_prefix);
+                let node_launch = is_js.then_some((npm_prefix, shebang));
+                write_npm_bin_wrappers(&bin_dir, bin_name, &source_path, node_launch);
             }
         }
     }
@@ -2614,6 +2662,26 @@ mod tests {
             assert!(npm_bin_link_targets(&bin_dir, "test-cli", &new_source));
             assert_eq!(std::fs::read(BinConfig::path("test-cli").unwrap()).unwrap(), metadata);
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_npm_node_args() {
+        assert_eq!(npm_node_args("#!/usr/bin/node --no-warnings").unwrap(), ["--no-warnings"]);
+        assert_eq!(
+            npm_node_args("#!/usr/bin/env -S node --import './a b.mjs'").unwrap(),
+            ["--import", "./a b.mjs"]
+        );
+        assert!(npm_node_args("#!/usr/bin/env node").unwrap().is_empty());
+        assert!(npm_node_args("#!/usr/bin/env deno run ./node").is_none());
+        assert!(npm_node_args("#!/usr/bin/env node --import 'unfinished").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_npm_cmd_arg() {
+        assert_eq!(npm_cmd_arg(""), "\"\"");
+        assert_eq!(npm_cmd_arg("a\"b %PATH% & c\\"), "\"a\"\"b %%PATH%% & c\\\\\"");
     }
 
     #[test]
