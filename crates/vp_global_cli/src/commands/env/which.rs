@@ -181,7 +181,10 @@ async fn execute_package_manager_tool(
     if !tokio::fs::try_exists(&tool_path).await.unwrap_or(false) {
         output::error(&format!("{} not found", style(tool).for_stderr().bold()));
         eprintln!("{expected_type} {version} is not installed.");
-        eprintln!("Run 'vp install' inside the project to download it.");
+        // VP_ENV_FORBIDDEN=1 prevents the download.
+        if !vp_shared::EnvConfig::get().env_forbidden {
+            eprintln!("Run 'vp install' inside the project to download it.");
+        }
         return Ok(Some(exit_status(1)));
     }
 

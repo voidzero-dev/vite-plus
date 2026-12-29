@@ -43,7 +43,11 @@ pub async fn execute(
 
     if command.is_empty() {
         eprintln!("vp env exec: missing command to execute");
-        eprintln!("Usage: vp env exec [--node <version>] <command> [args...]");
+        if vp_shared::EnvConfig::get().env_forbidden {
+            eprintln!("Usage: vp env exec <command> [args...]");
+        } else {
+            eprintln!("Usage: vp env exec [--node <version>] <command> [args...]");
+        }
         return Ok(exit_status(1));
     }
 
@@ -117,6 +121,17 @@ pub async fn execute(
         }
         let exit_code = shim_dispatch(tool, &args, env).await;
         return Ok(exit_status(exit_code));
+    }
+
+    // VP_ENV_FORBIDDEN=1 rejects `vp env exec --node`.
+    if vp_shared::EnvConfig::get().env_forbidden {
+        eprintln!("vp env exec: only shim tools can run with {}=1", env_vars::VP_ENV_FORBIDDEN);
+        eprintln!("Usage: vp env exec <command> [args...]");
+        eprintln!();
+        eprintln!("For example:");
+        eprintln!("  vp env exec node script.js");
+        eprintln!("  vp env exec npm install");
+        return Ok(exit_status(1));
     }
 
     eprintln!("vp env exec: --node is required when running non-shim commands");

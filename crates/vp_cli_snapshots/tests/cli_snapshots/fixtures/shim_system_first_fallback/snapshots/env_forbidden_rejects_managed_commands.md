@@ -212,7 +212,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ✓ Node.js management set to system-first.
 
-Selected commands and shims will now prefer system tools, falling back to managed tools.
+Selected commands and shims will now prefer system tools.
 ```
 
 ## `PATH=${VP_HOME}/bin VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env which node`
@@ -292,6 +292,48 @@ No package manager pinned.
 
 ```
 Reverted selected components to project environment resolution
+```
+
+## `vpt write-file package.json '{"packageManager":"pnpm@10.18.0"}'`
+
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env which pnpm`
+
+`vp install` cannot download the package manager.
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: pnpm not found
+pnpm <version> is not installed.
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env exec`
+
+The usage does not show `--node`.
+
+**Exit code:** 1
+
+```
+vp env exec: missing command to execute
+Usage: vp env exec <command> [args...]
+```
+
+## `VP_ENV_FORBIDDEN=1 VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env exec unknown-tool`
+
+`--node` is rejected.
+
+**Exit code:** 1
+
+```
+vp env exec: only shim tools can run with VP_ENV_FORBIDDEN=1
+Usage: vp env exec <command> [args...]
+
+For example:
+  vp env exec node script.js
+  vp env exec npm install
 ```
 
 ## `VP_ENV_FORBIDDEN=true VP_NODE_DIST_MIRROR=http://127.0.0.1:1 NPM_CONFIG_REGISTRY=http://127.0.0.1:1 vp env use 22.0.0 --no-install`

@@ -273,7 +273,30 @@ steps = [
   { argv = ["vp", "env", "pin"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "No tip suggests `vp env pin <version>`." },
   { argv = ["vp", "env", "use", "--unset"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]] },
 
+  # These errors do not suggest a managed tool.
+  { argv = ["vpt", "write-file", "package.json", '{"packageManager":"pnpm@10.18.0"}'], snapshot = false },
+  { argv = ["vp", "env", "which", "pnpm"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "`vp install` cannot download the package manager.", continue-on-failure = true },
+  { argv = ["vp", "env", "exec"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "The usage does not show `--node`.", continue-on-failure = true },
+  { argv = ["vp", "env", "exec", "unknown-tool"], envs = [["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "`--node` is rejected.", continue-on-failure = true },
+
   { argv = ["vp", "env", "use", "22.0.0", "--no-install"], envs = [["VP_ENV_FORBIDDEN", "true"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "Only the exact value 1 rejects the command." },
+]
+
+[[case]]
+name = "env_forbidden_doctor_hints"
+env = { VP_PM_REGISTRY = "http://127.0.0.1:1" }
+vp = "global"
+skip-platforms = ["windows"]
+seed-runtime = false
+prewarm-package-managers = false
+comment = "With VP_ENV_FORBIDDEN=1, the hints of `vp env doctor` do not suggest `vp env on` or promise managed Node.js."
+steps = [
+  # Source the env file so the output has no platform-specific IDE guidance.
+  { argv = ["vpt", "write-file", "$HOME/.profile", ". \"$HOME/.vite-plus/env\""], snapshot = false },
+  { argv = ["vp", "env", "doctor", "node"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"], ["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "In managed mode, the pinned version is not installed." },
+  { argv = ["vp", "env", "off", "node"], snapshot = false },
+  { argv = ["vp", "env", "doctor", "node"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"], ["VP_ENV_FORBIDDEN", "1"], ["VP_NODE_DIST_MIRROR", "http://127.0.0.1:1"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:1"]], comment = "In system-first mode, PATH has no Node.js." },
+  { argv = ["vp", "env", "doctor", "node"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "Without the variable, the hints suggest managed Node.js." },
 ]
 
 [[case]]
