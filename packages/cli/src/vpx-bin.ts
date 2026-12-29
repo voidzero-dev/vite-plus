@@ -40,14 +40,23 @@ function errorMsg(message: string) {
   console.error(styleText(['red', 'bold'], 'error:'), message);
 }
 
+function isAccessibleDirectory(dir: string): boolean {
+  try {
+    return statSync(dir).isDirectory();
+  } catch {
+    // Missing, or a parent directory that this process must not read.
+    return false;
+  }
+}
+
 /** `env` with every existing `node_modules/.bin` from `cwd` up first on PATH, nearest first, like the global CLI. */
 function prependLocalBins(env: NodeJS.ProcessEnv, cwd: string): NodeJS.ProcessEnv {
   const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH') ?? 'PATH';
   const entries = (env[key] ?? '').split(path.delimiter).filter(Boolean);
-  const bins = nodeModulesBinPaths(cwd).filter(
-    (bin) => !entries.includes(bin) && statSync(bin, { throwIfNoEntry: false })?.isDirectory(),
-  );
-  env[key] = [...bins, ...entries].join(path.delimiter);
+  const bins = nodeModulesBinPaths(cwd).filter(isAccessibleDirectory);
+  // On Windows, an entry can have `/` separators.
+  const others = entries.filter((entry) => !bins.includes(entry.replaceAll('/', path.sep)));
+  env[key] = [...bins, ...others].join(path.delimiter);
   return env;
 }
 

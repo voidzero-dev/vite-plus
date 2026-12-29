@@ -517,3 +517,24 @@ steps = [
     { "write-key" = "ctrl-c" },
   ] },
 ]
+
+[[case]]
+name = "vpx_script_path_order"
+vp = ["local", "global"]
+comment = "The nearest node_modules/.bin is first on PATH, also if PATH already has it."
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "path-order/node_modules/.bin", "path-order/app/node_modules/.bin"], snapshot = false },
+  { argv = ["vpx", "./print-path.mjs"], cwd = "path-order/app", envs = [["PATH", "${workspace}/node_modules/.bin${PATH_SEPARATOR}${PATH}"]], continue-on-failure = true },
+]
+
+[[case]]
+name = "vpx_script_path_inaccessible_parent"
+vp = ["local", "global"]
+skip-platforms = ["windows"]
+comment = "A parent directory that vpx cannot access keeps its place on PATH and does not stop the script."
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "path-order/node_modules/.bin", "path-order/app/node_modules/.bin"], snapshot = false },
+  { argv = ["vpt", "chmod", "000", "path-order/node_modules"], snapshot = false },
+  { argv = ["vpx", "./print-path.mjs"], cwd = "path-order/app", envs = [["PATH", "${workspace}/../node_modules/.bin${PATH_SEPARATOR}${PATH}"]], continue-on-failure = true },
+]
+after = [["vpt", "chmod", "755", "path-order/node_modules"]]
