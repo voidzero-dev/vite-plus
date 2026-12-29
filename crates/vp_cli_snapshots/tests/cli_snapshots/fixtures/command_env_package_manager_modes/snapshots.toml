@@ -34,3 +34,18 @@ steps = [
   { argv = ["vp", "env", "current", "pnpm", "--json"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"], ["VP_PM_REGISTRY", "http://127.0.0.1:9"]], comment = "current reports the same system pnpm selection" },
   { argv = ["vp", "env", "print", "pnpm"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"], ["VP_PM_REGISTRY", "http://127.0.0.1:9"]], comment = "print exports the system pnpm directory" },
 ]
+
+[[case]]
+name = "command_env_corepack_package_manager"
+vp = "global"
+comment = "Inspection commands read the version of a pnpm from Corepack without pinning the project."
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\" }\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "corepack-bin/pnpm"], snapshot = false },
+  { argv = ["vp", "env", "off", "pnpm"], snapshot = false },
+  { argv = ["vp", "env", "current", "pnpm", "--json"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/corepack-bin${PATH_SEPARATOR}${PATH}"]] },
+  { argv = ["vpt", "print-file", "package.json"], comment = "current should not change it" },
+  { argv = ["node", "print-doctor-configuration.cjs", "pnpm"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/corepack-bin${PATH_SEPARATOR}${PATH}"]] },
+  { argv = ["vpt", "print-file", "package.json"], comment = "doctor should not change it" },
+]

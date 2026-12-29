@@ -586,7 +586,27 @@ For commands launched through `bunx`, migration preserves `bunx` and its `--bun`
 | `portless --tailscale run bunx --bun vite`              | `portless --tailscale run bunx --bun vp dev`             |
 | `dotenv -e .env.test -- bunx --bun oxlint --type-aware` | `dotenv -e .env.test -- bunx --bun vp lint --type-aware` |
 
-Unrelated `bunx` commands and other package-executor forms remain unchanged.
+Vite+ has no `vite` command, so in `package.json` scripts, migration also rewrites `vite` when `pnpm` or `yarn` starts it:
+
+| Before                                          | After                                         |
+| ----------------------------------------------- | --------------------------------------------- |
+| `pnpm vite`                                     | `pnpm vp dev`                                 |
+| `cross-env NODE_ENV=production pnpm vite build` | `cross-env NODE_ENV=production pnpm vp build` |
+| `pnpm --filter app exec vite build`             | `pnpm --filter app exec vp build`             |
+| `yarn run vite preview`                         | `yarn run vp preview`                         |
+
+`pnpm vite`, `yarn vite`, and `yarn run vite` stay if the package has a script named `previte` or `postvite`, or a script named `vite` with another command than `vite`, because the package manager runs these scripts. `pnpm` and `yarn` commands inside such a `vite` script stay too. The three forms also stay if the package has a script named `vp`, because the package manager would run it after the rewrite.
+
+Migration also keeps:
+
+- a command after `cd` or a sourced file, or behind `pnpm -C` or `pnpm --dir`, because the other folder can be a separate project that still has Vite
+- a command behind `pnpm -w`, because `vp` can need `-C .` in the workspace root
+- `pnpm` with options but without `exec`, such as `pnpm --filter app vite build`, because it can run a script of `app`
+- a script with other shell syntax than `&&`, `||`, and `;`, such as a variable, a pipe, or a redirection
+- a command with a wildcard or a brace outside quotes between `pnpm` and `vite`, such as `pnpm --filter ./apps/* exec vite build`
+- a command with a `--` after `vite`
+
+Unrelated `bunx` commands and other package-executor forms, such as `yarn exec vite`, remain unchanged.
 
 When migration looks for tsx, oxnode, and ts-node uses to migrate, and when it rewrites their shebangs, it skips directories that `.gitignore` excludes, such as a vendored `bower_components`. It still reads them before it removes a runner's devDependency, because ignored files such as build output can load the runner.
 

@@ -24,6 +24,10 @@ check package.json has no pnpm section
 ```
 {
   "name": "migration-standalone-pnpm",
+  "scripts": {
+    "build": "pnpm exec vp build",
+    "docs": "cd docs && pnpm vite build"
+  },
   "devDependencies": {
     "vite": "catalog:",
     "vite-plus": "catalog:"
@@ -42,4 +46,19 @@ catalog:
   vite-plus: <version>
 overrides:
   vite@*: "catalog:"
+```
+
+## `vp run build`
+
+the rewritten script builds the app
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+$ pnpm exec vp build ⊘ cache disabled
+✓ 2 modules transformed.
+computing gzip size...
+dist/index.html  <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
 ```

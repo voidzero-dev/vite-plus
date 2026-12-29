@@ -1181,8 +1181,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, root.path().to_str().unwrap()),
-                (env_vars::VP_NODE_DIST_MIRROR, server.base_url().as_str()),
+                (env_vars::VP_HOME, Some(root.path().to_str().unwrap())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(server.base_url().as_str())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |env| async move {
                 // Seed the same pinned pnpm install that setup will look up.
