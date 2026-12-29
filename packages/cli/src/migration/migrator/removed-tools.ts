@@ -214,6 +214,20 @@ function isWithoutCommands({ key, value }: Extract<Node, { type: 'Property' }>):
   );
 }
 
+/**
+ * Whether a script ends with a program that runs the arguments it gets, such as `env -u DEBUG`.
+ * `vp run build -- eslint` only passes the name to the task.
+ */
+function runsItsArguments(script: string): boolean {
+  const words = listShellCommands(script).at(-1) ?? [];
+  const [program = '', ...args] = words.slice(words.findIndex((word) => !isAssignment(word)));
+  return (
+    (WRAPPERS.has(programName(program)) || EXECUTORS.has(programName(program))) &&
+    // Each word is an option or its value, so the command does not have a program yet.
+    args.every((arg, index) => /^-|^\d|^\w+=/.test(arg) || /^-(?!-$)/.test(args[index - 1] ?? ''))
+  );
+}
+
 /** The `package.json` scripts that a program other than a package manager runs. */
 function scriptsIn(program: string, args: ReadonlyArray<string>): Array<string> {
   if (/^(?:run-[ps]|npm-run-all2?)$/.test(program)) {
@@ -453,8 +467,8 @@ class ToolUses {
       this.readRunner('vpx', args.slice(1), place);
       return;
     }
-    // `vp run build -- eslint` passes the name to the task.
     if (name === 'vp' && args[0] === 'run') {
+      this.readRunner('vp', args, place);
       return;
     }
     if (place.hasBin && (isTool(name) || SCRIPT_TOOLS.has(name))) {
@@ -473,11 +487,23 @@ class ToolUses {
         /\s/.test(arg) || (isTool(arg) && (COMMAND_LAUNCHERS.has(name) || name === 'chokidar'));
       if (isShell && isCommand?.(args[index - 1] ?? '')) {
         this.readShell(arg, place);
+      } else if (arg.includes('.bin')) {
+        // A path is clear in any program, as in `tsc-watch --onSuccess "./node_modules/.bin/tsdown"`.
+        for (const command of /\s/.test(arg) ? listShellCommands(arg) : []) {
+          for (const [index, word] of command.entries()) {
+            this.readPath(word, place, command.slice(index + 1));
+          }
+        }
       }
     }
-    // The name of an image or of a file, as in `docker stop vitest` and `find . -name eslint`, runs nothing.
+    // The name of an image or of a file, as in `docker stop vitest` and `find . -name eslint`, runs
+    // nothing. `command -v eslint` only searches for it.
     const canRunTool = (index: number) =>
-      name === 'find' ? /^-(?:exec|ok)/.test(args[index - 1]) : !/^(?:command|docker)/.test(name);
+      name === 'find'
+        ? /^-(?:exec|ok)/.test(args[index - 1])
+        : name === 'command'
+          ? !args.slice(0, index).some((arg) => /^-\w*v/i.test(arg))
+          : !name.startsWith('docker');
     // Behind `timeout 30` or `docker run --rm node`, look for the next program that is known here.
     const next = args.findIndex((arg, index) => {
       const names = [RUNNERS, WRAPPERS, LAUNCHERS, INERT];
@@ -575,6 +601,12 @@ class ToolUses {
         }
       }
     }
+    // `vp run app#build`
+    const [, project, task] = /^(.+)#(.+)$/.exec((runner === 'vp' && script) || '') ?? [];
+    if (task) {
+      selectors.push(project);
+      script = task;
+    }
     const selected =
       selectors.length > 0
         ? new Set(selectors.flatMap((selector) => this.selectPackages(selector, place.cwd)))
@@ -618,7 +650,7 @@ class ToolUses {
     // `pnpm eslint` and `yarn run eslint` run a script of that name first.
     const isShorthand =
       runner !== 'npm' &&
-      !(isRun && runner === 'pnpm') &&
+      !(isRun && /^(?:pnpm|vp)$/.test(runner)) &&
       !packages.some((dir) => this.manifests.get(dir)?.scripts?.[name] !== undefined);
     if (isExec || isShorthand) {
       for (const place of places) {
@@ -642,8 +674,14 @@ class ToolUses {
         const script =
           scripts?.[key] && (names.includes(key) ? scripts[key] + forwarded : scripts[key]);
         const id = `${cwd}\0${key}`;
+        const isCommand =
+          names.includes(key) && forwarded && runsItsArguments(scripts?.[key] ?? '');
         // A script can start itself with more arguments each time.
-        if (script && !this.running.has(id) && this.isNewScript(`${key} ${script}`, { cwd })) {
+        if (
+          script &&
+          !this.running.has(id) &&
+          (isCommand || (runner !== 'vp' && this.isNewScript(`${key} ${script}`, { cwd })))
+        ) {
           this.running.add(id);
           this.readShell(script, { cwd, hasBin: true });
           this.running.delete(id);

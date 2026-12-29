@@ -515,6 +515,8 @@ describe('warnRemovedToolUses', () => {
     [1, 'git ls-files | xargs -t oxfmt'],
     [0, 'find . -name oxfmt'],
     [0, 'command -v oxfmt'],
+    [1, 'command oxfmt'],
+    [1, 'tsc-watch --onSuccess "cross-env CI=1 ./node_modules/.bin/oxfmt src"'],
     [0, 'docker build -t oxfmt . && docker compose up oxfmt'],
   ])('gives %i warnings for the script %s', (count, command) => {
     const pkg = { scripts: { command } };
@@ -532,6 +534,19 @@ describe('warnRemovedToolUses', () => {
     expect(warnings({ 'package.json': tools }, { 'package.json': pkg })).toEqual([
       'Migration removed prettier, but these files still use it: package.json. Use `vp fmt` in them instead, or install prettier again.',
     ]);
+  });
+
+  // `vp run` appends the arguments to the command of the task.
+  it.each([
+    [1, 'env -u DEBUG', 'vp run with-env -- oxlint --version'],
+    [1, 'dotenv -e .env --', 'vp run --cache app#with-env oxlint'],
+    [1, 'cross-env CI=1', 'pnpm run with-env oxlint'],
+    [0, 'vp build', 'vp run with-env -- oxlint'],
+    [0, 'cross-env CI=1 vp build', 'vp run with-env -- oxlint'],
+    [0, 'vp build', 'vp run missing -- oxlint'],
+  ])('gives %i warnings for the script `%s` with `%s`', (count, withEnv, check) => {
+    const pkg = { name: 'app', scripts: { 'with-env': withEnv, check } };
+    expect(warnings({ 'package.json': tools }, { 'package.json': pkg })).toHaveLength(count);
   });
 
   it('ignores the directories above the project', () => {
