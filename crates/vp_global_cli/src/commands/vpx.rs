@@ -382,7 +382,7 @@ fn prepend_node_modules_bin_to_path(
 
     // Prepend in reverse order so the nearest (deepest) directory ends up first
     for dir in bin_dirs.iter().rev() {
-        env.prepend(dir, &[], PrependOptions { dedupe_anywhere: true })?;
+        env.prepend(dir, &[], PrependOptions::default())?;
     }
     Ok(())
 }
