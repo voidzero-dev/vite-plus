@@ -1,6 +1,10 @@
 # migration_from_tsdown_function_config
 
-Add `pack` to a Vite config that exports a function without `defineConfig`.
+Add `pack` to a Vite config that exports a function without `defineConfig`, and list the tsdown config in the composite TypeScript project of the Vite config.
+
+## `vpt write-file tsconfig.node.json '{ "compilerOptions": { "composite": true }, "include": ["vite.config.ts"] }
+'`
+
 
 ## `vpt write-file vite.config.ts 'import type { UserConfig } from '\''vite'\'';
 
@@ -22,7 +26,7 @@ VITE+ - The Unified Toolchain for the Web
   - Please manually merge tsdown.config.ts into vite.config.ts, see https://viteplus.dev/guide/migrate#tsdown
 ```
 
-## `vpt print-file vite.config.ts`
+## `vpt print-file vite.config.ts tsconfig.node.json`
 
 ```
 import tsdownConfig from './tsdown.config.js';
@@ -39,6 +43,15 @@ export default ({ mode }: { mode: string }): UserConfig => {
     lint: {"rules":{"vite-plus/prefer-vite-plus-imports":"error","vite-plus/vitest-matcher-types":"error"},"jsPlugins":[{"name":"vite-plus","specifier":"vite-plus/oxlint-plugin"}],"options":{"typeAware":true,"typeCheck":true}},
     base: mode === 'production' ? '/app/' : '/' };
 };
+{
+  "compilerOptions": {
+    "composite": true
+  },
+  "include": [
+    "vite.config.ts",
+    "tsdown.config.ts"
+  ]
+}
 ```
 
 ## `vp migrate --no-interactive`

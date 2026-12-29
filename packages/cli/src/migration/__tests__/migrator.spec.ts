@@ -18258,6 +18258,62 @@ export default defineConfig(() => {
     expect(updated).toContain('pack: tsdownConfig');
   });
 
+  it.each([
+    [
+      'an existing Vite+ project',
+      (workspaceInfo: WorkspaceInfo) =>
+        finalizeCoreMigrationForExistingVitePlus(workspaceInfo, true),
+    ],
+    [
+      'a tsup migration',
+      (workspaceInfo: WorkspaceInfo) =>
+        finalizeExistingVitePlusFullConfigs(workspaceInfo, {
+          eslintMigrated: false,
+          prettierMigrated: false,
+          tsupMigrated: true,
+        }),
+    ],
+  ])('lists the tsdown config in each composite project of the Vite config in %s', (_, migrate) => {
+    const files = {
+      'package.json': '{ "name": "root", "private": true }',
+      'tsconfig.json':
+        '{ "compilerOptions": { "composite": true }, "include": ["packages/*/vite.config.ts"] }',
+      'packages/lib/package.json':
+        '{ "name": "lib", "scripts": { "build": "tsdown" }, "devDependencies": { "tsdown": "^0.22.0", "vite-plus": "latest" } }',
+      'packages/lib/vite.config.ts':
+        "import { defineConfig } from 'vite-plus';\nexport default defineConfig({});\n",
+      'packages/lib/tsdown.config.mts':
+        "import { entry } from './build/entry.cjs';\nexport default { entry };\n",
+      'packages/lib/build/entry.cts': "export const entry = 'src/index.ts';\n",
+      'packages/lib/tsconfig.node.json':
+        '{ "compilerOptions": { "composite": true }, "include": ["vite.config.ts"] }',
+      'packages/lib/tsconfig.json': '{ "include": ["vite.config.ts"] }',
+    };
+    fs.mkdirSync(path.join(tmpDir, 'packages/lib/build'), { recursive: true });
+    for (const [file, content] of Object.entries(files)) {
+      fs.writeFileSync(path.join(tmpDir, file), content);
+    }
+
+    migrate({
+      ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+      isMonorepo: true,
+      packages: [{ name: 'lib', path: 'packages/lib' }],
+    });
+
+    const include = (file: string) => readJson(path.join(tmpDir, file)).include;
+    expect(include('tsconfig.json')).toEqual([
+      'packages/*/vite.config.ts',
+      'packages/lib/tsdown.config.mts',
+      'packages/lib/build/entry.cts',
+    ]);
+    expect(include('packages/lib/tsconfig.node.json')).toEqual([
+      'vite.config.ts',
+      'tsdown.config.mts',
+      'build/entry.cts',
+    ]);
+    expect(include('packages/lib/tsconfig.json')).toEqual(['vite.config.ts']);
+  });
+
   it('retains hoisted root tsdown when an unmigrated member runs indirect shell or loop invocations', () => {
     const caseDir = path.join(tmpDir, 'indirect-shell-hoisted-tsdown');
     const indirectDir = path.join(caseDir, 'packages', 'indirect');

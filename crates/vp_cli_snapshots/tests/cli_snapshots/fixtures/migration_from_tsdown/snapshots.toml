@@ -16,11 +16,12 @@ steps = [
 [[case]]
 name = "migration_from_tsdown_function_config"
 vp = "global"
-comment = "Add `pack` to a Vite config that exports a function without `defineConfig`."
+comment = "Add `pack` to a Vite config that exports a function without `defineConfig`, and list the tsdown config in the composite TypeScript project of the Vite config."
 steps = [
+  { argv = ["vpt", "write-file", "tsconfig.node.json", "{ \"compilerOptions\": { \"composite\": true }, \"include\": [\"vite.config.ts\"] }\n"], snapshot = false },
   { argv = ["vpt", "write-file", "vite.config.ts", "import type { UserConfig } from 'vite';\n\nexport default ({ mode }: { mode: string }): UserConfig => {\n  return { base: mode === 'production' ? '/app/' : '/' };\n};\n"], snapshot = false },
   ["vp", "migrate", "--no-interactive"],
-  ["vpt", "print-file", "vite.config.ts"],
+  ["vpt", "print-file", "vite.config.ts", "tsconfig.node.json"],
   { argv = ["vp", "migrate", "--no-interactive"], comment = "should not change the project again" },
 ]
 

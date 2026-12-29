@@ -51,7 +51,7 @@ import { isJsonObject, isObjectValue, parseJsonValue } from '../../utils/json-va
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
+import { hasBaseUrlInTsconfig, includeInCompositeProjects } from '../../utils/tsconfig.ts';
 import { findViteConfigUp } from '../../utils/vite-config-lookup.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
@@ -87,6 +87,7 @@ import {
   rewriteViteConfigArgs,
   resolveOxlintConfigExtends,
   prepareOxlintConfigModules,
+  readTypeScriptModules,
   sanitizeMigratedOxlintConfig,
   scriptRulesYamlForPackage,
 } from '../migrator.ts';
@@ -5830,7 +5831,7 @@ export function mergeTsdownConfigFile(
   projectPath: string,
   silent = false,
   report?: MigrationReport,
-  options?: { preserveExisting?: boolean; deferJsonRemoval?: boolean },
+  options?: { preserveExisting?: boolean; deferJsonRemoval?: boolean; rootDir?: string },
 ): boolean {
   const configs = detectConfigs(projectPath);
   if (!configs.tsdownConfig || packageDeclaresRuntimeDependency(projectPath, 'tsdown')) {
@@ -5903,6 +5904,13 @@ export function mergeTsdownConfigFile(
       exportedConfigGuaranteesPack(fullViteConfigPath, content, 'tsdownConfig'));
   if (wiredPackConfig) {
     fs.writeFileSync(fullViteConfigPath, content);
+    if (/\.[cm]?ts$/.test(fullTsdownConfigPath)) {
+      includeInCompositeProjects(
+        [projectPath, options?.rootDir ?? projectPath],
+        fullViteConfigPath,
+        readTypeScriptModules(fullTsdownConfigPath),
+      );
+    }
     warnSpread(fullViteConfigPath, 'pack', report);
     if (report) {
       report.tsdownImportCount++;
