@@ -148,7 +148,7 @@ npm can pass project settings to child processes. Vite+ skips project and worksp
 
 ## Integrity Hashes
 
-A `packageManager` field can carry an integrity hash: `yarn@4.17.1+sha512.ccbf…`. `corepack use` writes that suffix. Vite+ hashes the same artifact as Corepack, so one pin works under both tools.
+A `packageManager` field can carry an integrity hash: `yarn@4.17.1+sha512.ccbf…`. So can an exact version in `devEngines.packageManager`: `4.17.1+sha512.ccbf…`. `corepack use` writes that suffix. Vite+ hashes the same artifact as Corepack, so one pin works under both tools.
 
 | Package manager              | What the declared hash covers    | What Vite+ also verifies                                   |
 | ---------------------------- | -------------------------------- | ---------------------------------------------------------- |
