@@ -127,7 +127,9 @@ fn parse_npm_global_command(args: &[String], subcommands: &[&str]) -> Option<Npm
 fn parse_npm_global_install(args: &[String]) -> Option<NpmGlobalCommand> {
     let mut parsed = parse_npm_global_command(args, NPM_INSTALL_SUBCOMMANDS)?;
     // Filter out URLs and git+ prefixes (too complex to resolve package names)
-    parsed.packages.retain(|pkg| !pkg.contains("://") && !pkg.starts_with("git+"));
+    parsed.packages.retain(|pkg| {
+        pkg.starts_with("file:") || (!pkg.contains("://") && !pkg.starts_with("git+"))
+    });
     if parsed.packages.is_empty() { None } else { Some(parsed) }
 }
 
@@ -2417,6 +2419,12 @@ mod tests {
         let result =
             parse_npm_global_install(&s(&["install", "-g", "https://example.com/pkg.tgz"]));
         assert!(result.is_none(), "URLs should be filtered");
+    }
+
+    #[test]
+    fn test_parse_npm_global_install_file_url() {
+        let result = parse_npm_global_install(&s(&["install", "-g", "file:///tmp/pkg.tgz"]));
+        assert_eq!(result.unwrap().packages, ["file:///tmp/pkg.tgz"]);
     }
 
     #[test]
