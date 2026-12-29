@@ -294,23 +294,36 @@ impl Commands {
             Self::Env(args) => {
                 args.command.as_ref().is_some_and(|sub| sub.is_quiet_or_machine_readable())
             }
-            _ => false,
+            _ => self
+                .tool_args()
+                .is_some_and(|(command, args)| vp_shared::requests_quiet_output(command, args)),
         }
     }
 
     /// Whether the command is a server or a watcher, which replaces this process.
     #[cfg(unix)]
     pub(crate) fn runs_until_stopped(&self) -> bool {
-        let (command, args) = match self {
-            Self::Dev { args } => ("dev", args),
-            Self::Preview { args } => ("preview", args),
-            Self::Build { args } => ("build", args),
-            Self::Test { args } => ("test", args),
-            Self::Pack { args } => ("pack", args),
-            _ => return false,
-        };
-        vt_path::current_dir()
-            .is_ok_and(|cwd| crate::js_executor::runs_until_stopped(&cwd, command, args))
+        self.tool_args().is_some_and(|(command, args)| {
+            vt_path::current_dir()
+                .is_ok_and(|cwd| crate::js_executor::runs_until_stopped(&cwd, command, args))
+        })
+    }
+
+    /// The command and its raw arguments, if another process parses them.
+    fn tool_args(&self) -> Option<(&'static str, &[String])> {
+        match self {
+            Self::Dev { args } => Some(("dev", args)),
+            Self::Build { args } => Some(("build", args)),
+            Self::Preview { args } => Some(("preview", args)),
+            Self::Test { args } => Some(("test", args)),
+            Self::Lint { args } => Some(("lint", args)),
+            Self::Fmt { args } => Some(("fmt", args)),
+            Self::Check { args } => Some(("check", args)),
+            Self::Pack { args } => Some(("pack", args)),
+            Self::Run { args } => Some(("run", args)),
+            Self::Staged { args } => Some(("staged", args)),
+            _ => None,
+        }
     }
 }
 

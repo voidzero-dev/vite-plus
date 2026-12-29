@@ -121,7 +121,7 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
         let install_dir =
             vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version)
                 .install_dir;
-        npm_packages = npm_packages_in(&install_dir).await;
+        npm_packages = npm_packages_in(&install_dir).await.unwrap_or_default();
         targets.push((format!("Node.js v{version}"), vec![install_dir.into_path_buf()]));
     }
     if let Some((kind, version)) = package_manager {
@@ -158,29 +158,34 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
 
 /// The packages that `npm install -g` installed in the directory of a Node.js version. This
 /// reads the directory, because Vite+ has no record of a package without a linked binary.
-async fn npm_packages_in(install_dir: &AbsolutePath) -> BTreeSet<String> {
+pub(super) async fn npm_packages_in(
+    install_dir: &AbsolutePath,
+) -> std::io::Result<BTreeSet<String>> {
     let modules = config::get_node_modules_dir(install_dir, "");
     let mut packages = BTreeSet::new();
-    for name in directory_names(&modules).await {
+    for name in directory_names(&modules).await? {
         if name.starts_with('@') {
-            let scoped = directory_names(&modules.join(&name)).await;
+            let scoped = directory_names(&modules.join(&name)).await?;
             packages.extend(scoped.into_iter().map(|package| format!("{name}/{package}")));
         } else if !name.starts_with('.') && !matches!(name.as_str(), "npm" | "corepack") {
             // Node.js contains npm, and before version 25 also Corepack.
             packages.insert(name);
         }
     }
-    packages
+    Ok(packages)
 }
 
-async fn directory_names(directory: &AbsolutePath) -> Vec<String> {
+async fn directory_names(directory: &AbsolutePath) -> std::io::Result<Vec<String>> {
     let mut names = Vec::new();
-    if let Ok(mut entries) = tokio::fs::read_dir(directory).await {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            names.push(entry.file_name().to_string_lossy().into_owned());
-        }
+    let mut entries = match tokio::fs::read_dir(directory).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(names),
+        Err(error) => return Err(error),
+    };
+    while let Some(entry) = entries.next_entry().await? {
+        names.push(entry.file_name().to_string_lossy().into_owned());
     }
-    names
+    Ok(names)
 }
 
 /// Name the global packages that run on the removed Node.js version, because they

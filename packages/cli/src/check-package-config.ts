@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import type { JsNearestConfigContext } from '../binding/index.js';
 import { readStaticFields } from './load-user-config.ts';
 import { fmt } from './resolve-fmt.ts';
+import { recordConfigLoad } from './slow-config-note.ts';
+import { isPlainObject } from './utils/json-value.ts';
 import { findViteConfigUp } from './utils/vite-config-lookup.ts';
 
 /**
@@ -40,7 +42,13 @@ export async function evaluateNearestConfig(
   let entry: string | undefined;
   child.on('message', (message) => {
     // The config itself can send a message too.
-    if (typeof message === 'object' && 'entry' in message && typeof message.entry === 'string') {
+    if (!isPlainObject(message)) {
+      return;
+    }
+    if ('durationMs' in message && typeof message.durationMs === 'number') {
+      recordConfigLoad([file], message.durationMs);
+    }
+    if ('entry' in message && typeof message.entry === 'string') {
       ({ entry } = message);
     }
   });

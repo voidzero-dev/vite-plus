@@ -28,6 +28,7 @@ Keep the generated instructions concise and version-independent. Assume the proj
 - Define new `VP_*` environment variables as constants in `crates/vp_shared/src/env_vars.rs`, and follow its "Adding a new variable" note to decide whether `vp run` should pass the variable to cached tasks.
 - Follow [`.clippy.toml`](.clippy.toml) for Rust restrictions and replacements. Use `crates/vp_shared/src/output.rs` for user-facing output; command output that can be piped must use `print_and_flush` or another broken-pipe-safe helper instead of `print!` or `println!`. Enable `clippy::print_stdout` in migrated modules so CI prevents direct stdout macros from returning. Use `crates/vp_shared/src/env_config.rs` for test-scoped environment configuration. See `crates/vp_command/src/lib.rs` for `vt_path` usage.
 - For TypeScript CLI output, use `packages/cli/src/utils/terminal.ts` and match the surrounding command style.
+- Before printing advice that the result of a command does not need, ask `vp_shared::OptionalNote` (`shouldPrintTip` in TypeScript). It holds the rules for terminals, CI, git hooks, tasks, and quiet output. Do not check them in the code of one note.
 - Keep changes scoped to the task and leave unrelated tracked and untracked files alone. Prefer source references over duplicated instructions in this guide.
 
 ## Checks and Tests

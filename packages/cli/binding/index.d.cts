@@ -3054,7 +3054,7 @@ export interface BindingGeneratedCodeOptions {
 export type BindingHmrUpdate =
   | {
       type: 'Changed';
-      changedIds: Array<string> /** Every module stamped at `gen`. A client drops its factory of each one. */;
+      changedIds: Array<string>; /** Every module stamped at `gen`. A client drops its factory of each one. */
       staleIds: Array<string>;
       gen: number;
     }
@@ -4988,6 +4988,12 @@ export interface RunResult {
   /** The command for the launcher to run in its own process. */
   inProcessCommand?: InProcessCommand;
 }
+
+/**
+ * Whether a tip after `vp <command> <args>` can print. The rules for all optional
+ * notes of both CLIs are in `vp_shared::OptionalNote`.
+ */
+export declare function shouldPrintTip(command: string, args: Array<string>): boolean;
 
 /**
  * Whether the Vite+ banner should be emitted in the current environment.

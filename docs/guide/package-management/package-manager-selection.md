@@ -34,7 +34,7 @@ Use [`vp env pin`](/guide/env) to declare an exact package-manager version:
 vp env pin pnpm@11.3.0
 ```
 
-A `packageManager` pin can include an integrity hash, such as `yarn@4.17.1+sha512.…`. Vite+ supports Corepack-compatible integrity hashes and stops if verification fails.
+A `packageManager` pin can include an integrity hash, such as `yarn@4.17.1+sha512.…`. An exact version in `devEngines.packageManager` can include one too, such as `4.17.1+sha512.…`. Vite+ supports Corepack-compatible integrity hashes and stops if verification fails.
 
 ## Version Ranges
 

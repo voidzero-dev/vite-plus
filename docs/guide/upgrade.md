@@ -45,7 +45,7 @@ vp upgrade --registry <registry>  # use a custom npm registry
 
 The global CLI checks for updates in the background during normal terminal use, caching results for 24 hours. When a newer version is available, it prints a notice to stderr without installing it. On macOS and Linux, `vp dev`, `vp preview`, and the watch modes of `vp build`, `vp test`, and `vp pack` neither check for updates nor print the notice.
 
-Set `VP_NO_UPDATE_CHECK=1` to disable these checks and notices. They are also disabled in CI and for Homebrew installations.
+Set `VP_NO_UPDATE_CHECK=1` to disable these checks and notices. They are also disabled in CI, in git hooks, in `vp run` tasks, for Homebrew installations, and if the input or output of the command is not a terminal.
 
 ### Move an Existing Install to the Split Directory Layout
 

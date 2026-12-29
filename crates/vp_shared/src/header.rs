@@ -569,19 +569,10 @@ pub fn vite_plus_header() -> String {
 /// The banner is cosmetic and assumes an interactive terminal; it's
 /// suppressed when:
 /// - stdout is piped or redirected (lefthook/husky, `execSync`, CI, pagers).
-/// - a git commit-flow hook is running. Direct shell hooks inherit the
-///   terminal for stdout, so the TTY check alone doesn't catch them; git
-///   sets `GIT_INDEX_FILE` for pre-commit / commit-msg / prepare-commit-msg,
-///   which is where `vp check --fix` typically runs.
+/// - a git commit hook is running, which is where `vp check --fix` typically runs.
 #[must_use]
 pub fn should_print_header() -> bool {
-    if !crate::is_stdout_terminal() {
-        return false;
-    }
-    if std::env::var_os("GIT_INDEX_FILE").is_some() {
-        return false;
-    }
-    true
+    crate::is_stdout_terminal() && !crate::is_git_commit_hook()
 }
 
 /// Emit the Vite+ banner (header line + trailing blank line) to stdout, but

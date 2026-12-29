@@ -66,7 +66,7 @@ async fn execute_direct_subcommand(
     let bare_command = subcommand.bare_app_command();
     let bare_dev = bare_command == Some("dev");
     if !bare_dev {
-        script_note::print(raw_subcommand, &cwd);
+        script_note::print(raw_subcommand, raw_args.get(1..).unwrap_or_default(), &cwd);
     }
 
     // A bare app command at a workspace root resolves its target first
