@@ -104,7 +104,7 @@ Bundles all CLI entry points using tsdown (configured in `tsdown.config.ts`). Th
 **ESM build** — bundles all entry points to `dist/`:
 
 - Public API entries: `bin`, `index`, `define-config`, `config`, `fmt`, `lint`, `pack`, `pack-bin`
-- Global command entries: `create`, `migrate`, `version`, `config`, `hooks`, `mcp`, `staged`
+- Global command entries: `create`, `migrate`, `version`, `config`, `hooks`, `staged`
 - All third-party dependencies are inlined at build time
 - Only packages that must be resolved at runtime stay external (NAPI binding, `vite`, `vitest`, `oxfmt`, `oxlint`)
 - Code splitting creates shared chunks for code used by multiple entries
@@ -126,18 +126,7 @@ uses the default export condition so tools can resolve the project's copy with
 
 ### Step 3: NAPI Binding Build (`buildNapiBinding`)
 
-Builds native Rust bindings using `@napi-rs/cli`:
-
-```typescript
-const cli = new NapiCli();
-await cli.build({
-  packageJsonPath: '../package.json',
-  cwd: 'binding',
-  platform: true,
-  release: process.env.VP_CLI_DEBUG !== '1',
-  esm: true,
-});
-```
+Builds native Rust bindings using `@napi-rs/cli`. See `buildNapiBinding()` in [`build.ts`](./build.ts) for the options. Set `VP_CLI_DEBUG=1` for a debug build.
 
 **Input**: `binding/*.rs` (Rust source)
 **Output**: `binding/*.node` (platform-specific binaries)
@@ -183,7 +172,7 @@ Reads Vitest's exports plus the Playwright and Preview provider packages and cre
 
 Ship `vite` as a dependency alias for the same `@voidzero-dev/vite-plus-core` version. Vitest v5 requires a `vite` peer. Yarn users must be able to install `vite-plus` without adding `vite` or `vitest` to their project. Keep the alias in `dependencies`, not `devDependencies`.
 
-The main surface mirrors Vitest `5.0.1`, except for package metadata and wildcard
+The main surface mirrors the bundled Vitest version, except for package metadata and wildcard
 exports. Export tests snapshot the final keys. Vite+ 1.0 removes the legacy
 `coverage`, `reporters`, `environments`, and `snapshot` aliases under
 `vite-plus/test/`. Run `vp migrate` to replace imports from either `vitest/*`
@@ -251,12 +240,11 @@ packages/cli/
 │   ├── lint.js               # Re-exports oxlint types
 │   ├── pack.js               # Re-exports the bundled tsdown
 │   ├── pack-bin.js           # tsdown CLI for `vp pack`
-│   ├── create.js             # Global command: vp create
-│   ├── migrate.js            # Global command: vp migrate
+│   ├── create/bin.js         # Global command: vp create
+│   ├── migration/bin.js      # Global command: vp migrate
 │   ├── version.js            # Global command: vp --version
 │   ├── config/bin.js         # Global command: vp config
 │   ├── hooks/bin.js          # Global command: vp hooks
-│   ├── mcp.js                # Global command: vp mcp
 │   ├── staged/bin.js         # Global command: vp staged
 │   ├── *-<hash>.js           # Shared chunks (code splitting)
 │   ├── versions.js           # Generated tool versions
@@ -268,8 +256,10 @@ packages/cli/
 │   ├── types/                # Synced type definitions
 │   └── test/                 # Synced test exports
 ├── binding/
-│   ├── index.js              # NAPI binding JS wrapper
-│   ├── index.d.ts            # NAPI type declarations
+│   ├── index.cjs             # NAPI binding JS wrapper
+│   ├── index.d.cts           # NAPI type declarations
+│   ├── index.js              # ESM re-export of index.cjs
+│   ├── index.d.ts            # Type re-export of index.d.cts
 │   └── *.node                # Platform-specific binaries
 └── bin/
     └── vp                    # Shell entry point
@@ -419,9 +409,10 @@ See `publish-native-addons.ts` for the publishing pipeline.
 
 The release workflow publishes native bindings, prompts, and core first. It then
 publishes `vite-plus` with the `staging` tag and waits until that exact version is
-installable. `generate-install-lockfile.ts` runs pnpm `10.34.7`, the same version
-used by the installer, in an isolated `vp-global` wrapper directory. The wrapper
-pins `vite-plus` to the release version. `pnpm install --lockfile-only` generates
+installable. `generate-install-lockfile.ts` runs the pnpm version in
+`INSTALL_PNPM_VERSION`, the same version used by the installer, in an isolated
+`vp-global` wrapper directory. The wrapper pins `vite-plus` to the release
+version. `pnpm install --lockfile-only` generates
 a standard `pnpm-lock.yaml` from the published registry metadata. The script
 copies its contents unchanged to `vp-install-lock.yaml` for packaging. The
 lockfile includes package integrity and optional dependencies for all supported
@@ -708,7 +699,6 @@ After building, the CLI package exports:
 | `./dist/client/*`           | Client runtime files                |
 | `./types/*`                 | Type definitions                    |
 | `./bin`                     | CLI binary entry point              |
-| `./binding`                 | NAPI native binding                 |
 | `./test`                    | Test package main entry             |
 | `./test/browser`            | Browser testing utilities           |
 | `./test/browser-playwright` | Playwright integration              |
@@ -767,7 +757,6 @@ All non-`./test*` exports are manually maintained in `package.json`. These fall 
 | ---------------- | -------------------------- |
 | `.`              | Main entry (CLI utilities) |
 | `./bin`          | CLI binary entry point     |
-| `./binding`      | NAPI native binding        |
 | `./lint`         | Lint utilities             |
 | `./pack`         | Pack utilities             |
 | `./package.json` | Package metadata           |

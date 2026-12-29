@@ -10,7 +10,7 @@ The core package uses a **multi-project bundling strategy** that combines 3 upst
 | ----------------------- | --------------------------------------------------------------- | ------------------------- |
 | `@rolldown/pluginutils` | `rolldown/packages/rolldown/node_modules/@rolldown/pluginutils` | Rolldown plugin utilities |
 | `rolldown`              | `rolldown/packages/rolldown`                                    | Rolldown bundler          |
-| `vite`                  | `vite/packages/vite`                                            | Vite v8 beta              |
+| `vite`                  | `vite/packages/vite`                                            | Vite build tool           |
 
 This approach enables users to access Vite and Rolldown through a single package with consistent module specifier rewrites. `vite-plus` bundles tsdown, see [CLI Package Bundling](../cli/BUNDLING.md#step-1-bundle-tsdown-bundletsdown).
 
@@ -223,8 +223,8 @@ dist/
 | `./rolldown/filter`             | `./dist/rolldown/filter-index.mjs`       | Filter utilities        |
 | `./rolldown/parseAst`           | `./dist/rolldown/parse-ast-index.mjs`    | AST parsing             |
 | `./rolldown/plugins`            | `./dist/rolldown/plugins-index.mjs`      | Built-in plugins        |
-| `./rolldown/pluginutils`        | `./dist/pluginutils/index.js`            | Plugin utilities        |
-| `./rolldown/pluginutils/filter` | `./dist/pluginutils/filter/index.js`     | Filter utilities        |
+| `./rolldown/pluginutils`        | `./dist/pluginutils/index.mjs`           | Plugin utilities        |
+| `./rolldown/pluginutils/filter` | `./dist/pluginutils/filter/index.mjs`    | Filter utilities        |
 | `./types/*`                     | `./dist/vite/types/*`                    | Type definitions        |
 
 ---
@@ -234,8 +234,10 @@ dist/
 | Upstream Project        | Source Location                                                       | Relation       |
 | ----------------------- | --------------------------------------------------------------------- | -------------- |
 | `@rolldown/pluginutils` | `../../rolldown/packages/rolldown/node_modules/@rolldown/pluginutils` | npm dependency |
-| `rolldown`              | `../../rolldown/packages/rolldown`                                    | Git submodule  |
-| `vite`                  | `../../vite/packages/vite`                                            | Git submodule  |
+| `rolldown`              | `../../rolldown/packages/rolldown`                                    | Git clone      |
+| `vite`                  | `../../vite/packages/vite`                                            | Git clone      |
+
+`sync-remote` clones `rolldown` and `vite` at the commits pinned in [`packages/tools/.upstream-versions.json`](../tools/.upstream-versions.json). Git ignores both directories.
 
 ---
 
@@ -262,8 +264,8 @@ dist/
 
 ### Updating Rolldown
 
-1. Update the `rolldown` git submodule to the new version
-2. Run `pnpm -C packages/core build`
+1. Update the Rolldown pin in [`packages/tools/.upstream-versions.json`](../tools/.upstream-versions.json)
+2. Follow the [upstream sync and build instructions](../../CONTRIBUTING.md#pull-upstream-dependencies) to prepare the source and rebuild the packages
 3. Verify `bundledVersions.rolldown` in `package.json` is updated
 4. Test with `pnpm test`
 
@@ -302,39 +304,9 @@ RELEASE_BUILD=1 pnpm -C packages/core build
 4. mergePackageJson()             Merge metadata + record versions
 ```
 
-### Key Constants
-
-```typescript
-// Source directories
-const rolldownPluginUtilsDir = resolve(
-  projectDir,
-  '..',
-  '..',
-  'rolldown',
-  'packages',
-  'pluginutils',
-);
-const rolldownSourceDir = resolve(projectDir, '..', '..', 'rolldown', 'packages', 'rolldown');
-const rolldownViteSourceDir = resolve(projectDir, '..', '..', 'vite', 'packages', 'vite');
-
-// Package name used for rewrites
-const targetPackage = '@voidzero-dev/vite-plus-core';
-```
-
 ### Bundled Versions Tracking
 
-The `bundledVersions` field in `package.json` records the exact versions of bundled upstream projects:
-
-```json
-{
-  "bundledVersions": {
-    "vite": "8.0.0-beta.8",
-    "rolldown": "1.0.0-beta.60"
-  }
-}
-```
-
-This is automatically updated by `mergePackageJson()` during each build.
+The `bundledVersions` field in [`package.json`](./package.json) records the exact versions of the bundled Vite and Rolldown. `mergePackageJson()` in [`build.ts`](./build.ts) updates it during each build.
 
 ### Core Version
 
