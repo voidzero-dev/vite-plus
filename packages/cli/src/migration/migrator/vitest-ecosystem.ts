@@ -3,7 +3,8 @@ import path from 'node:path';
 
 import { isMap } from 'yaml';
 
-import type { PackageManager, WorkspacePackage } from '../../types/index.ts';
+import type { WorkspacePackage } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
 import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
 import {
   VITEST_VERSION,
@@ -25,19 +26,24 @@ import {
   usesVitestBrowserMode,
 } from '../migrator.ts';
 import type {
+  DependencyBag,
   ManagedOverrideKeyStyle,
   PackageJsonDependencyField,
   PnpmPeerDependencyRules,
 } from './shared.ts';
 import {
+  BROWSER_PROVIDER_PEER_DEPS,
   LEGACY_WRAPPER_FALLBACK_VERSIONS,
+  OPT_IN_BROWSER_PROVIDERS,
   PROVIDER_OVERRIDE_DROP_NAMES,
   REMOVE_PACKAGES,
   VITEST_BROWSER_DEP_NAMES,
   VITEST_IS_MANAGED_OVERRIDE,
+  hasProviderPeerDependency,
   isPlainRecord,
   lookupSetting,
   pnpmOverrideKey,
+  resolveProviderPeerSpec,
   vitePeerDependencyRuleRequired,
 } from './shared.ts';
 
@@ -828,6 +834,84 @@ export function alignVitestEcosystemPackages(
     }
   }
   return changed;
+}
+
+/**
+ * Official opt-in providers remain project dependencies. Align their versions with bundled
+ * Vitest and ensure the framework peer that each shim requires. Community providers are not
+ * included. Returns whether the package uses a provider.
+ */
+export function reconcileOptInBrowserProviders(
+  pkg: DependencyBag,
+  providerSourceModes: Partial<Record<string, boolean>> | undefined,
+  {
+    packageManager,
+    supportCatalog,
+    catalogDependencyResolver,
+    catalogAdditions,
+  }: {
+    packageManager: PackageManager;
+    supportCatalog: boolean;
+    catalogDependencyResolver?: CatalogDependencyResolver;
+    catalogAdditions: ReadonlySet<string>;
+  },
+): boolean {
+  let usesAnyProvider = false;
+  for (const provider of OPT_IN_BROWSER_PROVIDERS) {
+    // The provider must be INSTALLED (in deps/devDeps/optionalDeps, not merely a
+    // peer) for the rewritten `vite-plus/test/browser-<provider>` import to
+    // resolve. Normalize an existing install-group declaration to the bundled
+    // vitest version in place; otherwise — a source-only or peer-only user —
+    // inject it into devDeps.
+    const field = (['devDependencies', 'dependencies', 'optionalDependencies'] as const).find(
+      (name) => pkg[name]?.[provider] !== undefined,
+    );
+    if (
+      !field &&
+      !providerSourceModes?.[provider] &&
+      pkg.peerDependencies?.[provider] === undefined
+    ) {
+      continue;
+    }
+    usesAnyProvider = true;
+    const dependencies = field && pkg[field];
+    if (dependencies) {
+      if (VITEST_IS_MANAGED_OVERRIDE) {
+        // When the workspace catalog is gaining this provider (another package
+        // uses it source-only), reference the catalog entry — excluding standalone
+        // bun, which has no catalog — instead of pinning a concrete version that
+        // would leave the entry unused. Otherwise align it normally. See #2005.
+        dependencies[provider] = getAlignedVitestEcosystemDependencySpec(
+          dependencies[provider],
+          provider,
+          field,
+          packageManager,
+          catalogAdditions.has(provider)
+            ? supportCatalog && packageManager !== PackageManager.bun
+            : supportCatalog,
+          catalogDependencyResolver,
+        );
+      }
+    } else {
+      pkg.devDependencies ??= {};
+      pkg.devDependencies[provider] = getCatalogDependencySpec(
+        undefined,
+        VITEST_VERSION,
+        supportCatalog && packageManager !== PackageManager.bun,
+        { preferredCatalogSpec: catalogDependencyResolver?.preferredCatalogSpec },
+      );
+    }
+    const peer = BROWSER_PROVIDER_PEER_DEPS[provider];
+    if (!hasProviderPeerDependency(pkg, peer)) {
+      pkg.devDependencies ??= {};
+      pkg.devDependencies[peer] = resolveProviderPeerSpec(
+        peer,
+        supportCatalog,
+        catalogDependencyResolver,
+      );
+    }
+  }
+  return usesAnyProvider;
 }
 
 export function vitestEcosystemCatalogReferencesPending(
