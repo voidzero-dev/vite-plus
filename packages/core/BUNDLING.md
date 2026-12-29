@@ -176,8 +176,8 @@ See [CLI Package Bundling](../cli/BUNDLING.md#rolldown-native-binding-integratio
 ```
 dist/
 ├── pluginutils/           # @rolldown/pluginutils
-│   ├── index.js
-│   ├── index.d.ts
+│   ├── index.mjs
+│   ├── index.d.mts
 │   └── filter/
 ├── rolldown/              # Rolldown bundler
 │   ├── index.mjs
@@ -266,8 +266,9 @@ dist/
 
 1. Update the Rolldown pin in [`packages/tools/.upstream-versions.json`](../tools/.upstream-versions.json)
 2. Follow the [upstream sync and build instructions](../../CONTRIBUTING.md#pull-upstream-dependencies) to prepare the source and rebuild the packages
-3. Verify `bundledVersions.rolldown` in `package.json` is updated
-4. Test with `pnpm test`
+3. Run `node packages/tools/src/check-rolldown-compat.ts` from the repository root to check that Vite and tsdown accept the pinned Rolldown version
+4. Verify `bundledVersions.rolldown` in `package.json` is updated
+5. Test with `pnpm test`
 
 ---
 

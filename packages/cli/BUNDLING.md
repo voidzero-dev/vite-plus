@@ -172,9 +172,9 @@ Reads Vitest's exports plus the Playwright and Preview provider packages and cre
 
 Ship `vite` as a dependency alias for the same `@voidzero-dev/vite-plus-core` version. Vitest v5 requires a `vite` peer. Yarn users must be able to install `vite-plus` without adding `vite` or `vitest` to their project. Keep the alias in `dependencies`, not `devDependencies`.
 
-The main surface mirrors the bundled Vitest version, except for package metadata and wildcard
-exports. Export tests snapshot the final keys. Vite+ 1.0 removes the legacy
-`coverage`, `reporters`, `environments`, and `snapshot` aliases under
+The main surface mirrors the bundled Vitest version, except for package metadata
+and wildcard exports. Export tests snapshot the final keys. Vite+ 1.0 removes the
+legacy `coverage`, `reporters`, `environments`, and `snapshot` aliases under
 `vite-plus/test/`. Run `vp migrate` to replace imports from either `vitest/*`
 or `vite-plus/test/*` with the `node` or `runtime` entry:
 
@@ -412,11 +412,10 @@ publishes `vite-plus` with the `staging` tag and waits until that exact version 
 installable. `generate-install-lockfile.ts` runs the pnpm version in
 `INSTALL_PNPM_VERSION`, the same version used by the installer, in an isolated
 `vp-global` wrapper directory. The wrapper pins `vite-plus` to the release
-version. `pnpm install --lockfile-only` generates
-a standard `pnpm-lock.yaml` from the published registry metadata. The script
-copies its contents unchanged to `vp-install-lock.yaml` for packaging. The
-lockfile includes package integrity and optional dependencies for all supported
-platforms.
+version. `pnpm install --lockfile-only` generates a standard `pnpm-lock.yaml`
+from the published registry metadata. The script copies its contents unchanged
+to `vp-install-lock.yaml` for packaging. The lockfile includes package integrity
+and optional dependencies for all supported platforms.
 
 The workflow saves the lockfile in the `installation-lockfile` artifact before
 publishing any global CLI package. Release retries restore that lockfile. If the

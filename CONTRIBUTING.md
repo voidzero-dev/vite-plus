@@ -248,9 +248,9 @@ If one change depends on another, you can submit both for review before the firs
 
 > [!NOTE]
 >
-> Upstream dependencies only need to be updated when an ["upgrade upstream dependencies"](https://github.com/voidzero-dev/vite-plus/pulls?q=is%3Apr+feat%28deps%29%3A+upgrade+upstream+dependencies+merged) pull request is merged.
+> Sync upstream dependencies only when an ["upgrade upstream dependencies"](https://github.com/voidzero-dev/vite-plus/pulls?q=is%3Apr+feat%28deps%29%3A+upgrade+upstream+dependencies+merged) pull request is merged, or when you change a pin in `packages/tools/.upstream-versions.json`.
 
-To sync the latest upstream dependencies such as Rolldown and Vite, run:
+To sync upstream dependencies such as Rolldown and Vite to their pinned commits, run:
 
 ```bash
 pnpm tool sync-remote
