@@ -1890,6 +1890,15 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       if (fullConfigResult.needsInstall) {
         needsInstall = true;
       }
+      if (tsupMigrated) {
+        // A script that ran tsup can now need tsdown.
+        retainedImportDependencies = collectRetainedImportDependencies(
+          workspaceInfoOptional,
+          importRuleConfig,
+          report,
+          { rewritesScripts: false },
+        );
+      }
     }
 
     if (plan.shouldSetupHooks) {

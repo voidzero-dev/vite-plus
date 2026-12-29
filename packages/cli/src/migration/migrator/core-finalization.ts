@@ -486,7 +486,7 @@ export function mergeWorkspaceTsdownConfigs(
       (existingTsdownUsage?.targetedDirs.has(safeRealpath(projectPath)) === true ||
         existingTsdownUsage?.referencedConfigFiles.has(safeRealpath(fullTsdownConfigPath)) ===
           true ||
-        tsdownUsers?.has(projectPath) === true);
+        tsdownUsers?.directories.has(projectPath) === true);
     if (
       keepJsonTsdown &&
       configs.viteConfig &&
@@ -3761,6 +3761,13 @@ function scanFallbackTsdownSegments(
     frame.tokenQuoted = false;
   };
 
+  const pushSubstitution = (frame: FallbackTsdownFrame, kind: 'cmdsub' | 'backtick') => {
+    frame.hasToken = true;
+    // The output is not known, so `cd $(dirname "$0")` leads to an unknown directory.
+    frame.currentToken += '$';
+    stack.push(createFallbackTsdownFrame(kind, effectiveFallbackFrameCwd(frame)));
+  };
+
   const finishSegment = (frame: FallbackTsdownFrame, nextSeparator: string | undefined) => {
     flushToken(frame);
     frame.skipRedirectTarget = false;
@@ -3812,14 +3819,12 @@ function scanFallbackTsdownSegments(
         continue;
       }
       if (ch === '$' && script[i + 1] === '(') {
-        frame.hasToken = true;
-        stack.push(createFallbackTsdownFrame('cmdsub', effectiveFallbackFrameCwd(frame)));
+        pushSubstitution(frame, 'cmdsub');
         i += 2;
         continue;
       }
       if (ch === '`') {
-        frame.hasToken = true;
-        stack.push(createFallbackTsdownFrame('backtick', effectiveFallbackFrameCwd(frame)));
+        pushSubstitution(frame, 'backtick');
         i++;
         continue;
       }
@@ -3835,8 +3840,7 @@ function scanFallbackTsdownSegments(
     }
 
     if (ch === '$' && script[i + 1] === '(') {
-      frame.hasToken = true;
-      stack.push(createFallbackTsdownFrame('cmdsub', effectiveFallbackFrameCwd(frame)));
+      pushSubstitution(frame, 'cmdsub');
       i += 2;
       continue;
     }
@@ -3903,8 +3907,7 @@ function scanFallbackTsdownSegments(
         i++;
         continue;
       }
-      frame.hasToken = true;
-      stack.push(createFallbackTsdownFrame('backtick', effectiveFallbackFrameCwd(frame)));
+      pushSubstitution(frame, 'backtick');
       i++;
       continue;
     }
@@ -4945,10 +4948,23 @@ function buildTsdownWorkspaceIndex(
   };
 }
 
-/** The packages with commands that run tsdown. The scripts must be migrated first. */
-function findTsdownUsers(projectPaths: ReadonlyArray<string>): Set<string> {
-  const runs = collectRemainingRuns(projectPaths, new Set(['tsdown']), { rewritesScripts: false });
-  return new Set(runs.map(({ file }) => path.dirname(file)));
+/**
+ * The packages with commands that run tsdown (`users`), and all packages where it can run and read
+ * a config (`directories`). The scripts must be migrated first.
+ */
+function findTsdownUsers(projectPaths: ReadonlyArray<string>) {
+  const users = new Set<string>();
+  const directories = new Set<string>();
+  const tools = new Set(['tsdown']);
+  for (const run of collectRemainingRuns(projectPaths, tools, { rewritesScripts: false })) {
+    const user = path.dirname(run.file);
+    users.add(user);
+    // An unknown name in `pnpm --filter` selects each package.
+    for (const directory of [user, ...run.packages]) {
+      directories.add(directory);
+    }
+  }
+  return { users, directories };
 }
 
 interface WorkspaceTsdownUsage {
@@ -5358,10 +5374,16 @@ export function finalizeExistingVitePlusFullConfigs(
         allWorkspaceDirs,
       );
       const tsdownUsers = findTsdownUsers(projectPaths);
+      // A package without its own tsdown runs the one of the root.
+      const usesRootTsdown = [...tsdownUsers.users].some((dir) => {
+        const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+        return !pkg || !packageDeclaresAnyTsdownDependency(pkg);
+      });
       for (const projectPath of connectedTsdownTargets) {
         if (
           !tsdownUsage.requiredDepDirs.has(safeRealpath(projectPath)) &&
-          !tsdownUsers.has(projectPath)
+          !tsdownUsers.users.has(projectPath) &&
+          !(usesRootTsdown && projectPath === rootDir)
         ) {
           finalizeMigratedTsdownDevDependency(projectPath);
         }
@@ -5371,7 +5393,7 @@ export function finalizeExistingVitePlusFullConfigs(
         if (
           !tsdownUsage.targetedDirs.has(projectRealPath) &&
           !tsdownUsage.referencedConfigFiles.has(safeRealpath(filePath)) &&
-          !tsdownUsers.has(projectPath) &&
+          !tsdownUsers.directories.has(projectPath) &&
           !isAfterSpread(projectPath, 'pack') &&
           fs.existsSync(filePath)
         ) {

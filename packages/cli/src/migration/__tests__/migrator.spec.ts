@@ -1134,12 +1134,17 @@ describe('runtime tsdown scripts in a workspace', () => {
     'concurrently "tsdown --config tsdown.umd.config.ts --watch" "tsc -w"',
     'concurrently "node gen.js && tsdown --config tsdown.umd.config.ts --watch" "tsc -w"',
     'pnpm exec tsdown --config tsdown.umd.config.ts',
+    // The config argument also shows a command behind a program that migration does not know.
+    'tsc-watch --onSuccess "tsdown -c tsdown.umd.config.ts"',
+    'nodemon --exec="tsdown --minify --config=tsdown.umd.config.ts"',
+    'env-cmd -f .env tsdown -c tsdown.umd.config.ts',
     // Migration does not rewrite these commands.
     'env NODE_ENV=production tsdown',
     'npx tsdown --minify',
     'pnpm exec tsdown',
     'concurrently "tsdown --watch" "tsc -w"',
     'chokidar "src/**" -c "tsdown --minify"',
+    'chokidar "src/**" -c "tsdown"',
     'node node_modules/tsdown/dist/run.mjs',
   ])('keeps `%s` and its dependency', (other) => {
     writePkgAt(tmpDir, {
@@ -1213,6 +1218,79 @@ describe('runtime tsdown scripts in a workspace', () => {
     expect(pkg.devDependencies).toHaveProperty('tsdown', '^0.23.0');
     expect(fs.existsSync(path.join(tmpDir, 'tsdown.config.json'))).toBe(true);
     expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain('minify');
+  });
+
+  it('keeps the tsdown that lint-staged runs in a Git hook', () => {
+    const devDependencies = { tsdown: '^0.23.0', 'lint-staged': '^16.0.0', 'vite-plus': 'latest' };
+    writePkgAt(tmpDir, {
+      name: 'library',
+      devDependencies,
+      scripts: { build: 'tsdown' },
+      'lint-staged': { 'src/**': 'tsdown' },
+    });
+    fs.mkdirSync(path.join(tmpDir, '.husky'));
+    fs.writeFileSync(path.join(tmpDir, '.husky/pre-commit'), 'npx lint-staged\n');
+    const workspace = makeWorkspaceInfo(tmpDir, PackageManager.npm);
+
+    const retainsTsdown = (keepsHooks: boolean) =>
+      collectRetainedImportDependencies(workspace, undefined, undefined, { keepsHooks })
+        .bundled.get(tmpDir)
+        ?.has('tsdown') === true;
+
+    expect(retainsTsdown(true)).toBe(true);
+    // The rule becomes `vp pack` when Vite+ hooks replace the Git hooks.
+    expect(retainsTsdown(false)).toBe(false);
+  });
+
+  it.each([
+    { dev: 'chokidar "src/**" -c "tsdown --minify"', own: {} },
+    { dev: 'cd $(git rev-parse --show-toplevel) && tsdown', own: { tsdown: '^0.23.0' } },
+  ])('keeps the tsdown of the root for `$dev` in a package', ({ dev, own }) => {
+    const devDependencies = { tsdown: '^0.23.0', 'vite-plus': 'latest' };
+    writePkgAt(tmpDir, { name: 'root', private: true, devDependencies });
+    writePkgAt(path.join(tmpDir, 'packages/web'), {
+      name: 'web',
+      scripts: { dev },
+      devDependencies: own,
+    });
+    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.json'), '{ "entry": "src/index.ts" }');
+
+    finalizeExistingVitePlusFullConfigs(
+      {
+        ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+        isMonorepo: true,
+        packages: [{ name: 'web', path: 'packages/web' }],
+      },
+      { eslintMigrated: false, prettierMigrated: false, tsupMigrated: true },
+    );
+
+    expect(readJson(path.join(tmpDir, 'package.json')).devDependencies).toEqual(devDependencies);
+  });
+
+  it('keeps the JSON config in the package where a command of the root runs tsdown', () => {
+    const devDependencies = { 'vite-plus': 'latest' };
+    writePkgAt(tmpDir, { name: 'root', private: true, devDependencies });
+    const web = path.join(tmpDir, 'packages/web');
+    writePkgAt(web, { name: 'web', devDependencies: { tsdown: '^0.23.0' } });
+    fs.writeFileSync(
+      path.join(tmpDir, '.lintstagedrc.json'),
+      '{ "packages/web/**": "pnpm --filter web exec tsdown" }\n',
+    );
+    const jsonConfigs = [web, tmpDir].map((dir) => path.join(dir, 'tsdown.config.json'));
+    for (const file of jsonConfigs) {
+      fs.writeFileSync(file, '{ "entry": "src/index.ts" }');
+    }
+
+    finalizeCoreMigrationForExistingVitePlus(
+      {
+        ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+        isMonorepo: true,
+        packages: [{ name: 'web', path: 'packages/web' }],
+      },
+      true,
+    );
+
+    expect(fs.existsSync(jsonConfigs[0])).toBe(true);
   });
 
   it('keeps the tsdown and the JSON configs that kept scripts use', () => {
@@ -16537,6 +16615,9 @@ export default { ...options };
     ['export A=1; tsdown --minify', 'export A=1; vp pack --minify'],
     ['cd $DIR && tsdown', undefined],
     ['(cd docs && npm run build) && tsdown', undefined],
+    ['cd $(git rev-parse --show-toplevel) && tsdown', undefined],
+    ['cd "$(dirname "$0")" && tsdown', undefined],
+    ['cd `git rev-parse --show-toplevel` && tsdown', undefined],
   ])('keeps the build script `%s` working', (build, expected) => {
     const devDependencies = { 'vite-plus': 'latest', tsdown: '0.22.14' };
     fs.writeFileSync(
@@ -16551,7 +16632,7 @@ export default { ...options };
       prettierMigrated: false,
       tsupMigrated: true,
     });
-    // The hook setup checks the dependencies again.
+    // `vp migrate` checks the dependencies again after this step.
     const retained = collectRetainedImportDependencies(workspace, undefined, undefined, {
       rewritesScripts: false,
     });

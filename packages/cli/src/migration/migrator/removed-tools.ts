@@ -469,7 +469,8 @@ class ToolUses {
     const isCommand = LAUNCHERS.get(name);
     for (const [index, arg] of args.entries()) {
       // A single word in `run-s lint` is the name of a script.
-      const isShell = /\s/.test(arg) || (isTool(arg) && COMMAND_LAUNCHERS.has(name));
+      const isShell =
+        /\s/.test(arg) || (isTool(arg) && (COMMAND_LAUNCHERS.has(name) || name === 'chokidar'));
       if (isShell && isCommand?.(args[index - 1] ?? '')) {
         this.readShell(arg, place);
       }
@@ -1071,6 +1072,11 @@ interface RemainingRunOptions {
   rewritesScripts?: boolean;
 }
 
+// Migration does not move such a command, so it also counts behind a program that is not known
+// here, as in `tsc-watch --onSuccess "tsdown -c umd.config.ts"`.
+const TSDOWN_CONFIG_ARG_RE =
+  /(?<![\w@/.-])tsdown(?:\.cmd|\.exe)?\s(?:[^;&|]*?\s)?["']?(?:-c|--config)(?![\w-])/;
+
 /**
  * Each run of one of the `tools` that the migration leaves in a `package.json` script, a
  * lint-staged rule, or a Vite config. It writes `oxlint` in a script as `vp lint`, but it does not
@@ -1098,7 +1104,12 @@ export function collectRemainingRuns(
         (rewritesScripts && rewriteCoreScriptsObject({ ...pkg, scripts }, dir)) || scripts;
       collect(moves && field !== 'scripts' ? viteConfig : file, (uses) => {
         for (const command of Object.values(updated)) {
+          const known = uses.runs.length;
           uses.readShell(command, place);
+          const isRead = uses.runs.slice(known).some(({ tool }) => tool === 'tsdown');
+          if (!isRead && TSDOWN_CONFIG_ARG_RE.test(command)) {
+            uses.runs.push({ tool: 'tsdown', file, packages: [dir], directory: dir, args: [] });
+          }
         }
       });
     }

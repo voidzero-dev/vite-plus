@@ -50,7 +50,7 @@ import {
 } from './shared.ts';
 
 /** The tools that migration keeps for a Git hook. It moves the config of the other ones. */
-const HOOK_TOOLS = ['oxlint', 'oxfmt', 'vitest'];
+const HOOK_TOOLS = ['oxlint', 'oxfmt', 'tsdown', 'vitest'];
 
 type WorkspaceProjects = { rootDir: string; packages?: ReadonlyArray<{ path: string }> };
 
