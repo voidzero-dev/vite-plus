@@ -411,9 +411,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, home.path().as_os_str()),
-                ("PATH", home.path().as_os_str()),
-                (env_vars::VP_NODE_VERSION, std::ffi::OsStr::new("24.0.0")),
+                (env_vars::VP_HOME, Some(home.path().as_os_str())),
+                ("PATH", Some(home.path().as_os_str())),
+                (env_vars::VP_NODE_VERSION, Some(std::ffi::OsStr::new("24.0.0"))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |env| async move {
                 let config = Config { node_shim_mode: ShimMode::SystemFirst, ..Default::default() };

@@ -1618,7 +1618,11 @@ mod tests {
         use tokio::process::Command;
 
         let temp = tempfile::tempdir().unwrap();
-        let vars = [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)];
+        let vars = [
+            (env_vars::VP_HOME, Some(temp.path())),
+            (env_vars::VP_NPM_VERSION, None),
+            (env_vars::VP_ENV_FORBIDDEN, None),
+        ];
         vp_shared::EnvConfig::with_vars_async(vars, |env| async move {
             // A local npm stand-in exercises activation without downloads or lifecycle scripts.
             let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
@@ -1688,7 +1692,11 @@ touch "$npm_config_prefix/prepared"
 
         let temp = tempfile::tempdir().unwrap();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)],
+            [
+                (env_vars::VP_HOME, Some(temp.path())),
+                (env_vars::VP_NPM_VERSION, None),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
             |env| async move {
                 // A local npm stand-in installs `pkg-a` with `shared`, and `pkg-b` with `shared` and `foreign`.
                 let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
