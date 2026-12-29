@@ -624,9 +624,9 @@ async fn find_system_node_runtime() -> Option<JsRuntime> {
 
 /// Prepare the PATH for the children of a JS command that runs on `runtime`.
 ///
-/// Directories already on PATH keep their order. A system-first npm there also
-/// wins over the npm bundled with a managed `runtime`, as in
-/// `prepend_js_runtime_to_path_env`.
+/// Directories already on PATH keep their order if `runtime` is the first Node.js
+/// there. A system-first npm also wins over the npm bundled with a managed
+/// `runtime`, as in `prepend_js_runtime_to_path_env`.
 async fn prepare_child_path(
     runtime: &JsRuntime,
     project_path: &AbsolutePath,
@@ -652,7 +652,11 @@ async fn prepare_child_path(
             project_path,
         )?;
     } else {
-        env.prepend(runtime.get_bin_prefix(), &["node"], PrependOptions { dedupe_anywhere: true })?;
+        // The bin directory of a managed Node.js can be on PATH behind another `node`.
+        let bin_dir = runtime.get_bin_prefix();
+        let is_first = runtime.is_system()
+            || shim::dispatch::is_first_node(&bin_dir, env.path(), project_path);
+        env.prepend(bin_dir, &["node"], PrependOptions { dedupe_anywhere: is_first })?;
     }
     Ok(env)
 }
@@ -812,6 +816,39 @@ mod tests {
             [entry_point.as_path().as_os_str(), OsStr::new("test"), OsStr::new("run")]
         );
         assert_eq!(cmd.as_std().get_current_dir(), Some(project_path.as_path()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_node_moves_only_ahead_of_another_node() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let [tools, managed, other] = ["tools", "js_runtime/node/22.23.4/bin", "other"]
+            .map(|dir| root.join(dir).as_path().to_path_buf());
+        std::fs::create_dir_all(&tools).unwrap();
+        for dir in [&managed, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("node"), "").unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(dir.join("node"), mode).unwrap();
+        }
+        for (path, expected) in [
+            (vec![&tools, &other], [&managed, &tools, &other]),
+            (vec![&tools, &other, &managed], [&managed, &tools, &other]),
+            (vec![&tools, &managed, &other], [&tools, &managed, &other]),
+        ] {
+            let path = std::env::join_paths(path).unwrap();
+            let vars =
+                [(env_vars::VP_HOME, root.as_path().as_os_str()), ("PATH", path.as_os_str())];
+            vp_shared::EnvConfig::with_vars_async(vars, |_| async {
+                let runtime = JsRuntime::managed(JsRuntimeType::Node, "22.23.4");
+                let env = prepare_child_path(&runtime, &root).await.unwrap();
+                assert_eq!(env.path(), std::env::join_paths(expected).unwrap());
+            })
+            .await;
+        }
     }
 
     #[tokio::test]
