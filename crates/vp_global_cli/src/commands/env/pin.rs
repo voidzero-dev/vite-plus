@@ -895,10 +895,12 @@ async fn pin_package_manager(
     let use_top_level = matches!(target, Some(PinTarget::PackageManager))
         || (target.is_none() && package_json.get("packageManager").is_some());
     let field = if use_top_level { "packageManager" } else { "devEngines.packageManager" };
-    let hash =
-        hash.or_else(|| existing_hash(&package_json, use_top_level, package_manager, &resolved));
+    let hash = hash
+        .or_else(|| existing_hash(&package_json, use_top_level, package_manager, &resolved))
+        .map(vp_pm_cli::semver_integrity_hash)
+        .transpose()?;
     let pinned_version =
-        hash.map_or_else(|| resolved.to_string(), |hash| format!("{resolved}+{hash}"));
+        hash.as_ref().map_or_else(|| resolved.to_string(), |hash| format!("{resolved}+{hash}"));
     let shadowing_top_level =
         if use_top_level { None } else { existing_package_manager_pin(&content, true) };
     let shadowing_top_level = shadowing_top_level.filter(|(name, version)| {
@@ -951,7 +953,7 @@ async fn pin_package_manager(
     if no_install {
         output::note("Package manager will be downloaded on first use.");
     } else if let Err(error) =
-        download_package_manager_for_cwd(root, package_manager, &resolved, hash).await
+        download_package_manager_for_cwd(root, package_manager, &resolved, hash.as_deref()).await
     {
         output::warn(&format!("Failed to download {package_manager} {resolved}: {error}"));
     }
@@ -1416,6 +1418,29 @@ mod tests {
                 assert_eq!(entry["name"], "pnpm");
                 assert_eq!(entry["version"], expected);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn package_manager_pin_with_sri_can_be_read_back() {
+        for manifest in ["{}", r#"{"packageManager":"pnpm@10.17.0"}"#] {
+            let temp_dir = TempDir::new().unwrap();
+            let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+            let path = cwd.join("package.json");
+            tokio::fs::write(&path, manifest).await.unwrap();
+            let pin = |hash| {
+                let pnpm = PackageManagerType::Pnpm;
+                pin_package_manager(&cwd, &cwd, pnpm, "10.18.0", Some(hash), true, true, None)
+            };
+
+            assert!(pin("sha512-!!").await.is_err());
+            assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), manifest);
+
+            pin("sha512-+/8=").await.unwrap();
+            let pinned =
+                vp_pm_cli::resolve_package_manager_from_package_json(&cwd).unwrap().unwrap();
+            assert_eq!(pinned.version, "10.18.0");
+            assert_eq!(pinned.hash.as_deref(), Some("sha512.fbff"));
         }
     }
 
