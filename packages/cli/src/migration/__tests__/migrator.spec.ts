@@ -16472,6 +16472,21 @@ export default { ...options };
           'lint:strict': 'npm run lint -- -c .oxlintrc.json index.js',
         },
       },
+      {
+        name: 'forwarded-args-of-a-shared-task',
+        viteConfig: `const shared = { lint: 'vp lint' };
+export default { run: { tasks: { ...shared } } };
+`,
+        scripts: { 'lint:strict': 'vp run lint -c .oxlintrc.json index.js' },
+      },
+      {
+        name: 'forwarded-args-of-a-task-with-a-common-name',
+        viteConfig: `const tasks = { lint: 'vp lint' };
+const count = (tasks) => tasks.length;
+export default { run: { tasks } };
+`,
+        scripts: { 'lint:strict': 'vp run lint -c .oxlintrc.json index.js' },
+      },
     ];
 
     for (const testCase of cases) {

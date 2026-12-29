@@ -76,19 +76,26 @@ import {
 import type { ConfigFiles } from '../detector.ts';
 import { detectConfigs, detectOxlintConfig } from '../detector.ts';
 import {
+  MAX_STATIC_STRING_LENGTH,
   cleanUpMergedOxcConfigs,
   collectInstalledPackageCounts,
+  collectStaticAstBindings,
+  getStaticPropertyKeyName,
+  getStaticStringValue,
+  getTemplateQuasiText,
   hasDirectVitePlusInstallEntry,
   hasMergedConfigMarker,
   mergedConfigMarker,
   oxlintMigrationMarker,
   planVitestDeclarations,
-  prepareOxlintConfigs,
-  rewriteViteConfigArgs,
-  resolveOxlintConfigExtends,
   prepareOxlintConfigModules,
+  prepareOxlintConfigs,
+  readViteConfigTasks,
+  resolveOxlintConfigExtends,
+  rewriteViteConfigArgs,
   sanitizeMigratedOxlintConfig,
   scriptRulesYamlForPackage,
+  unwrapStaticExpression,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { createMigrationReport } from '../report.ts';
@@ -481,7 +488,6 @@ function matchesJoinedConfigPath(
   return realBaseDir !== baseDir && safeRealpath(combine(realBaseDir)) === targetRealPath;
 }
 
-const MAX_STATIC_STRING_LENGTH = 8192;
 const MAX_LOCAL_IMPORT_DEPTH = 10;
 const LOCAL_MODULE_EXTENSIONS = new Set([
   '.js',
@@ -494,88 +500,6 @@ const LOCAL_MODULE_EXTENSIONS = new Set([
   '.tsx',
 ]);
 const DYNAMIC_PLACEHOLDER = '$__DYNAMIC__';
-
-function unwrapStaticExpression(node: JsonValue | undefined): JsonValue | undefined {
-  let current = node;
-  while (
-    isObjectValue(current) &&
-    (current.type === 'TSAsExpression' ||
-      current.type === 'TSSatisfiesExpression' ||
-      current.type === 'TSNonNullExpression' ||
-      current.type === 'TSTypeAssertion' ||
-      current.type === 'ParenthesizedExpression')
-  ) {
-    current = current.expression;
-  }
-  return current;
-}
-
-function getTemplateQuasiText(quasi: JsonValue | undefined): string | undefined {
-  if (!isObjectValue(quasi) || !isObjectValue(quasi.value)) {
-    return undefined;
-  }
-  if (typeof quasi.value.cooked === 'string') {
-    return quasi.value.cooked;
-  }
-  if (typeof quasi.value.raw === 'string') {
-    return quasi.value.raw;
-  }
-  return undefined;
-}
-
-function getStaticStringValue(
-  node: JsonValue | undefined,
-  stringBindings?: ReadonlyMap<string, string>,
-): string | undefined {
-  const current = unwrapStaticExpression(node);
-  if (!isObjectValue(current)) {
-    return undefined;
-  }
-  if (current.type === 'Literal' && typeof current.value === 'string') {
-    return current.value;
-  }
-  if (current.type === 'Identifier' && typeof current.name === 'string') {
-    return stringBindings?.get(current.name);
-  }
-  if (current.type === 'BinaryExpression' && current.operator === '+') {
-    const left = getStaticStringValue(current.left, stringBindings);
-    if (left === undefined) {
-      return undefined;
-    }
-    const right = getStaticStringValue(current.right, stringBindings);
-    if (right === undefined || left.length + right.length > MAX_STATIC_STRING_LENGTH) {
-      return undefined;
-    }
-    return left + right;
-  }
-  if (
-    current.type === 'TemplateLiteral' &&
-    Array.isArray(current.quasis) &&
-    Array.isArray(current.expressions) &&
-    current.quasis.length === current.expressions.length + 1
-  ) {
-    let result = '';
-    for (let i = 0; i < current.quasis.length; i++) {
-      const quasiText = getTemplateQuasiText(current.quasis[i]);
-      if (quasiText === undefined) {
-        return undefined;
-      }
-      result += quasiText;
-      if (i < current.expressions.length) {
-        const exprValue = getStaticStringValue(current.expressions[i], stringBindings);
-        if (exprValue === undefined) {
-          return undefined;
-        }
-        result += exprValue;
-      }
-      if (result.length > MAX_STATIC_STRING_LENGTH) {
-        return undefined;
-      }
-    }
-    return result;
-  }
-  return undefined;
-}
 
 function isAsciiWhitespaceChar(ch: string | undefined): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
@@ -689,212 +613,6 @@ function hasDynamicBasenameReference(
     return matchesConfigBasename(synthesized.trim(), targetBasename);
   }
   return false;
-}
-
-function collectPatternIdentifierNames(pattern: JsonValue | undefined, out: Set<string>): void {
-  if (!isObjectValue(pattern)) {
-    return;
-  }
-  switch (pattern.type) {
-    case 'Identifier': {
-      if (typeof pattern.name === 'string') {
-        out.add(pattern.name);
-      }
-      return;
-    }
-    case 'AssignmentPattern': {
-      collectPatternIdentifierNames(pattern.left, out);
-      return;
-    }
-    case 'RestElement': {
-      collectPatternIdentifierNames(pattern.argument, out);
-      return;
-    }
-    case 'ArrayPattern': {
-      if (Array.isArray(pattern.elements)) {
-        for (const element of pattern.elements) {
-          collectPatternIdentifierNames(element, out);
-        }
-      }
-      return;
-    }
-    case 'ObjectPattern': {
-      if (Array.isArray(pattern.properties)) {
-        for (const prop of pattern.properties) {
-          if (!isObjectValue(prop)) {
-            continue;
-          }
-          if (prop.type === 'RestElement') {
-            collectPatternIdentifierNames(prop.argument, out);
-          } else if (prop.type === 'Property') {
-            collectPatternIdentifierNames(prop.value, out);
-          }
-        }
-      }
-      return;
-    }
-    case 'VariableDeclaration': {
-      if (Array.isArray(pattern.declarations)) {
-        for (const declarator of pattern.declarations) {
-          if (isObjectValue(declarator)) {
-            collectPatternIdentifierNames(declarator.id, out);
-          }
-        }
-      }
-      return;
-    }
-    default:
-      return;
-  }
-}
-
-function collectStaticStringBindings(rootNode: JsonValue | undefined): Map<string, string> {
-  const candidates: Array<{ name: string; init: JsonValue }> = [];
-  const seenDeclarators = new Set<string>();
-  const disqualified = new Set<string>();
-
-  const visit = (node: JsonValue | undefined): void => {
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        visit(item);
-      }
-      return;
-    }
-    if (!isObjectValue(node)) {
-      return;
-    }
-    switch (node.type) {
-      case 'VariableDeclarator': {
-        if (
-          isObjectValue(node.id) &&
-          node.id.type === 'Identifier' &&
-          typeof node.id.name === 'string'
-        ) {
-          const name = node.id.name;
-          if (seenDeclarators.has(name)) {
-            disqualified.add(name);
-          } else {
-            seenDeclarators.add(name);
-            if (node.init !== undefined && node.init !== null) {
-              candidates.push({ name, init: node.init });
-            } else {
-              disqualified.add(name);
-            }
-          }
-        } else {
-          collectPatternIdentifierNames(node.id, disqualified);
-        }
-        visit(node.init);
-        return;
-      }
-      case 'AssignmentExpression': {
-        collectPatternIdentifierNames(node.left, disqualified);
-        visit(node.left);
-        visit(node.right);
-        return;
-      }
-      case 'UpdateExpression': {
-        collectPatternIdentifierNames(node.argument, disqualified);
-        visit(node.argument);
-        return;
-      }
-      case 'ForInStatement':
-      case 'ForOfStatement': {
-        collectPatternIdentifierNames(node.left, disqualified);
-        visit(node.left);
-        visit(node.right);
-        visit(node.body);
-        return;
-      }
-      case 'FunctionDeclaration':
-      case 'FunctionExpression':
-      case 'ArrowFunctionExpression': {
-        if (
-          isObjectValue(node.id) &&
-          node.id.type === 'Identifier' &&
-          typeof node.id.name === 'string'
-        ) {
-          disqualified.add(node.id.name);
-        }
-        if (Array.isArray(node.params)) {
-          for (const param of node.params) {
-            collectPatternIdentifierNames(param, disqualified);
-            visit(param);
-          }
-        }
-        visit(node.body);
-        return;
-      }
-      case 'CatchClause': {
-        collectPatternIdentifierNames(node.param, disqualified);
-        visit(node.body);
-        return;
-      }
-      case 'ImportDefaultSpecifier':
-      case 'ImportSpecifier':
-      case 'ImportNamespaceSpecifier': {
-        if (
-          isObjectValue(node.local) &&
-          node.local.type === 'Identifier' &&
-          typeof node.local.name === 'string'
-        ) {
-          disqualified.add(node.local.name);
-        }
-        return;
-      }
-      default: {
-        for (const [key, value] of Object.entries(node)) {
-          if (
-            key === 'type' ||
-            key === 'start' ||
-            key === 'end' ||
-            key === 'loc' ||
-            key === 'raw'
-          ) {
-            continue;
-          }
-          visit(value);
-        }
-      }
-    }
-  };
-
-  visit(rootNode);
-
-  const bindings = new Map<string, string>();
-  let changed = true;
-  let passes = 0;
-  while (changed && passes < 8) {
-    changed = false;
-    passes++;
-    for (const candidate of candidates) {
-      if (disqualified.has(candidate.name) || bindings.has(candidate.name)) {
-        continue;
-      }
-      const value = getStaticStringValue(candidate.init, bindings);
-      if (value !== undefined) {
-        bindings.set(candidate.name, value);
-        changed = true;
-      }
-    }
-  }
-  return bindings;
-}
-
-function getStaticPropertyKeyName(prop: JsonObject): string | undefined {
-  if (prop.computed === true) {
-    return undefined;
-  }
-  if (!isObjectValue(prop.key)) {
-    return undefined;
-  }
-  if (prop.key.type === 'Identifier' && typeof prop.key.name === 'string') {
-    return prop.key.name;
-  }
-  if (prop.key.type === 'Literal' && typeof prop.key.value === 'string') {
-    return prop.key.value;
-  }
-  return undefined;
 }
 
 function isTypeOnlyImport(node: JsonObject): boolean {
@@ -1024,7 +742,7 @@ function matchesConfigBasename(specifier: string, targetBaseName: string): boole
 
 interface WorkspaceTaskInfo {
   command: string;
-  cwd?: string;
+  cwd: string | undefined;
 }
 
 interface SpecifierResolvers {
@@ -2130,7 +1848,7 @@ function moduleReferencesJsonFile(
     return source.includes(targetBasename);
   }
   const fileDir = path.dirname(filePath);
-  const stringBindings = collectStaticStringBindings(astNode);
+  const stringBindings = collectStaticAstBindings(astNode).stringBindings;
   const localSpecifiers: Array<string> = [];
   const scanCtx: ModuleScanContext = {
     fileDir,
@@ -3035,11 +2753,10 @@ function evaluateVpRunInvocation(
   for (const { realDir, evalCwd } of targets) {
     const task = scriptContext.tasksByDir.get(realDir)?.get(taskName);
     if (task !== undefined) {
-      const taskCwd = task.cwd ?? evalCwd;
       if (
         scriptReferencesOxcConfig(
           task.command,
-          taskCwd,
+          task.cwd,
           configKey,
           targetRealPath,
           targetBasename,
@@ -4153,182 +3870,6 @@ function collectPackageCommandStrings(pkg: JsonObject): Array<string> {
   return commands;
 }
 
-function getStaticCommandValue(
-  node: JsonValue | undefined,
-  stringBindings: ReadonlyMap<string, string>,
-): string | undefined {
-  const direct = getStaticStringValue(node, stringBindings);
-  if (direct !== undefined) {
-    return direct;
-  }
-  const unwrapped = unwrapStaticExpression(node);
-  if (
-    !isObjectValue(unwrapped) ||
-    unwrapped.type !== 'ArrayExpression' ||
-    !Array.isArray(unwrapped.elements)
-  ) {
-    return undefined;
-  }
-  const parts: Array<string> = [];
-  for (const element of unwrapped.elements) {
-    const value = getStaticStringValue(element, stringBindings);
-    if (value === undefined) {
-      return undefined;
-    }
-    parts.push(value);
-  }
-  return parts.length > 0 ? parts.join(' && ') : undefined;
-}
-
-function findObjectExpressionPropValue(obj: JsonObject, key: string): JsonValue | undefined {
-  if (!Array.isArray(obj.properties)) {
-    return undefined;
-  }
-  for (const prop of obj.properties) {
-    if (isObjectValue(prop) && prop.type === 'Property' && getStaticPropertyKeyName(prop) === key) {
-      return prop.value;
-    }
-  }
-  return undefined;
-}
-
-function extractViteConfigTasks(
-  viteConfigPath: string,
-  dir: string,
-): Map<string, WorkspaceTaskInfo> {
-  const tasks = new Map<string, WorkspaceTaskInfo>();
-  let source: string;
-  try {
-    source = fs.readFileSync(viteConfigPath, 'utf8');
-  } catch {
-    return tasks;
-  }
-  if (!source.includes('tasks')) {
-    return tasks;
-  }
-  let astNode: JsonValue | undefined;
-  try {
-    const analysis = parseJsonValue(analyzeMigrationSource(viteConfigPath, source));
-    astNode =
-      isObjectValue(analysis) && isObjectValue(analysis.ast) ? analysis.ast.node : undefined;
-  } catch {
-    return tasks;
-  }
-  const stringBindings = collectStaticStringBindings(astNode);
-  const objectBindings = new Map<string, JsonObject>();
-  const duplicateObjects = new Set<string>();
-  const collectObjectBindings = (node: JsonValue | undefined): void => {
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        collectObjectBindings(item);
-      }
-      return;
-    }
-    if (!isObjectValue(node)) {
-      return;
-    }
-    if (
-      node.type === 'VariableDeclarator' &&
-      isObjectValue(node.id) &&
-      node.id.type === 'Identifier' &&
-      typeof node.id.name === 'string'
-    ) {
-      const name = node.id.name;
-      const init = unwrapStaticExpression(node.init);
-      if (isObjectValue(init) && init.type === 'ObjectExpression') {
-        if (objectBindings.has(name) || duplicateObjects.has(name)) {
-          objectBindings.delete(name);
-          duplicateObjects.add(name);
-        } else {
-          objectBindings.set(name, init);
-        }
-      }
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'raw') {
-        continue;
-      }
-      collectObjectBindings(value);
-    }
-  };
-  collectObjectBindings(astNode);
-
-  const resolveObjectExpr = (node: JsonValue | undefined): JsonObject | undefined => {
-    const unwrapped = unwrapStaticExpression(node);
-    if (!isObjectValue(unwrapped)) {
-      return undefined;
-    }
-    if (unwrapped.type === 'ObjectExpression') {
-      return unwrapped;
-    }
-    if (unwrapped.type === 'Identifier' && typeof unwrapped.name === 'string') {
-      return objectBindings.get(unwrapped.name);
-    }
-    return undefined;
-  };
-
-  const visit = (node: JsonValue | undefined): void => {
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        visit(item);
-      }
-      return;
-    }
-    if (!isObjectValue(node)) {
-      return;
-    }
-    if (node.type === 'ObjectExpression') {
-      const runObj = resolveObjectExpr(findObjectExpressionPropValue(node, 'run'));
-      const tasksObj = runObj
-        ? resolveObjectExpr(findObjectExpressionPropValue(runObj, 'tasks'))
-        : undefined;
-      if (tasksObj && Array.isArray(tasksObj.properties)) {
-        for (const prop of tasksObj.properties) {
-          if (!isObjectValue(prop) || prop.type !== 'Property') {
-            continue;
-          }
-          const taskName = getStaticPropertyKeyName(prop);
-          if (!taskName) {
-            continue;
-          }
-          const directCommand = getStaticCommandValue(prop.value, stringBindings);
-          if (directCommand !== undefined) {
-            tasks.set(taskName, { command: directCommand });
-            continue;
-          }
-          const taskObj = resolveObjectExpr(prop.value);
-          if (!taskObj) {
-            continue;
-          }
-          const command = getStaticCommandValue(
-            findObjectExpressionPropValue(taskObj, 'command'),
-            stringBindings,
-          );
-          if (command === undefined) {
-            continue;
-          }
-          const cwdStr = getStaticStringValue(
-            findObjectExpressionPropValue(taskObj, 'cwd'),
-            stringBindings,
-          );
-          const cwd =
-            cwdStr !== undefined ? path.resolve(dir, cwdStr.replaceAll('\\', '/')) : undefined;
-          tasks.set(taskName, cwd !== undefined ? { command, cwd } : { command });
-        }
-      }
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'raw') {
-        continue;
-      }
-      visit(value);
-    }
-  };
-
-  visit(astNode);
-  return tasks;
-}
-
 function buildWorkspaceScriptContext(
   workspaceDirs: ReadonlyArray<string>,
   workspaceRootDir: string,
@@ -4380,7 +3921,11 @@ function buildWorkspaceScriptContext(
       if (!fs.existsSync(configPath)) {
         continue;
       }
-      const extracted = extractViteConfigTasks(configPath, dir);
+      const extracted = new Map(
+        readViteConfigTasks(configPath, dir).flatMap(({ name, ...task }) =>
+          name ? [[name, task] as const] : [],
+        ),
+      );
       if (extracted.size > 0) {
         const existing = tasksByDir.get(realDir);
         if (existing) {
