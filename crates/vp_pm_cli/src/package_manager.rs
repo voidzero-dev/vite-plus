@@ -571,8 +571,8 @@ fn version_from_package_json(
     Version::parse(&manifest.version).ok()
 }
 
-/// Run a package manager only to read its version, which must not change the project.
-pub(crate) async fn query_version(command: &mut tokio::process::Command) -> io::Result<Output> {
+/// Run a tool only to read its version, which must not change the project.
+pub async fn query_version(command: &mut tokio::process::Command) -> io::Result<Output> {
     command
         .arg("--version")
         // User preloads can print to stdout; only the actual command should run them.
