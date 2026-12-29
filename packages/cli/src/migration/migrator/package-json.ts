@@ -12,12 +12,12 @@ import {
   VITEST_DIRECT_USAGE_EXCLUDED,
   alignVitestEcosystemPackages,
   ensurePnpmVitestVitePeer,
-  getAlignedVitestEcosystemDependencySpec,
   getCatalogDependencySpec,
   hasNuxtTestUtilsDependency,
   managedOverridePackages,
   normalizeVitestPeerCatalogSpec,
   pruneLegacyWrapperAliases,
+  reconcileOptInBrowserProviders,
   removeManagedVitestEntry,
   rewriteCoreScriptsObject,
   scriptRulesYamlForPackage,
@@ -26,16 +26,11 @@ import {
 } from '../migrator.ts';
 import type { DependencyBag, KeptOxcTools, PackageJsonDependencyField } from './shared.ts';
 import {
-  BROWSER_PROVIDER_PEER_DEPS,
-  hasProviderPeerDependency,
-  resolveProviderPeerSpec,
-  OPT_IN_BROWSER_PROVIDERS,
   OXLINT_PLUGINS_PACKAGE,
   packageOwnsOxlintApi,
   removeBundledDevDependencies,
   rewriteScriptMap,
   VITEST_BROWSER_DEP_NAMES,
-  VITEST_IS_MANAGED_OVERRIDE,
 } from './shared.ts';
 
 interface PackageJsonRewriteOptions {
@@ -211,62 +206,13 @@ export function rewritePackageJson(
   ) {
     needVitePlus = true;
   }
-  // Official opt-in providers remain project dependencies. Align their versions
-  // with bundled Vitest and ensure the framework peer required by each shim.
-  // Community providers are excluded from this list.
-  let usesAnyOptInProvider = false;
-  for (const provider of OPT_IN_BROWSER_PROVIDERS) {
-    const usesProvider =
-      providerSourceModes?.[provider] ||
-      dependencyGroups.some(({ dependencies }) => dependencies?.[provider] !== undefined);
-    if (!usesProvider) {
-      continue;
-    }
-    usesAnyOptInProvider = true;
-    // The provider must be INSTALLED (in deps/devDeps/optionalDeps, not merely a
-    // peer) for the rewritten `vite-plus/test/browser-<provider>` import to
-    // resolve. Normalize an existing install-group declaration to the bundled
-    // vitest version in place (the override loop above no longer pins it);
-    // otherwise — a source-only or peer-only user — inject it into devDeps.
-    const installGroupEntry = dependencyGroups.find(
-      ({ dependencyField, dependencies }) =>
-        dependencyField !== 'peerDependencies' && dependencies?.[provider] !== undefined,
-    );
-    if (installGroupEntry?.dependencies) {
-      if (VITEST_IS_MANAGED_OVERRIDE) {
-        // When the workspace catalog is gaining this provider (another package
-        // uses it source-only), reference the catalog entry — excluding standalone
-        // bun, which has no catalog — instead of pinning a concrete version that
-        // would leave the entry unused. Otherwise align it normally. See #2005.
-        installGroupEntry.dependencies[provider] = getAlignedVitestEcosystemDependencySpec(
-          installGroupEntry.dependencies[provider],
-          provider,
-          installGroupEntry.dependencyField,
-          packageManager,
-          catalogAdditions.has(provider)
-            ? supportCatalog && packageManager !== PackageManager.bun
-            : supportCatalog,
-          catalogDependencyResolver,
-        );
-      }
-    } else {
-      pkg.devDependencies ??= {};
-      pkg.devDependencies[provider] = getCatalogDependencySpec(
-        undefined,
-        VITEST_VERSION,
-        supportCatalog && packageManager !== PackageManager.bun,
-        { preferredCatalogSpec: catalogDependencyResolver?.preferredCatalogSpec },
-      );
-    }
-    const peer = BROWSER_PROVIDER_PEER_DEPS[provider];
-    if (!hasProviderPeerDependency(pkg, peer)) {
-      pkg.devDependencies ??= {};
-      pkg.devDependencies[peer] = resolveProviderPeerSpec(
-        peer,
-        supportCatalog,
-        catalogDependencyResolver,
-      );
-    }
+  const usesAnyOptInProvider = reconcileOptInBrowserProviders(pkg, providerSourceModes, {
+    packageManager,
+    supportCatalog,
+    catalogDependencyResolver,
+    catalogAdditions,
+  });
+  if (usesAnyOptInProvider) {
     needVitePlus = true;
   }
   // An opt-in browser provider drags in its OWN `@vitest/browser → @vitest/mocker`
