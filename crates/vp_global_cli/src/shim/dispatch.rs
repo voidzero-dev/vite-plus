@@ -13,7 +13,7 @@ use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 
 use super::{
     cache::{self, ResolveCache, ResolveCacheEntry},
-    exec, is_core_shim_tool, npm_launcher,
+    exec, global_install_tip, is_core_shim_tool, npm_launcher,
 };
 use crate::{
     commands::{
@@ -45,7 +45,7 @@ struct NpmGlobalCommand {
 const NPM_VALUE_FLAGS: &[&str] = &["--registry", "--tag", "--cache", "--tmp"];
 
 /// Install subcommands recognized by npm.
-const NPM_INSTALL_SUBCOMMANDS: &[&str] = &["install", "i", "add"];
+pub(super) const NPM_INSTALL_SUBCOMMANDS: &[&str] = &["install", "i", "add"];
 
 /// Uninstall subcommands recognized by npm.
 const NPM_UNINSTALL_SUBCOMMANDS: &[&str] = &["uninstall", "un", "remove", "rm"];
@@ -153,7 +153,7 @@ fn is_local_path(spec: &str) -> bool {
             && (spec.as_bytes()[2] == b'\\' || spec.as_bytes()[2] == b'/'))
 }
 
-fn resolve_package_name(spec: &str) -> Option<String> {
+pub(super) fn resolve_package_name(spec: &str) -> Option<String> {
     // Local path — read package.json to get the actual name
     if is_local_path(spec) {
         let pkg_json_path = current_dir().ok()?.join(spec).join("package.json");
@@ -508,13 +508,24 @@ fn npm_bin_link_targets(
     }
 }
 
-/// The path that a `.cmd` wrapper from [`create_bin_link`] launches.
+/// The target of a regular npm link or a repaired script wrapper.
 #[cfg(windows)]
-pub(crate) fn npm_wrapper_source(content: &str) -> Option<&str> {
+pub(crate) fn npm_wrapper_source(content: &str) -> Option<String> {
     let mut lines = content.lines();
-    match (lines.next(), lines.next(), lines.next(), lines.next()) {
-        (Some("@echo off"), Some(line), Some("exit /b %ERRORLEVEL%"), None) => {
-            line.strip_prefix('"')?.strip_suffix("\" %*")
+    if lines.next()? != "@echo off" || lines.next_back()? != "exit /b %ERRORLEVEL%" {
+        return None;
+    }
+    let command = lines.next_back()?.strip_suffix("\" %*")?;
+    match lines.next() {
+        None => command.strip_prefix('"').map(str::to_owned),
+        Some("setlocal DisableDelayedExpansion") => {
+            // The script follows the interpreter arguments. Older repaired
+            // wrappers used _node for the program.
+            let argv = command
+                .strip_prefix("\"%_prog%\" ")
+                .or_else(|| command.strip_prefix("\"%_node%\" "))?;
+            let (_, source) = argv.rsplit_once('"')?;
+            Some(source.replace("%%", "%"))
         }
         _ => None,
     }
@@ -559,48 +570,24 @@ pub(crate) fn create_bin_link(
         output::error(&error.to_string());
         return;
     }
-    let mut linked = false;
 
     #[cfg(unix)]
-    {
+    let linked = {
         let link_path = bin_dir.join(bin_name);
         if std::os::unix::fs::symlink(source_path.as_path(), link_path.as_path()).is_ok() {
             output::raw(&vt_str::format!(
                 "Linked '{bin_name}' to {}",
                 link_path.as_path().display()
             ));
-            linked = true;
+            true
         } else {
             output::error(&vt_str::format!("Failed to create link for '{bin_name}'"));
+            false
         }
-    }
+    };
 
     #[cfg(windows)]
-    {
-        // npm-installed packages use .cmd wrappers pointing to npm's generated script.
-        // Unlike vp-installed packages, these don't have PackageMetadata, so the
-        // trampoline approach won't work (dispatch_package_binary would fail).
-        let cmd_path = bin_dir.join(vt_str::format!("{bin_name}.cmd"));
-        let wrapper_content = vt_str::format!(
-            "@echo off\r\n\"{source}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
-            source = source_path.as_path().display()
-        );
-        if std::fs::write(cmd_path.as_path(), &*wrapper_content).is_ok() {
-            output::raw(&vt_str::format!(
-                "Linked '{bin_name}' to {}",
-                cmd_path.as_path().display()
-            ));
-            linked = true;
-        } else {
-            output::error(&vt_str::format!("Failed to create link for '{bin_name}'"));
-        }
-
-        // Also create shell script for Git Bash
-        let sh_path = bin_dir.join(bin_name);
-        let sh_content =
-            format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", source_path.as_path().display());
-        let _ = std::fs::write(sh_path.as_path(), sh_content);
-    }
+    let linked = write_npm_bin_wrappers(bin_dir, bin_name, source_path, None);
 
     // Record the link in BinConfig so we can identify it during uninstall
     if linked {
@@ -611,6 +598,166 @@ pub(crate) fn create_bin_link(
         )
         .save_sync();
     }
+}
+
+#[cfg(windows)]
+struct NpmInterpreter {
+    assignments: Vec<String>,
+    program: String,
+    args: Vec<String>,
+}
+
+/// Parse the program and arguments without evaluating the shebang as shell
+/// code. Only JavaScript entry points can reach here with no shebang.
+#[cfg(windows)]
+fn npm_interpreter(shebang: &str) -> Option<NpmInterpreter> {
+    let mut assignments = Vec::new();
+    if shebang.is_empty() {
+        return Some(NpmInterpreter { assignments, program: "node".into(), args: Vec::new() });
+    }
+    if shebang.contains(['\0', '\r', '\n']) {
+        return None;
+    }
+    let words = shell_words::split(shebang.strip_prefix("#!")?).ok()?;
+    let mut words = words.into_iter().peekable();
+    let mut program = words.next()?;
+    if program.rsplit('/').next()? == "env" {
+        words.next_if(|word| word == "-S");
+        program = words.next()?;
+        // env [-S] [NAME=value ...] program [args ...]. Only consume
+        // assignments before the program, never flags like --import=file.
+        while let Some((name, _)) = program.split_once('=') {
+            let mut bytes = name.bytes();
+            if !matches!(bytes.next()?, b'a'..=b'z' | b'A'..=b'Z' | b'_')
+                || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return None;
+            }
+            assignments.push(program);
+            program = words.next()?;
+        }
+    }
+    // A POSIX path such as /bin/sh names sh.exe on Windows. Only a plain
+    // executable name may be interpolated into the batch file.
+    let name = program.rsplit('/').next()?;
+    let name = match name.rsplit_once('.') {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("exe") => stem,
+        _ => name,
+    };
+    if name.contains('*') || validate_bin_name(name).is_err() {
+        return None;
+    }
+    Some(NpmInterpreter { assignments, program: name.to_owned(), args: words.collect() })
+}
+
+/// SET takes a raw string, not a Windows argv argument. Escape cmd.exe
+/// metacharacters even inside values containing literal double quotes.
+#[cfg(windows)]
+fn npm_cmd_set(assignment: &str) -> String {
+    let mut line = String::from("set ");
+    for c in assignment.chars() {
+        match c {
+            '%' => line.push('%'),
+            '^' | '"' | '&' | '|' | '<' | '>' | '(' | ')' => line.push('^'),
+            _ => {}
+        }
+        line.push(c);
+    }
+    line.push_str("\r\n");
+    line
+}
+
+/// Quote a literal argument for cmd.exe (delayed expansion disabled) and
+/// the Windows argv parser. Double percent signs and embedded quotes,
+/// and double runs of backslashes immediately before a quote.
+#[cfg(windows)]
+fn npm_cmd_arg(arg: &str) -> String {
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        match c {
+            '%' => quoted.push('%'),
+            '"' => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes));
+                quoted.push('"');
+            }
+            _ => {}
+        }
+        quoted.push(c);
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+    }
+    quoted.extend(std::iter::repeat_n('\\', backslashes));
+    quoted.push('"');
+    quoted
+}
+
+/// npm-installed packages have no PackageMetadata for the trampoline to dispatch.
+/// Normally we forward to npm's launcher. If it was removed, look for the
+/// script's interpreter in the original npm prefix before falling back to PATH.
+#[cfg(windows)]
+fn write_npm_bin_wrappers(
+    bin_dir: &AbsolutePath,
+    bin_name: &str,
+    source_path: &AbsolutePath,
+    script: Option<(&AbsolutePath, &str)>,
+) -> bool {
+    use crate::commands::env::setup::escape_posix_double_quoted_string;
+
+    let cmd_path = bin_dir.join(vt_str::format!("{bin_name}.cmd"));
+    let source = source_path.as_path().to_string_lossy();
+    let direct_sh = || vt_str::format!("#!/bin/sh\nexec {} \"$@\"\n", shell_words::quote(&source));
+    let (cmd, sh) = if let Some((prefix, shebang)) = script {
+        let Some(NpmInterpreter { assignments, program, args }) = npm_interpreter(shebang) else {
+            output::error(&vt_str::format!("Invalid interpreter for '{bin_name}'"));
+            return false;
+        };
+        let exe = prefix.join(vt_str::format!("{program}.exe"));
+        let exe = exe.as_path().to_string_lossy();
+        let cmd_env: String = assignments.iter().map(|var| npm_cmd_set(var)).collect();
+        let argv = args.iter().map(String::as_str).chain([source.as_ref()]);
+        let cmd_args = argv.clone().map(npm_cmd_arg).collect::<Vec<_>>().join(" ");
+        // Git Bash can execute a script via its own shebang. Don't give a
+        // .js file directly to cmd.exe, which would use its file association.
+        let sh = if program.eq_ignore_ascii_case("node") {
+            let mut sh_env = String::new();
+            if !assignments.is_empty() {
+                sh_env.push_str("export ");
+                sh_env.push_str(&shell_words::join(&assignments));
+                sh_env.push('\n');
+            }
+            let sh_args = shell_words::join(argv);
+            vt_str::format!(
+                "#!/bin/sh\n\
+                 {sh_env}if [ -x \"{node}\" ]; then exec \"{node}\" {sh_args} \"$@\"; fi\n\
+                 exec node {sh_args} \"$@\"\n",
+                node = escape_posix_double_quoted_string(&exe),
+            )
+        } else {
+            direct_sh()
+        };
+        (
+            vt_str::format!(
+                "@echo off\r\n\
+                 setlocal DisableDelayedExpansion\r\n\
+                 {cmd_env}set \"_prog={exe}\"\r\n\
+                 if not exist \"%_prog%\" set \"_prog={program}\"\r\n\
+                 if \"%_prog%\"==\"{program}\" set \"PATHEXT=%PATHEXT:;.JS;=;%\"\r\n\
+                 \"%_prog%\" {cmd_args} %*\r\n\
+                 exit /b %ERRORLEVEL%\r\n",
+                exe = exe.replace('%', "%%"),
+            ),
+            sh,
+        )
+    } else {
+        (vt_str::format!("@echo off\r\n\"{source}\" %*\r\nexit /b %ERRORLEVEL%\r\n"), direct_sh())
+    };
+    if std::fs::write(&cmd_path, &*cmd).is_err() {
+        output::error(&vt_str::format!("Failed to create link for '{bin_name}'"));
+        return false;
+    }
+    let _ = std::fs::write(bin_dir.join(bin_name), &*sh);
+    output::raw(&vt_str::format!("Linked '{bin_name}' to {}", cmd_path.as_path().display()));
+    true
 }
 
 /// Deduplicate missing_bins by bin_name, keeping the last entry (npm's "last writer wins").
@@ -704,11 +851,15 @@ fn remove_npm_global_uninstall_links(
             let link_path = bin_dir.join(bin_name);
 
             // On Unix, exists() follows the symlink — if target is gone, it returns false.
-            // On Windows, the shim files are regular files that always "exist",
-            // so we always fall through to the repair check below.
             #[cfg(unix)]
             if link_path.as_path().exists() {
                 // Target still accessible — nothing to repair
+                continue;
+            }
+            // Windows wrappers are regular files. Check the target they invoke.
+            #[cfg(windows)]
+            if npm_bin_link_command(&bin_dir, bin_name).is_some_and(|path| path.as_path().is_file())
+            {
                 continue;
             }
 
@@ -731,20 +882,26 @@ fn remove_npm_global_uninstall_links(
                 continue;
             };
             let source_path = node_modules_dir.join(&bin.path);
-            if source_path.as_path().exists() {
-                let _ = std::fs::remove_file(link_path.as_path());
-                #[cfg(windows)]
-                {
-                    let cmd_path = bin_dir.join(vt_str::format!("{bin_name}.cmd"));
-                    let _ = std::fs::remove_file(cmd_path.as_path());
-                }
-                create_bin_link(
-                    &bin_dir,
-                    bin_name,
-                    &source_path,
-                    surviving_pkg,
-                    &config.node_version,
-                );
+            if !source_path.as_path().exists() {
+                continue;
+            }
+            #[cfg(windows)]
+            let mut header = [0; 8192];
+            #[cfg(windows)]
+            let Ok((is_js, shebang)) =
+                crate::commands::global::install::inspect_binary(&source_path, &mut header)
+            else {
+                continue;
+            };
+            let _ = std::fs::remove_file(link_path.as_path());
+            #[cfg(unix)]
+            create_bin_link(&bin_dir, bin_name, &source_path, surviving_pkg, &config.node_version);
+            #[cfg(windows)]
+            {
+                let cmd_path = bin_dir.join(vt_str::format!("{bin_name}.cmd"));
+                let _ = std::fs::remove_file(cmd_path.as_path());
+                let script = (is_js || !shebang.is_empty()).then_some((npm_prefix, shebang));
+                write_npm_bin_wrappers(&bin_dir, bin_name, &source_path, script);
             }
         }
     }
@@ -1217,6 +1374,8 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
             set_active_node(&version, "system PATH");
         }
     }
+
+    global_install_tip::print(tool, args);
 
     // For npm install/uninstall -g, use spawn+wait so we can post-check/cleanup binaries
     if tool == "npm" {
@@ -2574,6 +2733,63 @@ mod tests {
             assert!(npm_bin_link_targets(&bin_dir, "test-cli", &new_source));
             assert_eq!(std::fs::read(BinConfig::path("test-cli").unwrap()).unwrap(), metadata);
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_npm_interpreter() {
+        for (shebang, program, args) in [
+            ("", "node", vec![]),
+            ("#!/usr/bin/env node", "node", vec![]),
+            ("#!/usr/bin/node --no-warnings", "node", vec!["--no-warnings"]),
+            ("#!/usr/bin/env -S node --import './a b.mjs'", "node", vec!["--import", "./a b.mjs"]),
+            ("#!/usr/bin/env bun", "bun", vec![]),
+            ("#!/bin/sh -e", "sh", vec!["-e"]),
+            ("#!/usr/bin/env deno.EXE run ./node", "deno", vec!["run", "./node"]),
+        ] {
+            let parsed = npm_interpreter(shebang).unwrap();
+            assert!(parsed.assignments.is_empty(), "{shebang}");
+            assert_eq!(parsed.program, program, "{shebang}");
+            assert_eq!(parsed.args, args, "{shebang}");
+        }
+        assert!(npm_interpreter("#!/usr/bin/env node --import 'unfinished").is_none());
+        assert!(npm_interpreter("#!/usr/bin/env %PATH%").is_none());
+        assert!(npm_interpreter("#!/usr/bin/env *").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_npm_interpreter_env_assignments() {
+        let parsed = npm_interpreter("#!/usr/bin/env -S NODE_NO_WARNINGS=1 node").unwrap();
+        assert_eq!(parsed.assignments, ["NODE_NO_WARNINGS=1"]);
+        assert_eq!(parsed.program, "node");
+        assert!(parsed.args.is_empty());
+
+        let parsed = npm_interpreter("#!/usr/bin/env A=1 _B2='a b=c' bun --preload=hook").unwrap();
+        assert_eq!(parsed.assignments, ["A=1", "_B2=a b=c"]);
+        assert_eq!(parsed.program, "bun");
+        assert_eq!(parsed.args, ["--preload=hook"]);
+
+        assert!(npm_interpreter("#!/usr/bin/env -S A=1").is_none());
+        assert!(npm_interpreter("#!/usr/bin/env -S =1 node").is_none());
+        assert!(npm_interpreter("#!/usr/bin/env -S A&B=1 node").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_npm_wrapper_source_with_legacy_node_variable() {
+        let wrapper = "@echo off\r\nsetlocal DisableDelayedExpansion\r\n\
+                       set \"_node=node\"\r\n\
+                       \"%_node%\" \"--no-warnings\" \"C:\\tools\\cli.js\" %*\r\n\
+                       exit /b %ERRORLEVEL%\r\n";
+        assert_eq!(npm_wrapper_source(wrapper).as_deref(), Some(r"C:\tools\cli.js"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_npm_cmd_arg() {
+        assert_eq!(npm_cmd_arg(""), "\"\"");
+        assert_eq!(npm_cmd_arg("a\"b %PATH% & c\\"), "\"a\"\"b %%PATH%% & c\\\\\"");
     }
 
     #[test]

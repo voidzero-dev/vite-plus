@@ -18,6 +18,7 @@ name = "create_generator_yarn_no_catalog"
 vp = "local"
 local-registry = true
 unset-env = ["VP_SKIP_INSTALL", "CI"]
+env = { YARN_NPM_MINIMAL_AGE_GATE = "0" }
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "yarn@4.18.1"], snapshot = false },
   { argv = ["vp", "create", "vite:generator", "--no-interactive", "--directory", "tools/my-generator", "--no-agent", "--no-editor"], snapshot = false, timeout = 120000 },

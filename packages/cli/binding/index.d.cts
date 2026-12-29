@@ -3054,7 +3054,7 @@ export interface BindingGeneratedCodeOptions {
 export type BindingHmrUpdate =
   | {
       type: 'Changed';
-      changedIds: Array<string> /** Every module stamped at `gen`. A client drops its factory of each one. */;
+      changedIds: Array<string>; /** Every module stamped at `gen`. A client drops its factory of each one. */
       staleIds: Array<string>;
       gen: number;
     }

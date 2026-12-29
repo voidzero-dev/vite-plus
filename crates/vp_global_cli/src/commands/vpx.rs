@@ -5,7 +5,8 @@
 //! 1. Local `node_modules/.bin` (walk up from cwd)
 //! 2. Global vp packages (installed via `vp install -g`)
 //! 3. System PATH (excluding vite-plus bin directory)
-//! 4. Remote download via `vp dlx`
+//! 4. Remote download via `vp dlx`; in a terminal, `vpx` asks first (see
+//!    [`super::vpx_download`])
 //!
 //! An explicit path (`vpx ./tools/deploy.sh`) names its own program, so it skips the
 //! lookups by name: a file runs, and a package directory goes to `vp dlx`.
@@ -16,7 +17,7 @@
 use vp_shared::{PrependOptions, ToolPathEnv, exit_code_from_status, output};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
-use super::vpx_script;
+use super::{vpx_download, vpx_script};
 use crate::{commands::env::config, shim::dispatch};
 
 /// Parsed vpx flags.
@@ -28,6 +29,8 @@ pub struct VpxFlags {
     pub shell_mode: bool,
     /// Suppress output (-s/--silent)
     pub silent: bool,
+    /// Download without asking (-y/--yes)
+    pub yes: bool,
     /// tsconfig for script mode (--tsconfig)
     pub tsconfig: Option<String>,
     /// Show help (-h/--help)
@@ -52,11 +55,14 @@ Options:
   -p, --package <NAME>  Package(s) to install if not found locally
   -c, --shell-mode      Execute the command within a shell environment
   -s, --silent          Suppress all output except the command's output
+  -y, --yes             Download a package that is not installed without asking
       --tsconfig <PATH> tsconfig.json to use when running a script
   -v, --version         Print the Vite+ version
   -h, --help            Print help
 
 Before a script, --watch reruns it when a file it uses changes (see `vpx --watch --help`).
+
+In a terminal, vpx asks before it downloads a package that is not installed.
 
 Examples:
   vpx eslint .                           # Run local eslint (or download)
@@ -208,6 +214,17 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
             };
             let cmd_args: Vec<String> = positional[1..].to_vec();
             return crate::shim::exec::exec_tool(&path_bin, &cmd_args, child_env);
+        }
+
+        if !flags.yes {
+            match vpx_download::confirm(cwd, cmd_spec).await {
+                Ok(true) => {}
+                Ok(false) => return 1,
+                Err(e) => {
+                    output::error(&format!("vpx: {e}"));
+                    return 1;
+                }
+            }
         }
     }
 
@@ -382,7 +399,7 @@ fn prepend_node_modules_bin_to_path(
 
     // Prepend in reverse order so the nearest (deepest) directory ends up first
     for dir in bin_dirs.iter().rev() {
-        env.prepend(dir, &[], PrependOptions { dedupe_anywhere: true })?;
+        env.prepend(dir, &[], PrependOptions::default())?;
     }
     Ok(())
 }
@@ -499,6 +516,9 @@ pub fn parse_vpx_args(args: &[String]) -> (VpxFlags, Vec<String>) {
             }
             "-s" | "--silent" => {
                 flags.silent = true;
+            }
+            "-y" | "--yes" => {
+                flags.yes = true;
             }
             // Without a value, `--tsconfig` stays positional, where script detection
             // reports the missing path as it does after Node.js options.
@@ -690,6 +710,20 @@ mod tests {
         let (flags, positional) = parse_vpx_args(&args);
         assert!(flags.silent);
         assert_eq!(positional, vec!["create-vue", "my-app"]);
+    }
+
+    #[test]
+    fn test_parse_vpx_args_yes() {
+        for flag in ["-y", "--yes"] {
+            let (flags, positional) = parse_vpx_args(&[flag.into(), "create-vue".into()]);
+            assert!(flags.yes, "{flag}");
+            assert_eq!(positional, vec!["create-vue"]);
+        }
+        // After the package, `--yes` belongs to its command.
+        let args: Vec<String> = vec!["create-vue".into(), "--yes".into()];
+        let (flags, positional) = parse_vpx_args(&args);
+        assert!(!flags.yes);
+        assert_eq!(positional, args);
     }
 
     #[test]

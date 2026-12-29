@@ -758,7 +758,7 @@ pub fn get_package_manager_type_and_version(
     }
 
     // check devEngines.packageManager field in package.json (see rfcs/dev-engines.md)
-    if let Some((package_manager_type, version_req)) =
+    if let Some((package_manager_type, version_req, hash)) =
         get_package_manager_from_dev_engines(workspace_root)?
     {
         // an absent version means any version satisfies (devEngines spec)
@@ -766,7 +766,7 @@ pub fn get_package_manager_type_and_version(
         return Ok((
             package_manager_type,
             version_req,
-            None,
+            hash,
             PackageManagerSource::DevEnginesPackageManager,
         ));
     }
@@ -878,7 +878,7 @@ pub fn resolve_package_manager_from_package_json(
     }
 
     // Fall back to devEngines.packageManager (see rfcs/dev-engines.md)
-    let Some((package_manager_type, version_req)) =
+    let Some((package_manager_type, version_req, hash)) =
         get_package_manager_from_dev_engines(&workspace_root)?
     else {
         return Ok(None);
@@ -903,7 +903,7 @@ pub fn resolve_package_manager_from_package_json(
     Ok(Some(PackageManagerResolution {
         package_manager_type,
         version,
-        hash: None,
+        hash,
         source: "devEngines.packageManager".into(),
         source_path: package_json_path.to_absolute_path_buf(),
         project_root: workspace_root.path.to_absolute_path_buf(),
@@ -949,14 +949,14 @@ pub fn resolve_environment_package_manager_spec(
         }));
     }
 
-    if let Some((package_manager_type, version_req)) =
+    if let Some((package_manager_type, version_req, hash)) =
         get_package_manager_from_dev_engines(&workspace_root)?
     {
         let version_req = version_req.unwrap_or_else(|| "*".into());
         return Ok(Some(EnvironmentPackageManagerResolution {
             package_manager_type,
             version: version_req,
-            hash: None,
+            hash,
             source: "devEngines.packageManager".into(),
             source_path: Some(workspace_root.path.join("package.json").to_absolute_path_buf()),
             project_root: Some(workspace_root.path.to_absolute_path_buf()),
@@ -1163,12 +1163,13 @@ fn read_dev_engines_package_manager(
 /// `ignore`/`warn` fall through to lockfile detection, `error` (the default) and
 /// `download` fail with a clear message. See rfcs/dev-engines.md.
 ///
-/// Returns the package manager type and the version requirement (`None` means
-/// any version satisfies). A pnpm range narrows to the version that pnpm switches
-/// to (see [`pnpm_switch::locked_range_version`]), so every caller launches that version.
+/// Returns the package manager type, the version requirement (`None` means any
+/// version satisfies), and the integrity hash of an exact version. A pnpm range
+/// narrows to the version that pnpm switches to (see
+/// [`pnpm_switch::locked_range_version`]), so every caller launches that version.
 fn get_package_manager_from_dev_engines(
     workspace_root: &WorkspaceRoot,
-) -> Result<Option<(PackageManagerType, Option<Str>)>, Error> {
+) -> Result<Option<(PackageManagerType, Option<Str>, Option<Str>)>, Error> {
     let Some(field) = read_dev_engines_package_manager(workspace_root) else {
         return Ok(None);
     };
@@ -1201,7 +1202,15 @@ fn get_package_manager_from_dev_engines(
             ),
             req => req,
         };
-        return Ok(Some((package_manager_type, version_req)));
+        // As in the `packageManager` field, an exact version can carry an integrity hash.
+        let (version_req, hash) = match version_req {
+            Some(req) if Version::parse(&req).is_ok() => match req.split_once('+') {
+                Some((version, hash)) => (Some(version.into()), Some(hash.into())),
+                None => (Some(req), None),
+            },
+            req => (req, None),
+        };
+        return Ok(Some((package_manager_type, version_req, hash)));
     }
 
     // No supported entry: the effective onFail of the last entry decides
@@ -4559,6 +4568,30 @@ mod tests {
         assert_eq!(resolution.version, "9.15.0");
         assert!(resolution.hash.is_none());
         assert_eq!(resolution.source, "devEngines.packageManager");
+    }
+
+    #[test]
+    fn test_dev_engines_exact_version_with_integrity_hash() {
+        let temp_dir = create_temp_dir();
+        let temp_dir_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        let package_content = r#"{
+            "name": "test-package",
+            "devEngines": {"packageManager": {"name": "pnpm", "version": "9.15.0+sha512.abc123"}}
+        }"#;
+        create_package_json(&temp_dir_path, package_content);
+        let expected = (Str::from("9.15.0"), Some(Str::from("sha512.abc123")));
+
+        let project = resolve_package_manager_from_package_json(&temp_dir_path).unwrap().unwrap();
+        assert_eq!((project.version, project.hash), expected);
+
+        let environment =
+            resolve_environment_package_manager_spec(&temp_dir_path, None).unwrap().unwrap();
+        assert_eq!((environment.version, environment.hash), expected);
+
+        let (workspace_root, _) = find_workspace_root(&temp_dir_path).unwrap();
+        let (_, version, hash, _) =
+            get_package_manager_type_and_version(&workspace_root, None).unwrap();
+        assert_eq!((version, hash), expected);
     }
 
     #[tokio::test]

@@ -36,3 +36,17 @@ both explicitly targeted declarations remain unchanged except for the new devEng
   }
 }
 ```
+
+## `vp env pin pnpm@10.18.0+sha512.abc123 --target dev-engines --no-install --force`
+
+the top-level field also shadows a hash for the same version
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+✓ Pinned package manager to pnpm@10.18.0
+  File: package.json
+  Field: devEngines.packageManager
+warn: Top-level packageManager pnpm@10.18.0 remains effective; remove or update it to use devEngines.packageManager pnpm@10.18.0 with the integrity hash.
+note: Package manager will be downloaded on first use.
+```

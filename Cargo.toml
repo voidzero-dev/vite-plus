@@ -26,7 +26,7 @@ rust-version = "1.92.0"
 absolute_paths_not_starting_with_crate = "warn"
 non_ascii_idents = "warn"
 unit_bindings = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)', 'cfg(coverage_nightly)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)", "cfg(coverage_nightly)"] }
 unsafe_op_in_unsafe_fn = "warn"
 unused_unsafe = "warn"
 unused_must_use = "allow"
@@ -284,6 +284,7 @@ serial_test = "4.0.1"
 sha1 = "0.11.0"
 sha2 = "0.11.3"
 shell-escape = "0.1.5"
+shell-words = "1.1.1"
 simd-utf16-len = "0.4.0"
 simdutf8 = "0.1.5"
 smallvec = { version = "1.16.0", features = ["union"] }
