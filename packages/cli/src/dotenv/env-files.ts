@@ -153,6 +153,13 @@ function schemaText(file: string): string | undefined {
 }
 
 /**
+ * A variable to which varlock itself gives a value, such as `VARLOCK_BRANCH` with the branch in
+ * Git, which can have the name of an example file. `VARLOCK_ENV` is `development`, `preview`,
+ * `staging`, `production`, or `test`, and the files of these always count.
+ */
+const BUILT_IN_VARIABLE = /^VARLOCK_(?!ENV$)/;
+
+/**
  * The environments that a `@currentEnv` in one of `files`, those that varlock can load,
  * selects now. `undefined` when only varlock can tell, as for `APP_ENV=$DEPLOY_ENV`.
  */
@@ -166,7 +173,12 @@ function selectedEnvironments(files: ReadonlyArray<SchemaText>): ReadonlyArray<s
     if (variable === undefined || values.some(({ isComputed }) => isComputed)) {
       return undefined;
     }
-    for (const value of [process.env[variable], ...values.map(({ text }) => text)]) {
+    const { [variable]: shellValue, __VARLOCK_ENV: parentGraph } = process.env;
+    // varlock ignores a value that a parent varlock gave to this shell, and finds it again.
+    if (BUILT_IN_VARIABLE.test(variable) && (!shellValue || parentGraph)) {
+      return undefined;
+    }
+    for (const value of [shellValue, ...values.map(({ text }) => text)]) {
       if (value) {
         environments.add(value);
       }

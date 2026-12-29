@@ -504,8 +504,13 @@ describe('examplesInUse', () => {
     expect(inUse('.env.schema')).toEqual([{ ...example, use: 'uncertain' }]);
   });
 
-  it('is certain after a load of the file', () => {
-    write({ '.env.schema': COMPUTED, '.env.default': DEFAULT });
+  it.each([
+    ['a value that varlock computes', COMPUTED],
+    ['the branch in Git', '# @currentEnv=$VARLOCK_BRANCH\n# ---\nPORT=\n'],
+  ])('is certain about %s after a load of the file', (_name, schema) => {
+    vi.stubEnv('VARLOCK_BRANCH', undefined);
+    write({ '.env.schema': schema, '.env.default': DEFAULT });
+    expect(inUse('.env.schema')).toEqual([{ ...example, use: 'uncertain' }]);
     expect(inUse('.env.schema', '.env.default')).toEqual([example]);
   });
 

@@ -273,6 +273,34 @@ describe('the files that a load of the schema can replace', () => {
     ]);
   });
 
+  it('names each env file for a branch that varlock finds itself', () => {
+    write('.env.schema', '# @currentEnv=$VARLOCK_BRANCH\n# ---\nPORT=\n');
+    for (const name of ['.env.default', '.env.example']) {
+      write(name, generator('path=env.d.ts'));
+    }
+    vi.stubEnv('VARLOCK_BRANCH', undefined);
+    vi.stubEnv('__VARLOCK_ENV', undefined);
+    const uncertain = [uncertainWarningFor('.env.default'), uncertainWarningFor('.env.example')];
+    expect(warnings()).toEqual(uncertain);
+    // The value in the file of another environment does not count now.
+    write('.env.production', 'VARLOCK_BRANCH=main\n');
+    expect(warnings()).toEqual(uncertain);
+    // The shell wins over the branch in Git.
+    vi.stubEnv('VARLOCK_BRANCH', 'example');
+    expect(warnings()).toEqual([warningFor('.env.example', 'env.varlock.d.ts')]);
+    // A shell in `varlock run` has the branch of its start, and varlock reads Git again.
+    vi.stubEnv('__VARLOCK_ENV', '{}');
+    expect(warnings()).toEqual(uncertain);
+  });
+
+  it('names no example file for `$VARLOCK_ENV`, whose values are known', () => {
+    vi.stubEnv('VARLOCK_ENV', undefined);
+    write('.env.schema', '# @currentEnv=$VARLOCK_ENV\n# ---\nPORT=\n');
+    write('.env.example', generator('path=env.d.ts'));
+    write('.env.preview', generator('path=env.d.ts'));
+    expect(warnings()).toEqual([warningFor('.env.preview', 'env.varlock.d.ts')]);
+  });
+
   it.each([
     ['md', '.env.md'],
     // varlock takes the last part for a kind of file.
