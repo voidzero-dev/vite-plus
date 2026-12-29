@@ -9,7 +9,7 @@ use vp_shared::output;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
-    config,
+    config, ensure_managed_command_allowed,
     lifecycle::npm_packages_in,
     list::{
         list_installed_versions, merged_package_manager_versions, package_manager_version_dirs,
@@ -22,6 +22,7 @@ use crate::{error::Error, js_executor::JsExecutor};
 
 /// Execute the clean command.
 pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitStatus, Error> {
+    ensure_managed_command_allowed("vp env clean")?;
     let scope = EnvScope::parse(scope.as_deref())?;
     let config = vp_shared::EnvConfig::get();
     let data_dir = &config.dirs.data;
@@ -138,6 +139,10 @@ async fn clean_node_runtimes(
         if !npm_packages_in(&dir).await.is_ok_and(|packages| packages.is_empty()) {
             continue;
         }
+        #[cfg(windows)]
+        if executable_in_use(dir.join("node.exe").as_path())? {
+            continue;
+        }
         if remove_dir_all_if_exists(dir.as_path()).await? {
             removed += 1;
         }
@@ -162,9 +167,15 @@ async fn clean_package_managers(
             if protected_versions.contains(&version) {
                 continue;
             }
+            let dirs = package_manager_version_dirs(&family, &version);
+            // Check every layout before deleting even the first copy of this version.
+            #[cfg(windows)]
+            if package_manager_in_use(&dirs)? {
+                continue;
+            }
             // Remove all copies of this version and count the version once.
             let mut version_removed = false;
-            for dir in package_manager_version_dirs(&family, &version) {
+            for dir in dirs {
                 version_removed |= remove_dir_all_if_exists(&dir).await?;
             }
             if version_removed {
@@ -173,6 +184,49 @@ async fn clean_package_managers(
         }
     }
     Ok(removed)
+}
+
+#[cfg(windows)]
+fn executable_in_use(path: &Path) -> std::io::Result<bool> {
+    // Windows denies write access to a running image. Probe without creating or
+    // truncating it: remove_dir_all can delete siblings before reaching the image.
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+            output::warn(&format!("Skipping cleanup because {} is in use.", path.display()));
+            Ok(true)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(windows)]
+fn package_manager_in_use(dirs: &[std::path::PathBuf]) -> std::io::Result<bool> {
+    // Native binaries live under [cache key]/<manager>/bin. Include aliases
+    // and *.native.exe, without following links or walking dependency trees.
+    let mut pending = dirs.iter().map(|dir| (dir.clone(), 0)).collect::<Vec<_>>();
+    while let Some((dir, depth)) = pending.pop() {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            if ty.is_dir() && depth < 3 && entry.file_name() != "node_modules" {
+                pending.push((entry.path(), depth + 1));
+            } else if ty.is_file()
+                && entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                && executable_in_use(&entry.path())?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 async fn remove_dir_all_if_exists(path: &Path) -> Result<bool, Error> {
@@ -199,6 +253,70 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[cfg(windows)]
+    fn run_executable(path: &Path) -> std::process::Child {
+        // A copy of cmd.exe stays mapped until the parent closes its stdin.
+        let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32/cmd.exe");
+        std::fs::copy(cmd, path).unwrap();
+        std::process::Command::new(path)
+            .args(["/D", "/Q"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn clean_skips_running_node_before_removing_any_files() {
+        let temp = TempDir::new().unwrap();
+        let root = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let running = root.join("20.18.0");
+        let unused = root.join("22.18.0");
+        std::fs::create_dir(&running).unwrap();
+        std::fs::create_dir(&unused).unwrap();
+        let marker = running.join("a.txt");
+        std::fs::write(&marker, "keep").unwrap();
+        let mut child = run_executable(running.join("node.exe").as_path());
+
+        assert_eq!(clean_node_runtimes(&root, &[]).await.unwrap(), 1);
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(marker.as_path().exists());
+        assert!(!unused.as_path().exists());
+
+        child.wait().unwrap();
+        assert_eq!(clean_node_runtimes(&root, &[]).await.unwrap(), 1);
+        assert!(!running.as_path().exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn clean_skips_all_copies_of_a_running_package_manager() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        let legacy = root.join("bun/1.5.0");
+        let cached = root.join("bun/.cache-v1/1.5.0");
+        let bin = cached.join("r-00000000000000000000000000000000/bun/bin");
+        let unused = root.join("bun/.cache-v1/1.5.1");
+        for dir in [&legacy, &bin, &unused] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut child = run_executable(&bin.join("bun.exe"));
+        let selected = [PackageManagerType::Bun];
+
+        assert_eq!(clean_package_managers(root, &selected, &[]).await.unwrap(), 1);
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(legacy.exists());
+        assert!(bin.join("bun.exe").exists());
+        assert!(!unused.exists());
+
+        child.wait().unwrap();
+        assert_eq!(clean_package_managers(root, &selected, &[]).await.unwrap(), 1);
+        assert!(!legacy.exists());
+        assert!(!cached.exists());
+    }
 
     #[tokio::test]
     async fn clean_node_runtimes_preserves_current_and_default_versions() {
@@ -244,6 +362,7 @@ mod tests {
                 (env_vars::VP_NODE_DIST_MIRROR, Some(server.base_url().into())),
                 // The variable takes precedence over `.node-version`.
                 (env_vars::VP_NODE_VERSION, None),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |config| async move {
                 config::save_config(&config::Config {
@@ -295,6 +414,7 @@ mod tests {
                 (env_vars::VP_NODE_DIST_MIRROR, Some(server.base_url().into())),
                 (env_vars::VP_NODE_VERSION, None),
                 ("PATH", Some(system.as_path().as_os_str().to_os_string())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |env| async move {
                 PackageMetadata::new(

@@ -24,6 +24,17 @@ Shim mode: run inline script
 Hello from shim mode
 ```
 
+## `vp env exec`
+
+expected error: the command is missing
+
+**Exit code:** 1
+
+```
+vp env exec: missing command to execute
+Usage: vp env exec [--node <version>] <command> [args...]
+```
+
 ## `vp env exec nonexistent-tool --version`
 
 expected error: non-shim command requires --node
