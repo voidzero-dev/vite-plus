@@ -38,11 +38,14 @@ async fn run_command(cwd: &AbsolutePath, command: ResolvedCommand) -> Result<Exi
         && let Some(root) = find_npm_workspace_root(cwd)?
         && let Some(global_config) = npm_global_config(&program, &env, cwd).await
     {
+        // Keep the values separate: on Windows, PowerShell splits `--prefix=C:\repo` at the colon.
         args.splice(
             0..0,
             [
-                vt_str::format!("--prefix={}", root.as_path().display()).to_string(),
-                vt_str::format!("--globalconfig={global_config}").to_string(),
+                "--prefix".to_string(),
+                root.as_path().display().to_string(),
+                "--globalconfig".to_string(),
+                global_config,
             ],
         );
     }
