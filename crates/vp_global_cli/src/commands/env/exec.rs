@@ -399,7 +399,7 @@ mod tests {
         // Shared root keeps the downloaded Node 20.20.2 warm across runs.
         let vp_home = shared_vp_home();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
+            [(env_vars::VP_HOME, Some(vp_home.as_os_str())), (env_vars::VP_ENV_FORBIDDEN, None)],
             |_| async {
                 // Keep package-manager selection outside the repository so this
                 // Node-only test does not download the workspace's pnpm version.

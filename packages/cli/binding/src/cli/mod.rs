@@ -735,8 +735,9 @@ mod tests {
 
         vp_shared::EnvConfig::with_vars_async(
             [
-                (vp_shared::env_vars::VP_HOME, vp_home.as_os_str()),
-                (vp_shared::env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
+                (vp_shared::env_vars::VP_HOME, Some(vp_home.as_os_str())),
+                (vp_shared::env_vars::VP_PM_REGISTRY, Some(std::ffi::OsStr::new(&registry))),
+                (vp_shared::env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let result = envs_with_explicit_package_manager_path(&cwd, envs).await;
