@@ -901,9 +901,13 @@ async fn pin_package_manager(
     let field = if use_top_level { "packageManager" } else { "devEngines.packageManager" };
     let hash = match hash {
         Some(hash) => Some(hash.to_string()),
-        None => existing_hash(&package_json, use_top_level, package_manager, &resolved)
+        None => match existing_hash(&package_json, use_top_level, package_manager, &resolved)
             .map(vp_pm_cli::semver_integrity_hash)
-            .transpose()?,
+        {
+            // `devEngines` also accepts a range such as `10.18.0+build.1 || 10.19.0`.
+            Some(Err(_)) if !use_top_level => None,
+            hash => hash.transpose()?,
+        },
     };
     let pinned_version =
         hash.as_ref().map_or_else(|| resolved.to_string(), |hash| format!("{resolved}+{hash}"));
@@ -1407,6 +1411,7 @@ mod tests {
                 ("10.18.0+sha512.keep", None, "10.18.0+sha512.keep"),
                 (" 10.18.0+sha512.keep", None, "10.18.0+sha512.keep"),
                 ("10.17.0+sha512.stale", None, "10.18.0"),
+                ("10.18.0+build.1 || 10.19.0", None, "10.18.0"),
                 ("10.17.0+sha512.stale", Some("sha512.explicit"), "10.18.0+sha512.explicit"),
             ] {
                 let pnpm = serde_json::json!({ "name": "pnpm", "version": existing });
