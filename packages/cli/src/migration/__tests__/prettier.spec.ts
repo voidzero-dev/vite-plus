@@ -27,6 +27,9 @@ import { createMigrationReport } from '../report.ts';
 
 const mockRunCommandSilently = vi.mocked(runCommandSilently);
 
+const newlyFormattedNote = (globs: string) =>
+  `  - Oxfmt also formats ${globs} by default, add them to "ignorePatterns" to skip`;
+
 describe('Prettier migration', () => {
   let projectPath: string;
   const packageJson = {
@@ -1689,6 +1692,42 @@ describe('Prettier migration', () => {
     ).resolves.toBe('migrated');
 
     expect(report.warnings).toEqual([]);
+  });
+
+  it.each([
+    { name: 'no such files', files: [], globs: undefined },
+    { name: 'only ignored files', files: ['.gitignore', 'generated/a.toml'], globs: undefined },
+    {
+      name: 'files in the root and in a package',
+      files: ['netlify.toml', 'packages/app/package.json', 'packages/app/src/App.svelte'],
+      globs: '"**/*.svelte", "**/*.toml"',
+    },
+  ])('lists the file types that Prettier skipped for $name', async ({ files, globs }) => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    for (const file of files) {
+      const filePath = path.join(projectPath, file);
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, file === '.gitignore' ? 'generated\n' : '{}');
+    }
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.from(
+        `\nPlease review:\n${printWidthNote}\n${newlyFormattedNote('"**/*.svelte", "**/*.astro", "**/*.toml"')}\n`,
+      ),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+
+    expect(report.warnings).toEqual(
+      globs ? [`Review the migrated Prettier configuration:\n  ${newlyFormattedNote(globs)}`] : [],
+    );
   });
 
   // `vp fmt --migrate` converts nothing while the config declares `fmt`, and the

@@ -99,11 +99,20 @@ export function detectPrettierProject(projectPath: string, packages?: Array<Work
   };
 }
 
+function hasFilesWithExtension(projectPath: string, extension: string): boolean {
+  return sourceTreeMatches(projectPath, () => true, {
+    extensions: new Set([extension]),
+    crossPackageBoundaries: true,
+    skipGitignoredDirs: true,
+  });
+}
+
 /**
  * Oxfmt lists conversion notes under "Please review:" on stderr after a successful migration.
  * The `printWidth` note reports a default that Oxfmt kept, so it can be omitted.
+ * Oxfmt also lists each file type that Prettier needs a plugin for, so omit the types without files.
  */
-function extractReviewNotes(output: Buffer): string | undefined {
+function extractReviewNotes(output: Buffer, projectPath: string): string | undefined {
   const lines = output.toString().replaceAll('\r\n', '\n').split('\n');
   const start = lines.findIndex((line) => line.trim() === 'Please review:');
   if (start === -1) {
@@ -131,6 +140,19 @@ function extractReviewNotes(output: Buffer): string | undefined {
           noteText,
         )
       ) {
+        continue;
+      }
+      const [, globs] =
+        /^- Oxfmt also formats ("\*\*\/\*\.\w+"(?:, "\*\*\/\*\.\w+")*) by default,/.exec(
+          noteText,
+        ) ?? [];
+      if (globs) {
+        const used = globs
+          .split(', ')
+          .filter((glob) => hasFilesWithExtension(projectPath, path.extname(glob.slice(1, -1))));
+        if (used.length > 0) {
+          notes.push(`  ${note.replace(globs, used.join(', '))}`);
+        }
         continue;
       }
     }
@@ -177,7 +199,7 @@ async function runPrettierMigrateStep(
       const existingOxfmtConfig = stderr.includes('Oxfmt config file already exists.');
       if (stderr.includes('Failed to merge .oxfmtrc.json into ')) {
         spinner.stop('Prettier migration skipped');
-        return { status: 'unmerged', reviewNotes: extractReviewNotes(result.stderr) };
+        return { status: 'unmerged', reviewNotes: extractReviewNotes(result.stderr, cwd) };
       }
       spinner.stop(
         unsupportedConfig || existingOxfmtConfig ? 'Prettier migration skipped' : failMessage,
@@ -200,7 +222,7 @@ async function runPrettierMigrateStep(
       promptLog.info(manualHint);
       return { status: 'failed' };
     }
-    return { status: 'migrated', reviewNotes: extractReviewNotes(result.stderr) };
+    return { status: 'migrated', reviewNotes: extractReviewNotes(result.stderr, cwd) };
   } catch {
     spinner.stop(failMessage);
     promptLog.info(manualHint);
