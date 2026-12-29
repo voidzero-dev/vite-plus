@@ -1,5 +1,26 @@
 # env_pin_mixed_components_from_nested_workspace
 
+## `vp env pin 22.13.0 yarn@4.12.0+sha512-!! --no-install --force`
+
+an invalid hash also stops the Node.js pin
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: Invalid hash format: sha512-!!
+```
+
+## `vpt print-file package.json`
+
+```
+{
+  "name": "app",
+  "private": true
+}
+```
+
 ## `vp env pin 22.13.0 yarn@4.12.0 --no-install --force`
 
 ```
