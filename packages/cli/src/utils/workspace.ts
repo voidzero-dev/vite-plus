@@ -97,7 +97,7 @@ export async function detectWorkspace(rootDir: string): Promise<WorkspaceInfoOpt
     const dirs = new Set<string>();
     for (const pattern of result.workspacePatterns) {
       // Extract directory from patterns like "apps/*", "packages/*", "foo/bar/*", "website", etc
-      if (!pattern.endsWith('*')) {
+      if (pattern.startsWith('!') || !pattern.endsWith('*')) {
         continue;
       }
       // Extract the directory name, ignore the wildcard

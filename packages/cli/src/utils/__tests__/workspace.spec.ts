@@ -10,6 +10,7 @@ import { DependencyType, PackageManager } from '../../types/index.ts';
 import type { JsonValue } from '../json.ts';
 import { readJsonFile } from '../json.ts';
 import {
+  detectWorkspace,
   discoverWorkspacePackages,
   findPackageJsonFilesFromPatterns,
   hasMemberPackages,
@@ -233,6 +234,19 @@ describe('updateWorkspaceConfig pattern derivation', () => {
       packages: ['apps/*', 'packages/*'],
       catalog: { react: '^19.0.0' },
     });
+  });
+});
+
+describe('detectWorkspace', () => {
+  it('leaves excluded directories out of the parent directories', async () => {
+    writeJson(path.join(tmpDir, 'package.json'), { name: 'root', packageManager: 'pnpm@10.19.0' });
+    const packages = ['packages/*', '!packages/legacy/**', '!**/test/**'];
+    fs.writeFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), stringify({ packages }));
+
+    const { parentDirs, workspacePatterns } = await detectWorkspace(tmpDir);
+
+    expect(parentDirs).toEqual(['packages']);
+    expect(workspacePatterns).toEqual(packages);
   });
 });
 
