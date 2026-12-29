@@ -27,6 +27,9 @@ import { createMigrationReport } from '../report.ts';
 
 const mockRunCommandSilently = vi.mocked(runCommandSilently);
 
+const newlyFormattedNote = (globs: string) =>
+  `  - Oxfmt also formats ${globs} by default, add them to "ignorePatterns" to skip`;
+
 describe('Prettier migration', () => {
   let projectPath: string;
   const packageJson = {
@@ -1689,6 +1692,81 @@ describe('Prettier migration', () => {
     ).resolves.toBe('migrated');
 
     expect(report.warnings).toEqual([]);
+  });
+
+  it.each([
+    { name: 'no such files', files: {} },
+    {
+      name: 'a directory in .gitignore',
+      files: { '.gitignore': 'generated\n', 'generated/a.toml': '' },
+    },
+    {
+      name: 'a file in .gitignore',
+      files: { '.gitignore': 'local.toml\n', 'local.toml': '' },
+    },
+    {
+      name: 'a pattern in .prettierignore',
+      files: { '.prettierignore': '**/*.toml\n', 'config.toml': '' },
+    },
+    {
+      name: 'some files in ignore files',
+      files: {
+        '.gitignore': 'local.toml\n',
+        '.prettierignore': '**/*.astro\n',
+        'local.toml': '',
+        'config.toml': '',
+        'src/Page.astro': '',
+      },
+      globs: '"**/*.toml"',
+    },
+    {
+      name: 'files in the root and in a package',
+      files: {
+        'netlify.toml': '',
+        'packages/app/package.json': '{}',
+        'packages/app/src/App.svelte': '',
+      },
+      globs: '"**/*.svelte", "**/*.toml"',
+    },
+    {
+      name: 'a file with a syntax error',
+      files: { 'config.toml': 'a = = 1' },
+      globs: '"**/*.toml"',
+    },
+  ])('lists the file types that Prettier skipped for $name', async ({ files, globs }) => {
+    writeProjectFile('.prettierrc.json', { semi: false });
+    for (const [file, content] of Object.entries(files)) {
+      writeProjectFile(file, content);
+    }
+    const actual = await vi.importActual<{ runCommandSilently: typeof runCommandSilently }>(
+      '../../utils/command.ts',
+    );
+    mockRunCommandSilently.mockImplementation(async (command) =>
+      command.args.includes('--check')
+        ? await actual.runCommandSilently(command)
+        : {
+            exitCode: 0,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.from(
+              `\nPlease review:\n${printWidthNote}\n${newlyFormattedNote('"**/*.svelte", "**/*.astro", "**/*.toml"')}\n`,
+            ),
+          },
+    );
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+
+    const warnings = report.warnings.filter(
+      (warning) => !warning.includes('.prettierignore found'),
+    );
+    expect(warnings).toEqual(
+      globs ? [`Review the migrated Prettier configuration:\n  ${newlyFormattedNote(globs)}`] : [],
+    );
   });
 
   // `vp fmt --migrate` converts nothing while the config declares `fmt`, and the

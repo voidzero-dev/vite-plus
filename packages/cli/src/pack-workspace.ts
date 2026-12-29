@@ -124,16 +124,14 @@ export async function expandWorkspaceConfigs(
       };
     },
   });
-  return (
-    configs
-      // The package blocks merge over the flags in `resolveWorkspace`. Merge the
-      // flags again so they take precedence over both blocks.
-      .map((packageConfig) => mergeFlags(packageConfig, flags))
-      // A `--format` value without settings for that format drops a per-format
-      // entry, and then only tsdown's default entry is left.
-      .filter(
-        (packageConfig) =>
-          hasEntry(packageConfig) || hasDefaultEntry(packageConfig.cwd ?? process.cwd()),
-      )
-  );
+  return configs
+    // The package blocks merge over the flags in `resolveWorkspace`. Merge the
+    // flags again so they take precedence over both blocks.
+    .map((packageConfig) => mergeFlags(packageConfig, flags))
+    // A `--format` value without settings for that format drops a per-format
+    // entry, and then only tsdown's default entry is left.
+    .filter(
+      (packageConfig) =>
+        hasEntry(packageConfig) || hasDefaultEntry(packageConfig.cwd ?? process.cwd()),
+    );
 }

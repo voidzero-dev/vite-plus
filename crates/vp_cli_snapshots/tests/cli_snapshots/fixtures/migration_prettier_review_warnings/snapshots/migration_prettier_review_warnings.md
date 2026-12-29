@@ -13,6 +13,7 @@ VITE+ - The Unified Toolchain for the Web
 ! Warnings:
   - Oxfmt did not migrate some Prettier settings:
     - plugins: "prettier-plugin-organize-imports" is not supported, skipping...
+    - Oxfmt also formats "**/*.toml" by default, add them to "ignorePatterns" to skip
   - Kept devDependencies in package.json that project files still use: prettier (scripts/format.mjs). Migration removed the Prettier config, so update any code that reads it.
 ```
 
