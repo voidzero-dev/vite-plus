@@ -55,3 +55,15 @@ steps = [
   ["vpt", "cp", "$VP_HOME/js_runtime/node/24.22.1/node.exe", "$NPM_CONFIG_PREFIX/node.exe"],
   { tty = false, argv = ["git", "-c", "alias.shared=!bash npm-global-shared-cli", "shared", "two words"] },
 ]
+
+[[case]]
+name = "windows_non_node_shebang"
+vp = "global"
+skip-platforms = ["linux", "macos"]
+steps = [
+  { tty = false, argv = ["npm", "install", "-g", "--ignore-scripts", "./pkg-a"] },
+  { tty = false, argv = ["npm", "install", "-g", "--ignore-scripts", "--force", "./pkg-b"] },
+  { tty = false, argv = ["npm", "uninstall", "-g", "--ignore-scripts", "npm-global-shared-pkg-a"] },
+  { tty = false, argv = ["vpt", "print-file", "$VP_HOME/bin/npm-global-shared-cli"] },
+  { tty = false, argv = ["git", "-c", "alias.shared=!bash npm-global-shared-cli", "shared", "two words"] },
+]

@@ -596,10 +596,13 @@ pub(crate) fn create_bin_link(
     }
 }
 
-/// Recover the arguments npm would put before the script, without evaluating
-/// the shebang as shell code. Accept both direct Node paths and env [-S] node.
+/// For a JavaScript entry point, infer Node from the extension only when
+/// there is no shebang. Otherwise let the interpreter determine the runtime.
 #[cfg(windows)]
 fn npm_node_args(shebang: &str) -> Option<Vec<String>> {
+    if shebang.is_empty() {
+        return Some(Vec::new());
+    }
     if shebang.contains(['\0', '\r']) {
         return None;
     }
@@ -651,13 +654,26 @@ fn write_npm_bin_wrappers(
 
     let cmd_path = bin_dir.join(vt_str::format!("{bin_name}.cmd"));
     let source = source_path.as_path().to_string_lossy();
+    let direct_sh = || vt_str::format!("#!/bin/sh\nexec {} \"$@\"\n", shell_words::quote(&source));
     let (cmd, sh) = if let Some((prefix, shebang)) = node_launch {
         let node = prefix.join("node.exe");
         let node = node.as_path().to_string_lossy();
-        let args = npm_node_args(shebang).unwrap_or_default();
-        let argv = args.iter().map(String::as_str).chain([source.as_ref()]);
+        let args = npm_node_args(shebang);
+        let argv = args.iter().flatten().map(String::as_str).chain([source.as_ref()]);
         let cmd_args = argv.clone().map(npm_cmd_arg).collect::<Vec<_>>().join(" ");
-        let sh_args = shell_words::join(argv);
+        // Git Bash can execute a script via its own shebang. Don't give a
+        // .js file directly to cmd.exe, which would use its file association.
+        let sh = if args.is_some() {
+            let sh_args = shell_words::join(argv);
+            vt_str::format!(
+                "#!/bin/sh\n\
+                 if [ -x \"{node}\" ]; then exec \"{node}\" {sh_args} \"$@\"; fi\n\
+                 exec node {sh_args} \"$@\"\n",
+                node = escape_posix_double_quoted_string(&node),
+            )
+        } else {
+            direct_sh()
+        };
         (
             vt_str::format!(
                 "@echo off\r\n\
@@ -669,18 +685,10 @@ fn write_npm_bin_wrappers(
                  exit /b %ERRORLEVEL%\r\n",
                 node = node.replace('%', "%%"),
             ),
-            vt_str::format!(
-                "#!/bin/sh\n\
-                 if [ -x \"{node}\" ]; then exec \"{node}\" {sh_args} \"$@\"; fi\n\
-                 exec node {sh_args} \"$@\"\n",
-                node = escape_posix_double_quoted_string(&node),
-            ),
+            sh,
         )
     } else {
-        (
-            vt_str::format!("@echo off\r\n\"{source}\" %*\r\nexit /b %ERRORLEVEL%\r\n"),
-            vt_str::format!("#!/bin/sh\nexec \"{source}\" \"$@\"\n"),
-        )
+        (vt_str::format!("@echo off\r\n\"{source}\" %*\r\nexit /b %ERRORLEVEL%\r\n"), direct_sh())
     };
     if std::fs::write(&cmd_path, &*cmd).is_err() {
         output::error(&vt_str::format!("Failed to create link for '{bin_name}'"));
@@ -2667,6 +2675,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn test_npm_node_args() {
+        assert!(npm_node_args("").unwrap().is_empty());
+        assert!(npm_node_args("#!/usr/bin/env bun").is_none());
         assert_eq!(npm_node_args("#!/usr/bin/node --no-warnings").unwrap(), ["--no-warnings"]);
         assert_eq!(
             npm_node_args("#!/usr/bin/env -S node --import './a b.mjs'").unwrap(),
