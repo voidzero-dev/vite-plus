@@ -1,0 +1,42 @@
+[[case]]
+name = "global_install_tip"
+vp = "global"
+# The baseline variable turns tips off, so that they cannot change other snapshots.
+unset-env = ["VP_CLI_TEST"]
+env = { VP_PNPM_VERSION = "11.24.0", VP_BUN_VERSION = "1.3.11" }
+steps = [
+  { argv = ["npm", "install", "-g", "testnpm2"], tty = false, comment = "No tip without a terminal." },
+  { argv = ["npm", "install", "-g", "testnpm2"], comment = "The tip comes before the install in a terminal." },
+  { argv = ["npm", "install", "-g", "testnpm2", "--silent"], comment = "No tip with --silent." },
+  { argv = ["npm", "install", "--location=global", "testnpm2", "--dry-run=true"], comment = "No tip for a dry run." },
+  { argv = ["npm", "install", "-g", "testnpm2"], envs = [["CI", "true"]], comment = "No tip in CI." },
+  { argv = ["pnpm", "add", "-g", "testnpm2"], envs = [["PNPM_HOME", "${workspace}/pnpm-home"], ["PATH", "${workspace}/pnpm-home/bin${PATH_SEPARATOR}${PATH}"]], comment = "The same with pnpm." },
+  { argv = ["bun", "add", "-g", "testnpm2"], comment = "The same with Bun." },
+  { argv = ["bun", "add", "-g", "./missing"], comment = "The tip also fits an install that fails.", continue-on-failure = true },
+]
+
+[[case]]
+name = "global_install_tip_vite_plus"
+vp = "global"
+unset-env = ["VP_CLI_TEST"]
+env = { VP_PNPM_VERSION = "11.24.0", VP_BUN_VERSION = "1.3.11" }
+comment = "`vp install -g` refuses `vite-plus`, so the tip names `vp upgrade`. The registry serves a small `vite-plus` with the commands of the real package."
+steps = [
+  { argv = ["npm", "install", "-g", "vite-plus"] },
+  { argv = ["npm", "install", "-g", "vite-plus@latest"] },
+  { argv = ["npm", "install", "-g", "vite-plus@latest", "--silent"], comment = "No tip with --silent." },
+  { argv = ["pnpm", "add", "-g", "vite-plus@latest"], envs = [["PNPM_HOME", "${workspace}/pnpm-home"], ["PATH", "${workspace}/pnpm-home/bin${PATH_SEPARATOR}${PATH}"]] },
+  { argv = ["bun", "add", "-g", "vite-plus"] },
+]
+
+[[case]]
+name = "global_install_tip_homebrew"
+vp = "global"
+skip-platforms = ["windows"]
+unset-env = ["VP_CLI_TEST"]
+comment = "If Homebrew manages `vp`, only `brew upgrade` updates it."
+steps = [
+  { argv = ["node", "setup-homebrew.mjs"], snapshot = false },
+  { argv = ["npm", "install", "-g", "vite-plus@latest"], envs = [["PATH", "${workspace}/core/shims${PATH_SEPARATOR}${PATH}"]], comment = "Homebrew Core" },
+  { argv = ["npm", "install", "-g", "vite-plus@latest"], envs = [["PATH", "${workspace}/tap/shims${PATH_SEPARATOR}${PATH}"]], comment = "The official tap" },
+]

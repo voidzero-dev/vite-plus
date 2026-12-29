@@ -11,7 +11,7 @@ use std::{io::Write, process::ExitStatus};
 
 use vp_js_runtime::{NodeProvider, VersionSource, nvmrc_version_spans, resolve_node_version};
 use vp_pm_cli::{
-    PackageManagerType, download_package_manager_for_cwd,
+    PackageManagerSpec, PackageManagerType, download_package_manager_for_cwd,
     resolve_package_manager_from_package_json, resolve_package_manager_version_for_cwd,
 };
 use vp_shared::output;
@@ -19,7 +19,7 @@ use vt_path::AbsolutePathBuf;
 
 use super::{
     config::{get_config_path, load_config, resolve_project_version_source, resolve_version_alias},
-    package_manager,
+    ensure_managed_command_allowed, package_manager,
     spec::{EnvScope, EnvSpecs},
 };
 use crate::{cli::PinTarget, error::Error};
@@ -57,7 +57,8 @@ pub async fn execute(
         return show_package_manager_pin(&cwd).await;
     }
 
-    let specs = EnvSpecs::parse(&specs)?;
+    ensure_managed_command_allowed("vp env pin <version>")?;
+    let mut specs = EnvSpecs::parse(&specs)?;
     let package_manager_root = if specs.package_manager.is_some() {
         workspace_root(&cwd)?.ok_or_else(|| {
             Error::Other("cannot pin a package manager without package.json".into())
@@ -78,21 +79,14 @@ pub async fn execute(
         ));
     }
 
+    if let Some((_, _, Some(hash))) = &mut specs.package_manager {
+        *hash = vp_pm_cli::semver_integrity_hash(hash)?;
+    }
     if let Some(version) = specs.node {
         do_pin(&cwd, &version, no_install, force, target).await?;
     }
-    if let Some((package_manager, version, hash)) = specs.package_manager {
-        pin_package_manager(
-            &package_manager_root,
-            &cwd,
-            package_manager,
-            &version,
-            hash.as_deref(),
-            no_install,
-            force,
-            target,
-        )
-        .await?;
+    if let Some(spec) = specs.package_manager {
+        pin_package_manager(&package_manager_root, &cwd, spec, no_install, force, target).await?;
     }
     Ok(ExitStatus::default())
 }
@@ -185,6 +179,8 @@ async fn pinned_message(cwd: &AbsolutePathBuf) -> Result<String, Error> {
             "No version pinned.\n  Using default: {version} (from {})",
             get_config_path()?.as_path().display()
         ),
+        // VP_ENV_FORBIDDEN=1 rejects `vp env pin <version>`.
+        None if vp_shared::EnvConfig::get().env_forbidden => "No version pinned.".to_string(),
         None => "No version pinned.\n  Run 'vp env pin <version>' to pin a version.".to_string(),
     })
 }
@@ -877,9 +873,7 @@ fn print_package_manager_target(path: &AbsolutePathBuf, cwd: &AbsolutePathBuf, f
 async fn pin_package_manager(
     root: &AbsolutePathBuf,
     cwd: &AbsolutePathBuf,
-    package_manager: PackageManagerType,
-    version: &str,
-    hash: Option<&str>,
+    (package_manager, version, hash): PackageManagerSpec,
     no_install: bool,
     force: bool,
     target: Option<PinTarget>,
@@ -887,7 +881,7 @@ async fn pin_package_manager(
     if matches!(target, Some(PinTarget::NodeVersion | PinTarget::Nvmrc)) {
         return Err(Error::Other("Node.js file targets cannot pin a package manager".into()));
     }
-    let resolved = resolve_package_manager_version_for_cwd(root, package_manager, version).await?;
+    let resolved = resolve_package_manager_version_for_cwd(root, package_manager, &version).await?;
     package_manager::warn_if_target_differs(root, package_manager).await;
     let package_json_path = root.join(PACKAGE_JSON_FILE);
     let content = tokio::fs::read_to_string(&package_json_path).await?;
@@ -895,13 +889,34 @@ async fn pin_package_manager(
     let use_top_level = matches!(target, Some(PinTarget::PackageManager))
         || (target.is_none() && package_json.get("packageManager").is_some());
     let field = if use_top_level { "packageManager" } else { "devEngines.packageManager" };
-    let shadowing_top_level =
-        if use_top_level { None } else { existing_package_manager_pin(&content, true) };
+    let hash = match hash {
+        Some(hash) => Some(hash),
+        None => match existing_hash(&package_json, use_top_level, package_manager, &resolved)
+            .map(vp_pm_cli::semver_integrity_hash)
+        {
+            // `devEngines` also accepts a range such as `10.18.0+build.1 || 10.19.0`.
+            Some(Err(_)) if !use_top_level => None,
+            hash => hash.transpose()?,
+        },
+    };
+    let pinned_version =
+        hash.as_ref().map_or_else(|| resolved.to_string(), |hash| format!("{resolved}+{hash}"));
+    let shadows_hash = !use_top_level
+        && hash.is_some()
+        && existing_hash(&package_json, true, package_manager, &resolved)
+            .and_then(|hash| vp_pm_cli::semver_integrity_hash(hash).ok())
+            != hash;
+    let top_level_pin = existing_top_level_pin(&package_json);
+    let (existing_pin, shadowing_top_level) = if use_top_level {
+        (top_level_pin, None)
+    } else {
+        (existing_dev_engines_pin(&content), top_level_pin)
+    };
     let shadowing_top_level = shadowing_top_level.filter(|(name, version)| {
         PackageManagerType::from_name(name) == Some(package_manager)
-            && version.as_str() != resolved.as_str()
+            && (version.as_str() != resolved.as_str() || shadows_hash)
     });
-    if let Some((name, version)) = existing_package_manager_pin(&content, use_top_level) {
+    if let Some((name, version)) = existing_pin {
         let existing = format!("{name}@{version}");
         let next = format!("{package_manager}@{resolved}");
         if existing != next {
@@ -917,28 +932,13 @@ async fn pin_package_manager(
     let mut changed = false;
     let updated = vp_shared::edit_json_object(&content, |obj| {
         if use_top_level {
-            let prefix = format!("{package_manager}@{resolved}");
-            let existing = obj.get("packageManager").and_then(serde_json::Value::as_str);
-            let next = hash.map_or_else(
-                || {
-                    existing
-                        .filter(|value| {
-                            *value == prefix
-                                || value
-                                    .strip_prefix(&prefix)
-                                    .is_some_and(|suffix| suffix.starts_with('+'))
-                        })
-                        .unwrap_or(&prefix)
-                        .to_string()
-                },
-                |hash| format!("{prefix}+{hash}"),
-            );
+            let next = format!("{package_manager}@{pinned_version}");
             if obj.get("packageManager").and_then(serde_json::Value::as_str) != Some(&next) {
                 obj.insert("packageManager".into(), serde_json::Value::String(next));
                 changed = true;
             }
         } else {
-            set_dev_engines_package_manager(obj, package_manager, &resolved);
+            set_dev_engines_package_manager(obj, package_manager, &pinned_version);
             changed = true;
         }
     })
@@ -955,35 +955,52 @@ async fn pin_package_manager(
     output::success(&format!("Pinned package manager to {package_manager}@{resolved}"));
     print_package_manager_target(&package_json_path, cwd, field);
     if let Some((name, version)) = shadowing_top_level {
+        let with_hash = if shadows_hash { " with the integrity hash" } else { "" };
         output::warn(&format!(
-            "Top-level packageManager {name}@{version} remains effective; remove or update it to use devEngines.packageManager {package_manager}@{resolved}."
+            "Top-level packageManager {name}@{version} remains effective; remove or update it to use devEngines.packageManager {package_manager}@{resolved}{with_hash}."
         ));
     }
     if no_install {
         output::note("Package manager will be downloaded on first use.");
     } else if let Err(error) =
-        download_package_manager_for_cwd(root, package_manager, &resolved, hash).await
+        download_package_manager_for_cwd(root, package_manager, &resolved, hash.as_deref()).await
     {
         output::warn(&format!("Failed to download {package_manager} {resolved}: {error}"));
     }
     Ok(ExitStatus::default())
 }
 
-fn existing_package_manager_pin(content: &str, top_level: bool) -> Option<(String, String)> {
-    if top_level {
-        let package_json: serde_json::Value = serde_json::from_str(content).ok()?;
-        let value = package_json.get("packageManager")?.as_str()?;
-        let (name, version) = value.split_once('@')?;
-        return Some((
-            name.into(),
-            version.split_once('+').map_or(version, |(version, _)| version).into(),
-        ));
-    }
+fn without_hash(version: &str) -> String {
+    version.split('+').next().unwrap_or(version).to_string()
+}
 
+fn existing_top_level_pin(package_json: &serde_json::Value) -> Option<(String, String)> {
+    let (name, version) = package_json.get("packageManager")?.as_str()?.split_once('@')?;
+    Some((name.into(), without_hash(version)))
+}
+
+fn existing_dev_engines_pin(content: &str) -> Option<(String, String)> {
     let package_json: vp_shared::PackageJson = serde_json::from_str(content).ok()?;
     let package_manager = package_json.dev_engines?.package_manager?;
     let entry = package_manager.entries().first()?;
-    Some((entry.name.to_string(), entry.version.as_deref().unwrap_or("*").to_string()))
+    Some((entry.name.to_string(), without_hash(entry.version.as_deref().unwrap_or("*"))))
+}
+
+fn existing_hash<'a>(
+    package_json: &'a serde_json::Value,
+    top_level: bool,
+    package_manager: PackageManagerType,
+    version: &str,
+) -> Option<&'a str> {
+    let name = package_manager.to_string();
+    let pinned = if top_level {
+        package_json["packageManager"].as_str()?.strip_prefix(&name)?.strip_prefix('@')?
+    } else {
+        let field = &package_json["devEngines"]["packageManager"];
+        let entries = field.as_array().map_or(std::slice::from_ref(field), Vec::as_slice);
+        entries.iter().find(|entry| entry["name"] == name.as_str())?["version"].as_str()?
+    };
+    pinned.trim().strip_prefix(version)?.strip_prefix('+')
 }
 
 fn set_dev_engines_package_manager(
@@ -1303,9 +1320,7 @@ mod tests {
         pin_package_manager(
             &cwd,
             &cwd,
-            PackageManagerType::Pnpm,
-            "10.18.0",
-            None,
+            (PackageManagerType::Pnpm, "10.18.0".into(), None),
             true,
             true,
             None,
@@ -1331,9 +1346,7 @@ mod tests {
         pin_package_manager(
             &cwd,
             &cwd,
-            PackageManagerType::Pnpm,
-            "10.18.0",
-            None,
+            (PackageManagerType::Pnpm, "10.18.0".into(), None),
             true,
             true,
             None,
@@ -1360,9 +1373,7 @@ mod tests {
         pin_package_manager(
             &cwd,
             &cwd,
-            PackageManagerType::Pnpm,
-            "10.18.0",
-            Some("sha512.explicit"),
+            (PackageManagerType::Pnpm, "10.18.0".into(), Some("sha512.explicit".into())),
             true,
             true,
             None,
@@ -1372,6 +1383,85 @@ mod tests {
 
         let content = tokio::fs::read_to_string(cwd.join("package.json")).await.unwrap();
         assert!(content.contains("pnpm@10.18.0+sha512.explicit"));
+    }
+
+    #[tokio::test]
+    async fn dev_engines_package_manager_pin_handles_integrity_suffix() {
+        vp_shared::EnvConfig::scoped_async(|_| async {
+            for (existing, hash, expected) in [
+                ("10.18.0+sha512.keep", None, "10.18.0+sha512.keep"),
+                (" 10.18.0+sha512.keep", None, "10.18.0+sha512.keep"),
+                ("10.17.0+sha512.stale", None, "10.18.0"),
+                ("10.18.0+build.1 || 10.19.0", None, "10.18.0"),
+                ("10.17.0+sha512.stale", Some("sha512.explicit"), "10.18.0+sha512.explicit"),
+            ] {
+                let pnpm = serde_json::json!({ "name": "pnpm", "version": existing });
+                let npm = serde_json::json!({ "name": "npm", "version": "11.0.0" });
+                for package_manager in [pnpm.clone(), serde_json::json!([npm, pnpm])] {
+                    let temp_dir = TempDir::new().unwrap();
+                    let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+                    let path = cwd.join("package.json");
+                    let manifest =
+                        serde_json::json!({ "devEngines": { "packageManager": package_manager } });
+                    tokio::fs::write(&path, manifest.to_string()).await.unwrap();
+
+                    pin_package_manager(
+                        &cwd,
+                        &cwd,
+                        (PackageManagerType::Pnpm, "10.18.0".into(), hash.map(Into::into)),
+                        true,
+                        true,
+                        None,
+                    )
+                    .await
+                    .unwrap();
+
+                    let content = tokio::fs::read_to_string(&path).await.unwrap();
+                    let manifest: serde_json::Value = serde_json::from_str(&content).unwrap();
+                    let field = &manifest["devEngines"]["packageManager"];
+                    let entry = field.get(0).unwrap_or(field);
+                    assert_eq!(entry["name"], "pnpm");
+                    assert_eq!(entry["version"], expected);
+                }
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn package_manager_pin_with_sri_can_be_read_back() {
+        let home = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, Some(home.path().as_os_str())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
+            |_| async {
+                for manifest in ["{}", r#"{"packageManager":"pnpm@10.17.0"}"#] {
+                    let temp_dir = TempDir::new().unwrap();
+                    let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+                    let path = cwd.join("package.json");
+                    tokio::fs::write(&path, manifest).await.unwrap();
+                    let pin = |hash: &str| {
+                        let specs = vec![format!("pnpm@10.18.0+{hash}")];
+                        execute(cwd.clone(), specs, false, true, true, None)
+                    };
+
+                    for invalid in ["sha512-!!", "sha512-", "sha512.", "sha512.!!", "sha512.abc "] {
+                        assert!(pin(invalid).await.is_err(), "{invalid}");
+                    }
+                    assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), manifest);
+
+                    pin("sha512-+/8=").await.unwrap();
+                    let pinned = vp_pm_cli::resolve_package_manager_from_package_json(&cwd)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(pinned.version, "10.18.0");
+                    assert_eq!(pinned.hash.as_deref(), Some("sha512.fbff"));
+                }
+            },
+        )
+        .await;
     }
 
     #[test]
@@ -1445,12 +1535,18 @@ mod tests {
     async fn test_pinned_message_no_file() {
         let temp_dir = TempDir::new().unwrap();
         let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-        vp_shared::EnvConfig::with_vars_async([(env_vars::VP_HOME, temp_dir.path())], |_| async {
-            assert_eq!(
-                pinned_message(&temp_path).await.unwrap(),
-                "No version pinned.\n  Run 'vp env pin <version>' to pin a version."
-            );
-        })
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, Some(temp_dir.path().as_os_str())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
+            |_| async {
+                assert_eq!(
+                    pinned_message(&temp_path).await.unwrap(),
+                    "No version pinned.\n  Run 'vp env pin <version>' to pin a version."
+                );
+            },
+        )
         .await;
     }
 
