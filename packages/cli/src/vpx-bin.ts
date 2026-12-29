@@ -48,7 +48,7 @@ function prependLocalBins(env: NodeJS.ProcessEnv, cwd: string): NodeJS.ProcessEn
     statSync(bin, { throwIfNoEntry: false })?.isDirectory(),
   );
   // On Windows, an entry can have `/` separators.
-  const others = entries.filter((entry) => !bins.includes(path.normalize(entry)));
+  const others = entries.filter((entry) => !bins.includes(entry.replaceAll('/', path.sep)));
   env[key] = [...bins, ...others].join(path.delimiter);
   return env;
 }
