@@ -45,3 +45,13 @@ steps = [
   { argv = ["vp", "remove", "-w", "testnpm2", "--", "--no-audit"], cwd = "packages/app", envs = [["NPM_CONFIG_PREFIX", "../../global-prefix"]], comment = "The global npmrc sets dry-run, so nothing is removed." },
   ["vpt", "print-file", "package.json"],
 ]
+
+[[case]]
+name = "npm_remove_root_with_workspaces_npmrc"
+vp = "global"
+steps = [
+  { argv = ["vp", "add", "testnpm2", "--filter=@vite-plus-test/utils", "--", "--no-audit"], snapshot = false },
+  { argv = ["vpt", "write-file", ".npmrc", "workspaces=true"], snapshot = false },
+  { argv = ["vp", "remove", "-w", "testnpm2", "--", "--no-audit"], cwd = "packages/app", comment = "Only utils has testnpm2, so npm keeps it and just links app." },
+  ["vpt", "print-file", "packages/utils/package.json"],
+]
