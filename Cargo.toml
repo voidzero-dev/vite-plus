@@ -284,6 +284,7 @@ serial_test = "4.0.1"
 sha1 = "0.11.0"
 sha2 = "0.11.3"
 shell-escape = "0.1.5"
+shell-words = "1.1.1"
 simd-utf16-len = "0.4.0"
 simdutf8 = "0.1.5"
 smallvec = { version = "1.16.0", features = ["union"] }
