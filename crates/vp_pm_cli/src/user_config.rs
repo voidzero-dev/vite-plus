@@ -21,6 +21,19 @@ pub enum ShimMode {
     SystemFirst,
 }
 
+/// What `vpx <name>` does if the package is not installed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VpxDownload {
+    /// Download without asking
+    Allow,
+    /// Ask in a terminal, and download elsewhere
+    #[default]
+    Ask,
+    /// Fail without asking
+    Deny,
+}
+
 /// User configuration stored in `<CONFIG>/config.json`
 #[derive(Serialize, Deserialize, Default, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +55,9 @@ pub struct Config {
     /// Explicit per-package-manager shim modes. An absent family has not been configured yet.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub package_manager_shim_modes: BTreeMap<String, ShimMode>,
+    /// What `vpx <name>` does if the package is not installed.
+    #[serde(default, skip_serializing_if = "is_default_vpx_download")]
+    pub vpx_download: VpxDownload,
 }
 
 impl Config {
@@ -145,6 +161,11 @@ where
 /// Check if shim mode is the default (for skip_serializing_if)
 fn is_default_shim_mode(mode: &ShimMode) -> bool {
     *mode == ShimMode::Managed
+}
+
+/// Check if the `vpx` download setting is the default (for skip_serializing_if)
+fn is_default_vpx_download(setting: &VpxDownload) -> bool {
+    *setting == VpxDownload::Ask
 }
 
 /// Get the config file path (`<CONFIG>/config.json`).
@@ -260,6 +281,19 @@ mod tests {
         config.set_shim_modes(false, true, ShimMode::Managed);
         assert_eq!(config.node_shim_mode, ShimMode::SystemFirst);
         assert_eq!(config.package_manager_shim_modes.len(), PackageManagerType::ALL.len());
+    }
+
+    #[test]
+    fn vpx_download_is_saved_only_when_it_differs_from_the_default() {
+        assert_eq!(Config::default().vpx_download, VpxDownload::Ask);
+        assert_eq!(serde_json::to_value(Config::default()).unwrap(), serde_json::json!({}));
+
+        for (setting, name) in [(VpxDownload::Allow, "allow"), (VpxDownload::Deny, "deny")] {
+            let config = Config { vpx_download: setting, ..Config::default() };
+            let json = serde_json::json!({ "vpxDownload": name });
+            assert_eq!(serde_json::to_value(config).unwrap(), json);
+            assert_eq!(serde_json::from_value::<Config>(json).unwrap().vpx_download, setting);
+        }
     }
 
     #[test]
