@@ -410,7 +410,11 @@ mod tests {
         // direct-use guard keys off `is_ci` — the `None` pin unsets it to
         // exercise the non-CI path.
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, Some(temp_dir.path())), ("CI", None)],
+            [
+                (env_vars::VP_HOME, Some(temp_dir.path())),
+                ("CI", None),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
             |_| async move {
                 let status =
                     execute(cwd, vec!["20.18.0".into()], false, true, false).await.unwrap();
@@ -428,7 +432,11 @@ mod tests {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, temp_dir.path().as_os_str()), ("CI", std::ffi::OsStr::new("1"))],
+            [
+                (env_vars::VP_HOME, Some(temp_dir.path().as_os_str())),
+                ("CI", Some(std::ffi::OsStr::new("1"))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
             |_| async {
                 let status =
                     execute(cwd, vec!["20.18.0".into()], false, true, false).await.unwrap();
@@ -447,9 +455,10 @@ mod tests {
         let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, temp_dir.path().as_os_str()),
-                (env_vars::VP_ENV_USE_EVAL_ENABLE, std::ffi::OsStr::new("1")),
-                (env_vars::VP_SHELL, std::ffi::OsStr::new("powershell")),
+                (env_vars::VP_HOME, Some(temp_dir.path().as_os_str())),
+                (env_vars::VP_ENV_USE_EVAL_ENABLE, Some(std::ffi::OsStr::new("1"))),
+                (env_vars::VP_SHELL, Some(std::ffi::OsStr::new("powershell"))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 config::write_session_version("22.0.0").await.unwrap();

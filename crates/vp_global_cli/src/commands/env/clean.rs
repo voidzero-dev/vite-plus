@@ -245,6 +245,7 @@ mod tests {
                 (env_vars::VP_NODE_DIST_MIRROR, Some(server.base_url().into())),
                 // The variable takes precedence over `.node-version`.
                 (env_vars::VP_NODE_VERSION, None),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |config| async move {
                 config::save_config(&config::Config {

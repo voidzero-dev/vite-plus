@@ -1535,12 +1535,18 @@ mod tests {
     async fn test_pinned_message_no_file() {
         let temp_dir = TempDir::new().unwrap();
         let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-        vp_shared::EnvConfig::with_vars_async([(env_vars::VP_HOME, temp_dir.path())], |_| async {
-            assert_eq!(
-                pinned_message(&temp_path).await.unwrap(),
-                "No version pinned.\n  Run 'vp env pin <version>' to pin a version."
-            );
-        })
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, Some(temp_dir.path().as_os_str())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
+            |_| async {
+                assert_eq!(
+                    pinned_message(&temp_path).await.unwrap(),
+                    "No version pinned.\n  Run 'vp env pin <version>' to pin a version."
+                );
+            },
+        )
         .await;
     }
 
