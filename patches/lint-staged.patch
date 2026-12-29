@@ -1,0 +1,41 @@
+diff --git a/lib/getSpawnedTask.js b/lib/getSpawnedTask.js
+index 238a914..ef8cd0e 100644
+--- a/lib/getSpawnedTask.js
++++ b/lib/getSpawnedTask.js
+@@ -102,18 +102,21 @@ export const getSpawnedTask = ({
+ 
+     const taskFailed = () => result.exitCode > 0 || result.process?.signalCode
+ 
++    /** Windows can give the pid of an exited task to an unrelated process at once */
++    const taskExited = () => result.exitCode !== undefined || result.process?.signalCode
++
+     /** @type {keyof typeof Signal | undefined} */
+     let signal
+ 
+     abortController.signal.addEventListener(
+       'abort',
+       async () => {
+-        if (taskFailed() || !result.process) return
++        if (taskExited() || !result.process) return
+ 
+         signal = abortController.signal.reason
+-        const pid = result.process.pid
+-        result.process.kill(abortController.signal.reason)
+-        await killSubProcesses(pid)
++        /** Kill the task last, because it keeps its pid only while it runs */
++        await killSubProcesses(result.process.pid)
++        result.process.kill(signal)
+       },
+       { once: true }
+     )
+@@ -144,10 +147,6 @@ export const getSpawnedTask = ({
+         abortController.abort(Signal.SIGKILL)
+       }
+ 
+-      if (result.process?.pid) {
+-        await killSubProcesses(result.process.pid)
+-      }
+-
+       handleTaskOutput(command, output, ctx, signal, result)
+       throw createTaskError(command, result, ctx, result.process?.signalCode ?? signal)
+     }

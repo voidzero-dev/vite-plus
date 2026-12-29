@@ -1,0 +1,29 @@
+[[case]]
+name = "staged_leaves_exited_tasks_alone"
+vp = "local"
+skip-platforms = ["linux", "macos"]
+comment = "Windows can give the process ID of an exited task to an unrelated process, so lint-staged must not end it. The `taskkill.cmd` in the workspace replaces the system command and records its arguments."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "-m", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "a.txt", "changed\n"], snapshot = false },
+  { argv = ["git", "add", "a.txt"], snapshot = false },
+  { argv = ["vp", "staged"], comment = "The second task fails after the first one passed.", continue-on-failure = true },
+  { argv = ["vpt", "stat-file", "taskkill.log", "--assert", "missing"], comment = "Both tasks have exited, so `taskkill` did not run." },
+]
+
+[[case]]
+name = "staged_ends_running_cmd_task"
+vp = "local"
+skip-platforms = ["linux", "macos"]
+comment = "Package bins on Windows are `.cmd` files. When another task fails, lint-staged ends such a task together with the program that it started."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "-m", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "a.txt", "changed\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "a.md", "changed\n"], snapshot = false },
+  { argv = ["git", "add", "a.txt", "a.md"], snapshot = false },
+  { argv = ["vp", "staged"], comment = "`slow` needs 60 seconds, longer than the timeout of this step.", continue-on-failure = true, timeout = 30000 },
+]

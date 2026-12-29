@@ -402,6 +402,7 @@ patchedDependencies:
   chokidar@3.6.0: e17269188c54412478078f7ac7877c1d5a475a2f2438328e3a7e725513ccbf1f
   devframe@1.4.0: 7445b6dff52b624fcabd243c82135925cb96315c5f738b48097e72234eb1ae65
   dotenv-expand@13.0.0: 49330a663821151418e003e822a82a6a61d2f0f8a6e3cab00c1c94815a112889
+  lint-staged@^17.7.1: 629a37fcdc8b6fbf1ff62dc6dc9a118a634ef98adce8b0c8db2cd98eaab8ada5
   sirv@3.0.2: bdff24dcf974e66c415307615e28db5fdf44c1b4aba389e84b0e094350655330
 
 importers:
@@ -645,7 +646,7 @@ importers:
         version: 3.3.1
       lint-staged:
         specifier: 'catalog:'
-        version: 17.7.1
+        version: 17.7.1(patch_hash=629a37fcdc8b6fbf1ff62dc6dc9a118a634ef98adce8b0c8db2cd98eaab8ada5)
       minimatch:
         specifier: 'catalog:'
         version: 11.0.10
@@ -1003,7 +1004,7 @@ importers:
         version: 3.3.3(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))
       lint-staged:
         specifier: ^17.7.0
-        version: 17.7.1
+        version: 17.7.1(patch_hash=629a37fcdc8b6fbf1ff62dc6dc9a118a634ef98adce8b0c8db2cd98eaab8ada5)
       oxfmt:
         specifier: ^0.83.0
         version: 0.83.0(vite-plus@packages+cli)
@@ -11722,7 +11723,7 @@ snapshots:
 
   lilconfig@3.1.3: {}
 
-  lint-staged@17.7.1:
+  lint-staged@17.7.1(patch_hash=629a37fcdc8b6fbf1ff62dc6dc9a118a634ef98adce8b0c8db2cd98eaab8ada5):
     dependencies:
       picomatch: 4.0.7
       string-argv: 0.4.0
