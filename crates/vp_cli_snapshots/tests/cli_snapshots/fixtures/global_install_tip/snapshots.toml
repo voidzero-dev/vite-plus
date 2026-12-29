@@ -32,6 +32,18 @@ steps = [
 ]
 
 [[case]]
+name = "global_install_tip_homebrew"
+vp = "global"
+skip-platforms = ["windows"]
+unset-env = ["VP_CLI_TEST"]
+comment = "If Homebrew manages `vp`, only `brew upgrade` updates it."
+steps = [
+  { argv = ["node", "setup-homebrew.mjs"], snapshot = false },
+  { argv = ["npm", "install", "-g", "vite-plus@latest"], envs = [["PATH", "${workspace}/core/shims${PATH_SEPARATOR}${PATH}"]], comment = "Homebrew Core" },
+  { argv = ["npm", "install", "-g", "vite-plus@latest"], envs = [["PATH", "${workspace}/tap/shims${PATH_SEPARATOR}${PATH}"]], comment = "The official tap" },
+]
+
+[[case]]
 name = "global_install_canceled"
 vp = "global"
 # Windows has no SIGTERM.

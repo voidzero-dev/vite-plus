@@ -17,7 +17,7 @@ use crate::commands::global::LEGACY_PACKAGE_MANAGER_PACKAGES;
 pub(super) enum Tip {
     /// `vp install -g <package>`
     Install,
-    /// `vp upgrade`
+    /// `vp upgrade`, or `brew upgrade <formula>` if Homebrew manages `vp`
     Upgrade,
 }
 
@@ -56,14 +56,19 @@ fn is_typed_in_a_shell() -> bool {
 
 impl Tip {
     pub(super) fn print(self) {
-        let command = |command| style(command).for_stderr().blue().bright();
+        let highlight = |command: &str| style(format!("`{command}`")).for_stderr().blue().bright();
         output::note(&match self {
             Self::Install => format!(
                 "To keep a CLI working across Node.js versions, try {} next time.",
-                command("`vp install -g <package>`")
+                highlight("vp install -g <package>")
             ),
             Self::Upgrade => {
-                format!("To update the global Vite+ CLI, run {}.", command("`vp upgrade`"))
+                // With Homebrew, `vp upgrade` fails and names this command.
+                let upgrade = crate::homebrew::current().map_or_else(
+                    || "vp upgrade".to_string(),
+                    |homebrew| format!("brew upgrade {}", homebrew.formula),
+                );
+                format!("To update the global Vite+ CLI, run {}.", highlight(&upgrade))
             }
         });
     }
