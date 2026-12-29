@@ -1261,12 +1261,12 @@ async fn uninstall_locked(package_name: &str, dry_run: bool) -> Result<(), Error
         validate_bin_name(bin_name)?;
     }
 
+    let bin_dir = get_bin_dir()?;
+    let package_dir = match &metadata {
+        Some(metadata) => metadata.installation_dir()?,
+        None => PackageMetadata::installation_dir_for(&package_name, "")?,
+    };
     if dry_run {
-        let bin_dir = get_bin_dir()?;
-        let package_dir = match &metadata {
-            Some(metadata) => metadata.installation_dir()?,
-            None => PackageMetadata::installation_dir_for(&package_name, "")?,
-        };
         let metadata_path = PackageMetadata::metadata_path(&package_name)?;
 
         output::raw(&format!("Would uninstall {}:", package_name));
@@ -1286,20 +1286,32 @@ async fn uninstall_locked(package_name: &str, dry_run: bool) -> Result<(), Error
         return Ok(());
     }
 
+    let legacy = metadata.as_ref().is_none_or(|metadata| metadata.install_id.is_empty());
+    #[cfg(windows)]
+    {
+        // Preserve the active shims and ownership records if the package is still running.
+        use crate::commands::windows_uninstall;
+        windows_uninstall::check_tree(package_dir.as_path(), |name| {
+            legacy && is_nested_install_id(name)
+        })?;
+        for bin_name in &bins {
+            if !is_protected_shim(bin_name, false) {
+                windows_uninstall::check_executable(
+                    bin_dir.join(format!("{bin_name}.exe")).as_path(),
+                )?;
+            }
+        }
+    }
+
     // Remove shims and bin configs
-    let bin_dir = get_bin_dir()?;
     for bin_name in &bins {
         remove_package_shim(&bin_dir, bin_name).await?;
         BinConfig::delete(bin_name).await?;
     }
 
     // Remove package directory
-    let package_dir = match &metadata {
-        Some(metadata) => metadata.installation_dir()?,
-        None => PackageMetadata::installation_dir_for(&package_name, "")?,
-    };
     if tokio::fs::try_exists(&package_dir).await.unwrap_or(false) {
-        if metadata.as_ref().is_none_or(|metadata| metadata.install_id.is_empty()) {
+        if legacy {
             remove_legacy_installation_contents(&package_dir).await?;
         } else {
             tokio::fs::remove_dir_all(&package_dir).await?;
@@ -1618,7 +1630,11 @@ mod tests {
         use tokio::process::Command;
 
         let temp = tempfile::tempdir().unwrap();
-        let vars = [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)];
+        let vars = [
+            (env_vars::VP_HOME, Some(temp.path())),
+            (env_vars::VP_NPM_VERSION, None),
+            (env_vars::VP_ENV_FORBIDDEN, None),
+        ];
         vp_shared::EnvConfig::with_vars_async(vars, |env| async move {
             // A local npm stand-in exercises activation without downloads or lifecycle scripts.
             let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
@@ -1688,7 +1704,11 @@ touch "$npm_config_prefix/prepared"
 
         let temp = tempfile::tempdir().unwrap();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)],
+            [
+                (env_vars::VP_HOME, Some(temp.path())),
+                (env_vars::VP_NPM_VERSION, None),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
             |env| async move {
                 // A local npm stand-in installs `pkg-a` with `shared`, and `pkg-b` with `shared` and `foreign`.
                 let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
@@ -2252,6 +2272,64 @@ printf '#!/bin/sh\n' > "$package/cli"
         .await;
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn uninstall_preserves_a_running_global_package_and_its_shim() {
+        let temp = tempfile::tempdir().unwrap();
+        vp_shared::EnvConfig::with_vars_async(
+            [(env_vars::VP_HOME, temp.path())],
+            |env| async move {
+                let mut metadata = PackageMetadata::new(
+                    "test-package".into(),
+                    "1.0.0".into(),
+                    "22.18.0".into(),
+                    None,
+                    vec!["tool".into()],
+                    HashSet::new(),
+                    "npm".into(),
+                );
+                metadata.install_id = Uuid::new_v4().to_string();
+                metadata.save().await.unwrap();
+                metadata.bin_config("tool".into()).save().await.unwrap();
+                let dir = metadata.installation_dir().unwrap();
+                let package = get_node_modules_dir(&dir, "test-package");
+                let shim = env.dirs.bin.join("tool.exe");
+                let marker = dir.join("a.txt");
+                std::fs::create_dir_all(&env.dirs.bin).unwrap();
+                std::fs::create_dir_all(&package).unwrap();
+                std::fs::write(&shim, "shim").unwrap();
+                std::fs::write(&marker, "keep").unwrap();
+                let exe = package.join("native.exe");
+                let mut child = crate::commands::windows_uninstall::run_executable(exe.as_path());
+
+                uninstall("test-package", true).await.unwrap();
+                let error = uninstall("test-package", false).await.unwrap_err();
+                assert!(error.to_string().contains("native.exe is in use"));
+                assert!(child.try_wait().unwrap().is_none());
+                assert!(marker.as_path().exists());
+                assert!(shim.as_path().exists());
+                assert!(BinConfig::load_sync("tool").unwrap().is_some());
+                assert!(PackageMetadata::load("test-package").await.unwrap().is_some());
+
+                child.wait().unwrap();
+                let mut launcher =
+                    crate::commands::windows_uninstall::run_executable(shim.as_path());
+                let error = uninstall("test-package", false).await.unwrap_err();
+                assert!(error.to_string().contains("tool.exe is in use"));
+                assert!(exe.as_path().exists());
+                assert!(BinConfig::load_sync("tool").unwrap().is_some());
+                launcher.wait().unwrap();
+
+                uninstall("test-package", false).await.unwrap();
+                assert!(!dir.as_path().exists());
+                assert!(!shim.as_path().exists());
+                assert!(BinConfig::load_sync("tool").unwrap().is_none());
+                assert!(PackageMetadata::load("test-package").await.unwrap().is_none());
+            },
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn test_uninstall_legacy_install_preserves_in_progress_nested_install() {
         use tempfile::TempDir;
@@ -2289,7 +2367,14 @@ printf '#!/bin/sh\n' > "$package/cli"
             tokio::fs::create_dir_all(replacement_package_json.parent().unwrap()).await.unwrap();
             tokio::fs::write(&replacement_package_json, "{}").await.unwrap();
 
+            // The replacement is outside the legacy uninstall, even if it is in use.
+            #[cfg(windows)]
+            let mut replacement = crate::commands::windows_uninstall::run_executable(
+                replacement_dir.join("replacement.exe").as_path(),
+            );
             uninstall(package_name, false).await.unwrap();
+            #[cfg(windows)]
+            replacement.wait().unwrap();
 
             assert!(!legacy_package_json.as_path().exists());
             assert!(replacement_package_json.as_path().exists());

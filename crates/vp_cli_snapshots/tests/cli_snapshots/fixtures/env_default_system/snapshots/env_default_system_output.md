@@ -114,7 +114,7 @@ PATH
 Node.js Resolution
     Directory         <workspace>
     Source            system PATH
-    Version           <version>
+    Version           20.20.2
   ✓ Node binary       <workspace>/system-bin/node
 
 ✓ All checks passed

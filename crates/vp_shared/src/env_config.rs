@@ -487,6 +487,9 @@ impl EnvConfig {
         Self::with_vars_async([(env_vars::VP_HOME, home.path())], f).await
     }
 
+    const PATH_TOOLS_VARS: [(&'static str, Option<&'static str>); 2] =
+        [(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, Some("1")), (env_vars::VP_ENV_FORBIDDEN, None)];
+
     /// Run `f` in a test that spawns a real tool from `PATH`, such as `node`
     /// or `npm`.
     ///
@@ -501,6 +504,9 @@ impl EnvConfig {
     /// user's shell profiles. `.cargo/config.toml` sets the same variable for
     /// each test that cargo starts.
     ///
+    /// A shim fails when `VP_ENV_FORBIDDEN=1` is set, so this function also
+    /// unsets that variable.
+    ///
     /// The child keeps the `VP_HOME` of the caller: an installation in a custom
     /// root needs it. Thus a `VP_HOME` that the test or the developer's shell
     /// sets still reaches the child.
@@ -513,7 +519,7 @@ impl EnvConfig {
     /// });
     /// ```
     pub fn with_path_tools<R>(f: impl FnOnce() -> R) -> R {
-        Self::with_vars([(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, "1")], |_| f())
+        Self::with_vars(Self::PATH_TOOLS_VARS, |_| f())
     }
 
     /// Async form of [`with_path_tools`](Self::with_path_tools).
@@ -521,7 +527,7 @@ impl EnvConfig {
     /// Like [`with_vars_async`](Self::with_vars_async), this function requires
     /// a current-thread runtime. This is the `#[tokio::test]` default.
     pub async fn with_path_tools_async<R, Fut: Future<Output = R>>(f: impl FnOnce() -> Fut) -> R {
-        Self::with_vars_async([(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, "1")], |_| f()).await
+        Self::with_vars_async(Self::PATH_TOOLS_VARS, |_| f()).await
     }
 }
 

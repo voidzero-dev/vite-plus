@@ -8,7 +8,7 @@ use crate::{
     eslint::rewrite_eslint_script,
     prettier::rewrite_prettier_script,
     script_rewrite::{rewrite_bunx_commands, rewrite_pack_flags},
-    vite_command::move_vite_command,
+    vite_command::{move_vite_command, rewrite_launched_vite},
 };
 
 // Marker to replace "cross-env " before ast-grep processing
@@ -112,14 +112,50 @@ pub fn rewrite_prettier(scripts_json: &str, appends_files: bool) -> Result<Optio
     transform_scripts_json(scripts_json, |script| rewrite_prettier_script(script, appends_files))
 }
 
-/// rewrite scripts json content using rules from `rules_yaml`
+/// rewrite scripts json content using rules from `rules_yaml`, for a lint-staged config or a part
+/// of the scripts of a `package.json`; `rewrite_package_scripts` takes all of them
 pub fn rewrite_scripts(scripts_json: &str, rules_yaml: &str) -> Result<Option<String>, Error> {
     let rules = ast_grep::load_rules(rules_yaml)?;
     transform_scripts_json(scripts_json, |raw_script| rewrite_script(raw_script, &rules))
 }
 
+/// Rewrite all `scripts` of a `package.json` like `rewrite_scripts`, and also `vite` where `pnpm`
+/// or `yarn` starts it. `pnpm vite`, `yarn vite` and `yarn run vite` stay if a script named `vite`
+/// (other than `"vite": "vite"`), `previte`, `postvite` or `vp` would run before or after the
+/// rewrite, so this needs all scripts at once. Values that are not strings stay too.
+pub fn rewrite_package_scripts(
+    scripts_json: &str,
+    rules_yaml: &str,
+) -> Result<Option<String>, Error> {
+    let rules = ast_grep::load_rules(rules_yaml)?;
+    let mut scripts: Map<String, Value> = serde_json::from_str(scripts_json)?;
+    // `"vite": "vite"` runs Vite too.
+    let has_vite_script = scripts.get("vite").is_some_and(|script| script != "vite");
+    // `pnpm vp` would run a script named `vp`, and neither `previte` nor `postvite`.
+    let keep_short_forms = has_vite_script
+        || ["previte", "postvite", "vp"].iter().any(|name| scripts.contains_key(*name));
+    let mut updated = false;
+    for (name, script) in &mut scripts {
+        let Value::String(script) = script else { continue };
+        // `pnpm vite build` adds `build` to `"vite": "pnpm exec vite"`, so don't add `dev` there.
+        let launched = if has_vite_script && name == "vite" {
+            script.clone()
+        } else {
+            rewrite_launched_vite(script, keep_short_forms, |vite| rewrite_script(vite, &rules))
+        };
+        let new_script = rewrite_script(&launched, &rules);
+        if new_script != *script {
+            updated = true;
+            *script = new_script;
+        }
+    }
+    Ok(if updated { Some(serde_json::to_string_pretty(&scripts)?) } else { None })
+}
+
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn assert_bash_syntax(script: &str) {
@@ -688,6 +724,129 @@ fix: vp pack
 }
         "#
             .trim()
+        );
+    }
+
+    #[test]
+    fn rewrite_vite_behind_pnpm_and_yarn() {
+        for (before, after) in [
+            ("pnpm vite", "pnpm vp dev"),
+            ("pnpm vite build --mode production", "pnpm vp build --mode production"),
+            ("pnpm exec vite --port 3000", "pnpm exec vp dev --port 3000"),
+            ("pnpm exec -- vite preview", "pnpm exec -- vp preview"),
+            ("pnpm --filter app exec vite", "pnpm --filter app exec vp dev"),
+            ("pnpm -rs exec vite build", "pnpm -rs exec vp build"),
+            (
+                "pnpm -r --filter='./apps/*' exec vite build",
+                "pnpm -r --filter='./apps/*' exec vp build",
+            ),
+            ("DEBUG=vite:* pnpm vite build", "DEBUG=vite:* pnpm vp build"),
+            ("yarn vite build", "yarn vp build"),
+            ("yarn run vite build", "yarn run vp build"),
+            ("eslint . && pnpm vite build", "eslint . && pnpm vp build"),
+            (
+                "echo 'a |b' && pnpm vite build && cd dist",
+                "echo 'a |b' && pnpm vp build && cd dist",
+            ),
+            (
+                "cross-env NODE_ENV=production pnpm exec vite build",
+                "cross-env NODE_ENV=production pnpm exec vp build",
+            ),
+            ("cross-env 'A=b c' pnpm vite build", "cross-env 'A=b c' pnpm vp build"),
+            (
+                "echo cd && pnpm --filter source exec vite build",
+                "echo cd && pnpm --filter source exec vp build",
+            ),
+        ] {
+            let scripts = json!({ "build": before }).to_string();
+            let updated = rewrite_package_scripts(&scripts, &RULES_YAML).unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&updated).unwrap(), json!({ "build": after }));
+            assert_eq!(rewrite_package_scripts(&updated, &RULES_YAML).unwrap(), None, "{after}");
+        }
+        for script in [
+            "pnpm run vite build",
+            "pnpm --filter app vite build",
+            "pnpm --filter exec vite build",
+            "pnpm --reporter exec vite build",
+            "pnpm -C ../app exec vite build",
+            "pnpm --dir=../app exec vite build",
+            "pnpm run check -- pnpm vite build",
+            "cd frontend && yarn install && yarn vite build",
+            "\"cd\" frontend && pnpm exec vite build",
+            "(cd frontend && pnpm exec vite build)",
+            ". ./enter.sh && pnpm exec vite build",
+            "A=b command . ./enter.sh && pnpm exec vite build",
+            "time A=b cd frontend && pnpm exec vite build",
+            "eval 'cd frontend' && pnpm exec vite build",
+            "yarn vite -- build",
+            "yarn vite --mode production -- build",
+            "pnpm -w exec vite build",
+            "pnpm --filter $APP exec vite build",
+            "pnpm --filter ./apps/* exec vite build",
+            "pnpm --filter './apps/'* exec vite build",
+            "pnpm --filter {a,b} exec vite build",
+            "./print=argv pnpm exec vite build",
+            "'A=b' pnpm exec vite build",
+            "1=2 pnpm exec vite build",
+            "=1 pnpm exec vite build",
+            "cross-env ./[a=1] pnpm exec vite build",
+            "pnpm vite build | tee build.log",
+            "echo 'a |b' && pnpm vite build # comment",
+            "pnpm add vite",
+            "pnpm exec vitest run",
+            "pnpm exec eslint .",
+            "yarn workspace app vite build",
+            "yarn exec vite build",
+            "npx vite build",
+            "npm exec vite build",
+            "echo pnpm vite build",
+        ] {
+            let scripts = json!({ "build": script }).to_string();
+            assert_eq!(rewrite_package_scripts(&scripts, &RULES_YAML).unwrap(), None, "{script}");
+        }
+    }
+
+    #[test]
+    fn keep_package_manager_commands_that_run_a_vite_script() {
+        let scripts = json!({
+            "vite": "node vite.mjs",
+            "a": "pnpm vite build",
+            "b": "yarn vite build",
+            "c": "yarn run vite build",
+            "d": "pnpm exec vite build",
+        });
+        let updated = rewrite_package_scripts(&scripts.to_string(), &RULES_YAML).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&updated).unwrap(),
+            json!({
+                "vite": "node vite.mjs",
+                "a": "pnpm vite build",
+                "b": "yarn vite build",
+                "c": "yarn run vite build",
+                "d": "pnpm exec vp build",
+            })
+        );
+
+        for name in ["previte", "postvite", "vp"] {
+            let scripts = json!({ name: "node script.mjs", "build": "pnpm vite build" });
+            let updated = rewrite_package_scripts(&scripts.to_string(), &RULES_YAML).unwrap();
+            assert_eq!(updated, None, "{name}");
+        }
+
+        // `pnpm vite build` passes `build` to the script.
+        let open = "pnpm exec vite --open";
+        let scripts = json!({ "vite": open, "open": open, "build": "pnpm vite build" });
+        let updated = rewrite_package_scripts(&scripts.to_string(), &RULES_YAML).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&updated).unwrap(),
+            json!({ "vite": open, "open": "pnpm exec vp dev --open", "build": "pnpm vite build" })
+        );
+
+        let scripts = json!({ "vite": "vite", "build": "pnpm vite build" });
+        let updated = rewrite_package_scripts(&scripts.to_string(), &RULES_YAML).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&updated).unwrap(),
+            json!({ "vite": "vp dev", "build": "pnpm vp build" })
         );
     }
 

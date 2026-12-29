@@ -137,6 +137,11 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
         if !dirs.iter().any(|dir| dir.exists()) {
             return Err(Error::Other(format!("{label} is not installed").into()));
         }
+        // Check every layout and every requested component before deleting any of them.
+        #[cfg(windows)]
+        for dir in dirs {
+            crate::commands::windows_uninstall::check_tree(dir, |_| false)?;
+        }
     }
     for (label, dirs) in targets {
         for dir in dirs {
@@ -280,5 +285,69 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let error = run_uninstall(temp.path()).await.unwrap_err().to_string();
         assert!(error.contains("pnpm v10.34.7 is not installed"), "unexpected error: {error}");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn uninstall_preserves_a_running_node_installation() {
+        let temp = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async(
+            [(vp_shared::env_vars::VP_HOME, temp.path())],
+            |env| async move {
+                let dir = env.dirs.data.join("js_runtime/node/22.18.0");
+                std::fs::create_dir_all(&dir).unwrap();
+                let marker = dir.join("a.txt");
+                std::fs::write(&marker, "keep").unwrap();
+                let exe = dir.join("node.exe");
+                let mut child = crate::commands::windows_uninstall::run_executable(exe.as_path());
+                let specs = vec!["22.18.0".to_string()];
+
+                let error = uninstall(specs.clone()).await.unwrap_err();
+                assert!(error.to_string().contains("node.exe is in use"));
+                assert!(child.try_wait().unwrap().is_none());
+                assert!(marker.as_path().exists());
+
+                child.wait().unwrap();
+                assert!(uninstall(specs).await.unwrap().success());
+                assert!(!dir.as_path().exists());
+            },
+        )
+        .await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn uninstall_checks_every_target_before_removing_the_first() {
+        let temp = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async(
+            [(vp_shared::env_vars::VP_HOME, temp.path())],
+            |env| async move {
+                let node = env.dirs.data.join("js_runtime/node/22.18.0");
+                let family = env.dirs.data.join("package_manager/bun");
+                let legacy = family.join("1.5.0");
+                let cached = family.join(".cache-v1/1.5.0");
+                let bin = cached.join("r-00000000000000000000000000000000/bun/bin");
+                for dir in [&node, &legacy, &bin] {
+                    std::fs::create_dir_all(dir).unwrap();
+                }
+                let exe = bin.join("bun.exe");
+                let mut child = crate::commands::windows_uninstall::run_executable(exe.as_path());
+                let specs = vec!["22.18.0".to_string(), "bun@1.5.0".to_string()];
+
+                let error = uninstall(specs.clone()).await.unwrap_err();
+                assert!(error.to_string().contains("bun.exe is in use"));
+                assert!(child.try_wait().unwrap().is_none());
+                assert!(node.as_path().exists());
+                assert!(legacy.as_path().exists());
+                assert!(exe.as_path().exists());
+
+                child.wait().unwrap();
+                assert!(uninstall(specs).await.unwrap().success());
+                for dir in [&node, &legacy, &cached] {
+                    assert!(!dir.as_path().exists());
+                }
+            },
+        )
+        .await;
     }
 }

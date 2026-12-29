@@ -862,7 +862,7 @@ mod tests {
     async fn test_delegate_to_local_cli_prints_node_version() {
         let vp_home = shared_vp_home();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
+            [(env_vars::VP_HOME, Some(vp_home.as_os_str())), (env_vars::VP_ENV_FORBIDDEN, None)],
             |_| async {
                 use std::io::Write;
 
@@ -922,9 +922,10 @@ mod tests {
             tokio::fs::write(project.join(".node-version"), "24.11.0\n").await.unwrap();
             vp_shared::EnvConfig::with_vars_async(
                 [
-                    (env_vars::VP_HOME, temp.path().as_os_str()),
-                    (env_vars::VP_NODE_VERSION, OsStr::new(selector)),
-                    (env_vars::VP_NODE_DIST_MIRROR, OsStr::new(&mirror)),
+                    (env_vars::VP_HOME, Some(temp.path().as_os_str())),
+                    (env_vars::VP_NODE_VERSION, Some(OsStr::new(selector))),
+                    (env_vars::VP_NODE_DIST_MIRROR, Some(OsStr::new(&mirror))),
+                    (env_vars::VP_ENV_FORBIDDEN, None),
                 ],
                 |env| async move {
                     // Only the resolved release is cached, so raw selectors cannot succeed.
@@ -1024,7 +1025,7 @@ mod tests {
         // shared root keeps the downloaded runtime warm across tests and runs.
         let vp_home = shared_vp_home();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
+            [(env_vars::VP_HOME, Some(vp_home.as_os_str())), (env_vars::VP_ENV_FORBIDDEN, None)],
             |_| async {
                 // Node 20.20.2 remains below the declared floor and shares the
                 // runtime already used by the explicit-version execution test.
