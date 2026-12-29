@@ -94,7 +94,7 @@ An update without `--latest` or a version specification installs the release tha
 
 You can still use `npm install -g`, `pnpm add -g`, and `bun add -g`. The package manager then stores the package in its own global directory, and the installed command runs on the Node.js version of the current project. It can fail in a project whose version it does not support.
 
-A command from `vp install -g` always runs on the Node.js version that Vite+ installed it with. For this reason, Vite+ prints a tip about `vp install -g` after a global install with npm, pnpm, or Bun in a terminal. The tip does not appear in CI or with options such as `--silent`.
+A command from `vp install -g` always runs on the Node.js version that Vite+ installed it with. For this reason, Vite+ prints a tip about `vp install -g` when you type a global install with npm, pnpm, or Bun in a terminal. The tip does not appear in CI or with options such as `--silent`. On macOS and Linux, it also does not appear in scripts.
 
 ## Tools That Update Themselves
 

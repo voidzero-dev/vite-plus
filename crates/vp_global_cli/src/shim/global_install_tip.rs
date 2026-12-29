@@ -24,7 +24,25 @@ pub(super) fn applies_to(tool: &str, args: &[String]) -> bool {
     };
     // npm also reads these options from its config, so ask npm itself after the install.
     let quiet = kind != PackageManagerType::Npm && requests_quiet_output(&kind.to_string(), args);
-    installs_global_package(kind, args) && OptionalNote::Tip.should_print(quiet)
+    installs_global_package(kind, args)
+        && OptionalNote::Tip.should_print(quiet)
+        && is_typed_in_a_shell()
+}
+
+/// A script or another program can cancel the install with a signal to the process ID of the
+/// shim. The tool must then have that ID, so the shim cannot wait to print the tip. Ctrl+C
+/// in a shell also reaches a tool that the shim waits for.
+#[cfg(unix)]
+fn is_typed_in_a_shell() -> bool {
+    use std::os::fd::AsRawFd;
+
+    vp_shared::leads_foreground_job(std::io::stdin().as_raw_fd())
+}
+
+#[cfg(windows)]
+fn is_typed_in_a_shell() -> bool {
+    // The shim always waits, and the tool ends with it.
+    true
 }
 
 pub(super) fn print() {

@@ -26,34 +26,12 @@ fn sync_child_pwd(cmd: &mut std::process::Command) {
 /// Spawn a tool as a child process and wait for completion.
 ///
 /// Unlike `exec_tool()`, this does NOT replace the current process on Unix,
-/// allowing the caller to run code after the tool exits. Signals still reach the tool.
-pub async fn spawn_tool(path: &AbsolutePath, args: &[String], env: ToolPathEnv) -> i32 {
-    #[cfg(unix)]
-    {
-        let cmd = tool_command(path, args, env, None);
-        exit_code(path, vp_command::run_forwarding_signals(cmd.into()).await)
-    }
-
-    #[cfg(windows)]
-    {
-        spawn(path, args, env, None)
-    }
+/// allowing the caller to run code after the tool exits.
+pub fn spawn_tool(path: &AbsolutePath, args: &[String], env: ToolPathEnv) -> i32 {
+    spawn(path, args, env, None)
 }
 
-#[cfg(windows)]
 fn spawn(path: &AbsolutePath, args: &[String], env: ToolPathEnv, var: Option<ToolVar>) -> i32 {
-    // Ctrl+C reaches the child too; wait for its cleanup instead of dying first, so the
-    // caller sees the child's exit.
-    let mut cmd = tool_command(path, args, env, var);
-    exit_code(path, vp_command::run_in_place(&mut cmd))
-}
-
-fn tool_command(
-    path: &AbsolutePath,
-    args: &[String],
-    env: ToolPathEnv,
-    var: Option<ToolVar>,
-) -> std::process::Command {
     // Use the same managed .cmd policy as vp_command. Otherwise an interactive
     // package-manager shim leaves cmd.exe waiting at its batch termination
     // prompt after Ctrl+C, even though the trampoline and vp have exited.
@@ -67,10 +45,12 @@ fn tool_command(
     };
     cmd.args(args).envs(env.into_envs()).envs(var);
     sync_child_pwd(&mut cmd);
-    cmd
-}
-
-fn exit_code(path: &AbsolutePath, status: std::io::Result<std::process::ExitStatus>) -> i32 {
+    // Ctrl+C reaches the child too; wait for its cleanup instead of dying first, so the
+    // caller sees the child's exit.
+    #[cfg(windows)]
+    let status = vp_command::run_in_place(&mut cmd);
+    #[cfg(not(windows))]
+    let status = cmd.status();
     match status {
         Ok(status) => exit_code_from_status(status),
         Err(e) => {
@@ -110,7 +90,9 @@ pub fn exec_tool_with_var(
 fn exec_unix(path: &AbsolutePath, args: &[String], env: ToolPathEnv, var: Option<ToolVar>) -> i32 {
     use std::os::unix::process::CommandExt;
 
-    let mut cmd = tool_command(path, args, env, var);
+    let mut cmd = std::process::Command::new(path.as_path());
+    cmd.args(args).envs(env.into_envs()).envs(var);
+    sync_child_pwd(&mut cmd);
 
     // exec replaces the current process - this only returns on error
     let err = cmd.exec();

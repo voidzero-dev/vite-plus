@@ -1237,7 +1237,7 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
     // For npm install/uninstall -g, use spawn+wait so we can post-check/cleanup binaries
     if tool == "npm" {
         if let Some(parsed) = parse_npm_global_install(args) {
-            let exit_code = exec::spawn_tool(&tool_path, args, child_env.clone()).await;
+            let exit_code = exec::spawn_tool(&tool_path, args, child_env.clone());
             if exit_code != 0 {
                 return exit_code;
             }
@@ -1277,7 +1277,7 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
             let node_dir = node_prefix_from_binary(&node_path);
             let npm_prefix = resolve_npm_prefix(&parsed, &tool_path, &node_dir, &child_env);
             let bin_names = collect_bin_names_from_npm(&parsed.packages, &npm_prefix, &node_dir);
-            let exit_code = exec::spawn_tool(&tool_path, args, child_env).await;
+            let exit_code = exec::spawn_tool(&tool_path, args, child_env);
             if exit_code == 0 {
                 remove_npm_global_uninstall_links(&bin_names, &npm_prefix);
             }
@@ -1285,9 +1285,9 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
         }
     }
 
-    // The tip needs a terminal, so scripts and CI always use the exec below.
+    // Only a command that a user typed has a tip. All others use the exec below.
     if tip {
-        let exit_code = exec::spawn_tool(&tool_path, args, child_env.clone()).await;
+        let exit_code = exec::spawn_tool(&tool_path, args, child_env.clone());
         // npm gets here without link checks, for example to install from a URL.
         if exit_code == 0
             && (tool != "npm"

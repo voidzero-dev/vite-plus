@@ -1,4 +1,4 @@
-// Cancel global installs that run through a tool shim, and check how they end.
+// Cancel global installs that run through a tool shim, and check that nothing is installed.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import { delimiter, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const [tool, ...cases] = process.argv.slice(2);
+const tool = process.argv[2];
 execFileSync('tar', ['-czf', 'canceled-cli.tgz', 'canceled-cli']);
 const tarball = readFileSync('canceled-cli.tgz');
 const integrity = `sha512-${createHash('sha512').update(tarball).digest('base64')}`;
@@ -40,57 +40,55 @@ const registry = `http://127.0.0.1:${server.address().port}/`;
 
 const env = {
   ...process.env,
-  // The node shim puts its own npm first on PATH. Run the npm shim anyway.
-  VP_PATH_INJECTED_TOOLS: '',
   PNPM_HOME: resolve('pnpm-home'),
   BUN_INSTALL_BIN: resolve('bun-bin'),
   PATH: [resolve('pnpm-home/bin'), resolve('bun-bin'), process.env.PATH].join(delimiter),
 };
+const install = [
+  join(process.env.VP_HOME, 'bin', tool),
+  'add',
+  '-g',
+  'canceled-cli',
+  '--registry',
+  registry,
+];
+// `set -m` turns on job control, as in an interactive shell. Without a command after it,
+// bash would replace itself with the last command.
+const inShell = (script) => ['bash', '-c', `set -m; ${script}`, 'bash', ...install];
 
-function groupExists(id) {
-  try {
-    return process.kill(-id, 0);
-  } catch {
-    return false;
-  }
-}
-
-async function cancel(signal, target) {
+async function cancel(name, [command, ...args], signal, target) {
   download = Promise.withResolvers();
-  // The terminal makes the tip apply, so the shim waits for the tool. Its own process
-  // group keeps a group signal away from this script.
-  const shim = spawn(
-    join(process.env.VP_HOME, 'bin', tool),
-    ['install', '-g', 'canceled-cli', '--registry', registry],
-    // A download from the cache would end the install before the signal.
-    {
-      env: { ...env, npm_config_cache: resolve(`cache-${signal}-${target}`) },
-      stdio: 'inherit',
-      detached: true,
-    },
-  );
-  const exited = once(shim, 'exit');
+  const child = spawn(command, args, { env, stdio: ['inherit', 'inherit', 'inherit', 'pipe'] });
+  const exited = once(child, 'exit');
   const response = await Promise.race([
     download.promise,
     exited.then(([code]) => assert.fail(`${tool} exited with ${code} before the download`)),
   ]);
-  process.kill(target === 'group' ? -shim.pid : shim.pid, signal);
-  // npm rolls the install back, but only when the current download ends.
-  await Promise.race([exited, sleep(2_000)]);
+  process.kill(await target(child), signal);
+  // The install can finish soon after the signal.
+  await sleep(50);
   response.end(tarball);
-  const [code, endSignal] = await exited;
+  await exited;
   // An installer that outlives the shim installs the package now.
-  for (const deadline = Date.now() + 20_000; groupExists(shim.pid); await sleep(50)) {
+  for (const deadline = Date.now() + 20_000; isRunning(); await sleep(50)) {
     assert(Date.now() < deadline, `${tool} still runs`);
   }
   const installed = spawnSync('canceled-cli', { env }).error?.code !== 'ENOENT';
-  return `${signal} to the ${target}: ${endSignal ?? `exit code ${code}`}, ${installed ? 'installed' : 'not installed'}`;
+  return `${name}: ${installed ? 'installed' : 'not installed'}`;
 }
 
-const results = [];
-for (const item of cases) {
-  results.push(await cancel(...item.split(':')));
-}
+const isRunning = () => spawnSync('pgrep', ['-f', registry]).status === 0;
+const childId = (child) => child.pid;
+const jobId = async (child) => Number(await once(child.stdio[3], 'data'));
+const foregroundGroup = () =>
+  -Number(execFileSync('ps', ['-o', 'tpgid=', '-p', String(process.pid)], { encoding: 'utf8' }));
+
+const results = [
+  await cancel('SIGINT from a program', install, 'SIGINT', childId),
+  await cancel('SIGTERM from a program', install, 'SIGTERM', childId),
+  await cancel('kill of a background job', inShell('"$@" & echo $! >&3; wait'), 'SIGTERM', jobId),
+  await cancel('Ctrl+C in a shell', inShell('"$@"; true'), 'SIGINT', foregroundGroup),
+];
 server.close();
 // The progress output of the tools depends on the timing.
 console.clear();

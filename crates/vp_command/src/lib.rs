@@ -25,8 +25,6 @@ use vt_path::{AbsolutePath, AbsolutePathBuf};
 mod child_job;
 mod external_tool;
 mod ps1_shim;
-#[cfg(unix)]
-mod signal_forwarding;
 
 #[cfg(windows)]
 pub use child_job::run_in_place;
@@ -35,8 +33,6 @@ pub use external_tool::{
     is_global_package, is_managed_install,
 };
 pub use ps1_shim::{is_in_node_modules_bin, rewrite_cmd_to_powershell};
-#[cfg(unix)]
-pub use signal_forwarding::run_forwarding_signals;
 
 #[cfg(feature = "fspy")]
 bitflags! {

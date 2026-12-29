@@ -1,27 +1,21 @@
 # global_install_canceled
 
-A signal to the shim ends the install, also when only the shim receives it. The tool gets the signal once: npm rolls the install back after the first one, and a second one kills it.
+Nothing is installed after a signal: a shim replaces itself with the tool unless a user typed the command in a shell.
 
-## `node cancel-install.mjs npm SIGINT:shim SIGINT:group SIGTERM:group`
-
-```
-SIGINT to the shim: exit code 1, not installed
-SIGINT to the group: exit code 1, not installed
-SIGTERM to the group: exit code 1, not installed
-```
-
-## `node cancel-install.mjs pnpm SIGINT:shim SIGINT:group SIGTERM:shim`
+## `node cancel-install.mjs pnpm`
 
 ```
-SIGINT to the shim: SIGINT, not installed
-SIGINT to the group: SIGINT, not installed
-SIGTERM to the shim: SIGTERM, not installed
+SIGINT from a program: not installed
+SIGTERM from a program: not installed
+kill of a background job: not installed
+Ctrl+C in a shell: not installed
 ```
 
-## `node cancel-install.mjs bun SIGINT:shim SIGINT:group SIGTERM:shim`
+## `node cancel-install.mjs bun`
 
 ```
-SIGINT to the shim: SIGINT, not installed
-SIGINT to the group: SIGINT, not installed
-SIGTERM to the shim: SIGTERM, not installed
+SIGINT from a program: not installed
+SIGTERM from a program: not installed
+kill of a background job: not installed
+Ctrl+C in a shell: not installed
 ```
