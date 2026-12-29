@@ -340,13 +340,22 @@ async fn execute_with_version(
 
     // Start a system package manager by path. On Windows, a spawn by name finds
     // only `.exe` files, so it skips `npm.cmd` and starts a Vite+ shim.
-    let system_tool = system_bin_dirs
+    let program = system_bin_dirs
         .into_iter()
         .find(|(kind, _)| PackageManagerType::from_tool(cmd) == Some(*kind))
         .and_then(|(_, dir)| {
             vp_command::resolve_bin(cmd, Some(dir.as_path().as_os_str()), cwd).ok()
         });
-    let mut child = match system_tool {
+    // For other bare commands, use PATHEXT on the child's PATH. A spawn by
+    // name would miss batch files, including those in the selected runtime.
+    #[cfg(windows)]
+    let program = program.or_else(|| {
+        if cmd.contains(['/', '\\', ':']) {
+            return None;
+        }
+        vp_command::resolve_bin(cmd, Some(child_env.path()), cwd).ok()
+    });
+    let mut child = match program {
         Some(path) => tokio::process::Command::new(path.as_path()),
         None => tokio::process::Command::new(cmd),
     };
@@ -414,6 +423,36 @@ mod tests {
                 let result = execute(&cwd, Some("20.20.2"), None, None, &command).await;
                 let status = result.expect("Node execution should succeed");
                 assert!(status.success(), "Node should run with the requested version");
+            },
+        )
+        .await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn explicit_node_resolves_batch_commands_on_the_child_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home with spaces");
+        vp_shared::EnvConfig::with_vars_async(
+            [(env_vars::VP_HOME, Some(home.as_os_str())), (env_vars::VP_ENV_FORBIDDEN, None)],
+            |env| async move {
+                let cwd = vt_path::AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+                std::fs::create_dir(cwd.join(".git")).unwrap();
+                std::fs::write(cwd.join("package.json"), "{}").unwrap();
+                let bin = env.dirs.data.join("js_runtime/node/22.18.0");
+                std::fs::create_dir_all(&bin).unwrap();
+                std::fs::write(bin.join("node.exe"), "").unwrap();
+                for ext in ["cmd", "bat"] {
+                    let name = format!("vp-test-{ext}");
+                    std::fs::write(
+                        bin.join(format!("{name}.{ext}")),
+                        "@if \"%~1\"==\"hello world\" exit /b 42\r\n@exit /b 1\r\n",
+                    )
+                    .unwrap();
+                    let args = [name, "hello world".to_string()];
+                    let status = execute(&cwd, Some("22.18.0"), None, None, &args).await.unwrap();
+                    assert_eq!(status.code(), Some(42));
+                }
             },
         )
         .await;
