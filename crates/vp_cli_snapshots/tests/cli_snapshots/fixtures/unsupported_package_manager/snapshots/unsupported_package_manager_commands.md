@@ -28,7 +28,7 @@ error: packageManager "vlt@1.0.0" in <workspace>/package.json is not supported (
 error: packageManager "vlt@1.0.0" in <workspace>/package.json is not supported (supported: pnpm, yarn, npm, bun). Run that package manager directly.
 ```
 
-## `vpx example`
+## `vpx -y example`
 
 **Exit code:** 1
 

@@ -1,4 +1,4 @@
-//! Block keyboard input while a progress row is visible, like clack's `block()`.
+//! Block keyboard input while a progress row or a prompt is visible, like clack's `block()`.
 //! The terminal switches to Node's raw mode except that Ctrl+C and Ctrl+Z keep
 //! sending signals, so no reader thread is needed. The cursor is hidden like
 //! clack's, and pending input is discarded on release so it does not reach the
@@ -13,11 +13,15 @@ use std::sync::{
 /// Only one row blocks input at a time, which keeps the saved state exclusive.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-pub(super) struct InputBlock(sys::Guard);
+pub struct InputBlock(sys::Guard);
 
 /// Returns `None` unless stdin is a terminal in its normal line-editing mode.
 /// A terminal another program already switched to raw mode is left alone.
-pub(super) fn block() -> Option<InputBlock> {
+///
+/// A prompt that reads single keys can still read them. It does not have to restore the
+/// cursor itself if Ctrl+C ends the process, and a key pressed before it reads does not echo.
+#[must_use]
+pub fn block() -> Option<InputBlock> {
     if ACTIVE.swap(true, Ordering::SeqCst) {
         return None;
     }
@@ -27,6 +31,15 @@ pub(super) fn block() -> Option<InputBlock> {
     };
     install_panic_hook();
     Some(InputBlock(guard))
+}
+
+impl InputBlock {
+    /// Discard the keys pressed until now, so that a pasted line or an extra Return does not
+    /// answer a prompt before the user sees it.
+    #[expect(clippy::unused_self, reason = "only valid while input is blocked")]
+    pub fn discard_pending(&self) {
+        sys::discard_pending();
+    }
 }
 
 impl Drop for InputBlock {
@@ -164,6 +177,11 @@ mod sys {
             libc::tcflush(fd, libc::TCIFLUSH);
             libc::tcsetattr(fd, libc::TCSANOW, (*SAVED.0.get()).as_ptr());
         }
+    }
+
+    pub(super) fn discard_pending() {
+        // SAFETY: plain call on this process's stdin.
+        unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
     }
 
     pub(super) fn restore_if_blocked() {
@@ -317,6 +335,11 @@ mod sys {
     fn stdin() -> Handle {
         // SAFETY: returns this process's stdin handle or an invalid handle.
         unsafe { GetStdHandle(STD_INPUT_HANDLE) }
+    }
+
+    pub(super) fn discard_pending() {
+        // SAFETY: plain Win32 call on this process's stdin handle.
+        unsafe { FlushConsoleInputBuffer(stdin()) };
     }
 
     /// Clears `SAVED` only after restoring, so a Ctrl+C handler running on
@@ -632,8 +655,16 @@ mod tests {
         use std::process::Command;
 
         if let Ok(case) = std::env::var(LIFECYCLE_CHILD) {
+            let has_input = || {
+                let stdin = std::io::stdin();
+                let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::POLLIN)];
+                poll(&mut fds, PollTimeout::ZERO).unwrap() > 0
+            };
+            assert!(has_input());
             let first = super::block().expect("stdin is a terminal in line mode");
             assert!(super::block().is_none());
+            first.discard_pending();
+            assert!(!has_input());
             if case == "panic" {
                 // Release builds abort on panic, so skip the unwinding `Drop` too.
                 std::mem::forget(first);
@@ -647,6 +678,7 @@ mod tests {
         for case in ["drop", "panic"] {
             let pty = openpty(None, None).unwrap();
             let original = tcgetattr(&pty.slave).unwrap();
+            write(&pty.master, b"typed ahead\n").unwrap();
             let status = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",

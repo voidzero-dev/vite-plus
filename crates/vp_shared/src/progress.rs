@@ -7,7 +7,8 @@ use std::{future::Future, time::Duration};
 
 use indicatif::{ProgressBar, ProgressStyle};
 
-use self::{input::InputBlock, style::Style};
+pub use self::input::{InputBlock, block as block_input};
+use self::style::Style;
 
 tokio::task_local! {
     static ACTIVE_PROGRESS: ProgressBar;

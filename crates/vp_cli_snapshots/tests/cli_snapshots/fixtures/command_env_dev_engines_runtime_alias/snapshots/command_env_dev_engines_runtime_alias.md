@@ -12,6 +12,18 @@ the default onFail (error) fails instead of resolving the alias
 error: Configuration error: devEngines.runtime.version "lts/*" in <workspace>/package.json is not a valid semver range (see devEngines spec). Use a semver version or range instead, or run `vp env pin lts` in that directory to pin the current LTS version
 ```
 
+## `VP_ENV_FORBIDDEN=1 vp env current node`
+
+VP_ENV_FORBIDDEN=1 rejects `vp env pin lts`, so the error does not suggest it.
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+error: Configuration error: devEngines.runtime.version "lts/*" in <workspace>/package.json is not a valid semver range (see devEngines spec). Use a semver version or range instead
+```
+
 ## `node --version`
 
 the node shim reports the same error

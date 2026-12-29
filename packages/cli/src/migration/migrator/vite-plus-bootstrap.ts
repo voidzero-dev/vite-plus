@@ -36,7 +36,6 @@ import {
   ensurePackageJsonOverrides,
   ensurePnpmWorkspacePackages,
   findYarnWorkspaceHoisting,
-  getAlignedVitestEcosystemDependencySpec,
   getCatalogDependencySpec,
   getWorkspaceProjectPaths,
   isAlignableVitestEcosystemPackage,
@@ -59,6 +58,7 @@ import {
   readPnpmWorkspaceCatalogDependencyResolver,
   readPnpmWorkspaceOverrides,
   readPnpmWorkspacePeerDependencyRules,
+  reconcileOptInBrowserProviders,
   removeManagedVitestEntry,
   rewriteBunCatalog,
   rewritePnpmWorkspaceYaml,
@@ -86,9 +86,6 @@ import type {
   PnpmPackageJsonSettings,
 } from './shared.ts';
 import {
-  BROWSER_PROVIDER_PEER_DEPS,
-  hasProviderPeerDependency,
-  resolveProviderPeerSpec,
   OPT_IN_BROWSER_PROVIDERS,
   declaresRuntimeDependency,
   REMOVE_PACKAGES,
@@ -370,59 +367,12 @@ function reconcileVitePlusBootstrapPackage(
   normalizeVitestPeerCatalogSpec(pkg.peerDependencies, catalogDependencyResolver);
 
   const providerSourceModes = collectProviderSourceModes(projectPath, sourceScans);
-  let usesAnyOptInProvider = false;
-  for (const provider of OPT_IN_BROWSER_PROVIDERS) {
-    const usesProvider =
-      providerSourceModes[provider] ||
-      dependencyGroups.some((dependencies) => dependencies?.[provider] !== undefined);
-    if (!usesProvider) {
-      continue;
-    }
-    usesAnyOptInProvider = true;
-    const installGroupEntry = [
-      { dependencyField: 'devDependencies' as const, dependencies: pkg.devDependencies },
-      { dependencyField: 'dependencies' as const, dependencies: pkg.dependencies },
-      {
-        dependencyField: 'optionalDependencies' as const,
-        dependencies: pkg.optionalDependencies,
-      },
-    ].find(({ dependencies }) => dependencies?.[provider] !== undefined);
-    if (installGroupEntry?.dependencies) {
-      if (VITEST_IS_MANAGED_OVERRIDE) {
-        // When the workspace catalog is gaining this provider (another package
-        // uses it source-only), reference the catalog entry — excluding standalone
-        // bun, which has no catalog — instead of pinning a concrete version that
-        // would leave the entry unused. Otherwise align it normally. See #2005.
-        installGroupEntry.dependencies[provider] = getAlignedVitestEcosystemDependencySpec(
-          installGroupEntry.dependencies[provider],
-          provider,
-          installGroupEntry.dependencyField,
-          packageManager,
-          catalogAdditions.has(provider)
-            ? supportCatalog && packageManager !== PackageManager.bun
-            : supportCatalog,
-          catalogDependencyResolver,
-        );
-      }
-    } else {
-      pkg.devDependencies ??= {};
-      pkg.devDependencies[provider] = getCatalogDependencySpec(
-        undefined,
-        VITEST_VERSION,
-        supportCatalog && packageManager !== PackageManager.bun,
-        { preferredCatalogSpec: catalogDependencyResolver?.preferredCatalogSpec },
-      );
-    }
-    const frameworkPeer = BROWSER_PROVIDER_PEER_DEPS[provider];
-    if (!hasProviderPeerDependency(pkg, frameworkPeer)) {
-      pkg.devDependencies ??= {};
-      pkg.devDependencies[frameworkPeer] = resolveProviderPeerSpec(
-        frameworkPeer,
-        supportCatalog,
-        catalogDependencyResolver,
-      );
-    }
-  }
+  const usesAnyOptInProvider = reconcileOptInBrowserProviders(pkg, providerSourceModes, {
+    packageManager,
+    supportCatalog,
+    catalogDependencyResolver,
+    catalogAdditions,
+  });
 
   // Match the fresh migration and catalog cleanup. A preserved import still
   // needs its declared dependency in this package.
