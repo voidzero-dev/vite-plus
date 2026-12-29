@@ -56,6 +56,7 @@ uuid = { workspace = true, features = ["v4"] }
 [target.'cfg(windows)'.dependencies]
 junction = { workspace = true }
 shell-words = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_RestartManager"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 winreg = { workspace = true }
