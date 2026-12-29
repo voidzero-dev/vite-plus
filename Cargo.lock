@@ -8416,6 +8416,7 @@ dependencies = [
  "vt_pty_terminal_test_client",
  "vt_str",
  "vt_workspace",
+ "windows-sys 0.101.0",
  "winreg 0.56.0",
 ]
 
