@@ -1383,65 +1383,71 @@ mod tests {
 
     #[tokio::test]
     async fn dev_engines_package_manager_pin_handles_integrity_suffix() {
-        for (existing, hash, expected) in [
-            ("10.18.0+sha512.keep", None, "10.18.0+sha512.keep"),
-            ("10.17.0+sha512.stale", None, "10.18.0"),
-            ("10.17.0+sha512.stale", Some("sha512.explicit"), "10.18.0+sha512.explicit"),
-        ] {
-            let pnpm = serde_json::json!({ "name": "pnpm", "version": existing });
-            let npm = serde_json::json!({ "name": "npm", "version": "11.0.0" });
-            for package_manager in [pnpm.clone(), serde_json::json!([npm, pnpm])] {
-                let temp_dir = TempDir::new().unwrap();
-                let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-                let path = cwd.join("package.json");
-                let manifest =
-                    serde_json::json!({ "devEngines": { "packageManager": package_manager } });
-                tokio::fs::write(&path, manifest.to_string()).await.unwrap();
+        vp_shared::EnvConfig::scoped_async(|_| async {
+            for (existing, hash, expected) in [
+                ("10.18.0+sha512.keep", None, "10.18.0+sha512.keep"),
+                ("10.17.0+sha512.stale", None, "10.18.0"),
+                ("10.17.0+sha512.stale", Some("sha512.explicit"), "10.18.0+sha512.explicit"),
+            ] {
+                let pnpm = serde_json::json!({ "name": "pnpm", "version": existing });
+                let npm = serde_json::json!({ "name": "npm", "version": "11.0.0" });
+                for package_manager in [pnpm.clone(), serde_json::json!([npm, pnpm])] {
+                    let temp_dir = TempDir::new().unwrap();
+                    let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+                    let path = cwd.join("package.json");
+                    let manifest =
+                        serde_json::json!({ "devEngines": { "packageManager": package_manager } });
+                    tokio::fs::write(&path, manifest.to_string()).await.unwrap();
 
-                pin_package_manager(
-                    &cwd,
-                    &cwd,
-                    PackageManagerType::Pnpm,
-                    "10.18.0",
-                    hash,
-                    true,
-                    true,
-                    None,
-                )
-                .await
-                .unwrap();
+                    pin_package_manager(
+                        &cwd,
+                        &cwd,
+                        PackageManagerType::Pnpm,
+                        "10.18.0",
+                        hash,
+                        true,
+                        true,
+                        None,
+                    )
+                    .await
+                    .unwrap();
 
-                let content = tokio::fs::read_to_string(&path).await.unwrap();
-                let manifest: serde_json::Value = serde_json::from_str(&content).unwrap();
-                let field = &manifest["devEngines"]["packageManager"];
-                let entry = field.get(0).unwrap_or(field);
-                assert_eq!(entry["name"], "pnpm");
-                assert_eq!(entry["version"], expected);
+                    let content = tokio::fs::read_to_string(&path).await.unwrap();
+                    let manifest: serde_json::Value = serde_json::from_str(&content).unwrap();
+                    let field = &manifest["devEngines"]["packageManager"];
+                    let entry = field.get(0).unwrap_or(field);
+                    assert_eq!(entry["name"], "pnpm");
+                    assert_eq!(entry["version"], expected);
+                }
             }
-        }
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn package_manager_pin_with_sri_can_be_read_back() {
-        for manifest in ["{}", r#"{"packageManager":"pnpm@10.17.0"}"#] {
-            let temp_dir = TempDir::new().unwrap();
-            let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-            let path = cwd.join("package.json");
-            tokio::fs::write(&path, manifest).await.unwrap();
-            let pin = |hash| {
-                let pnpm = PackageManagerType::Pnpm;
-                pin_package_manager(&cwd, &cwd, pnpm, "10.18.0", Some(hash), true, true, None)
-            };
+        vp_shared::EnvConfig::scoped_async(|_| async {
+            for manifest in ["{}", r#"{"packageManager":"pnpm@10.17.0"}"#] {
+                let temp_dir = TempDir::new().unwrap();
+                let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+                let path = cwd.join("package.json");
+                tokio::fs::write(&path, manifest).await.unwrap();
+                let pin = |hash| {
+                    let pnpm = PackageManagerType::Pnpm;
+                    pin_package_manager(&cwd, &cwd, pnpm, "10.18.0", Some(hash), true, true, None)
+                };
 
-            assert!(pin("sha512-!!").await.is_err());
-            assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), manifest);
+                assert!(pin("sha512-!!").await.is_err());
+                assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), manifest);
 
-            pin("sha512-+/8=").await.unwrap();
-            let pinned =
-                vp_pm_cli::resolve_package_manager_from_package_json(&cwd).unwrap().unwrap();
-            assert_eq!(pinned.version, "10.18.0");
-            assert_eq!(pinned.hash.as_deref(), Some("sha512.fbff"));
-        }
+                pin("sha512-+/8=").await.unwrap();
+                let pinned =
+                    vp_pm_cli::resolve_package_manager_from_package_json(&cwd).unwrap().unwrap();
+                assert_eq!(pinned.version, "10.18.0");
+                assert_eq!(pinned.hash.as_deref(), Some("sha512.fbff"));
+            }
+        })
+        .await;
     }
 
     #[test]
