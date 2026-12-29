@@ -187,6 +187,14 @@ pub async fn install(
                 Error::Other("'vp install -g corepack' is no longer supported.".into()),
             ));
         }
+        // An update of all packages finds a copy that an older `vp install -g vite-plus` recorded.
+        if package_name == "vite-plus" {
+            output::warn(
+                "Skipped vite-plus, because `vp update -g` cannot update the global CLI. \
+                 Run `vp remove -g vite-plus` to remove this copy.",
+            );
+            continue;
+        }
         if LEGACY_PACKAGE_MANAGER_PACKAGES.contains(&package_name.as_str()) {
             output::warn(&format!("Vite+ already includes '{package_name}'; skipping."));
             continue;
@@ -1372,9 +1380,16 @@ pub(crate) fn extract_binaries(
 ///
 /// Reads only the first 256 bytes, tolerating genuinely missing targets.
 fn is_javascript_binary(path: &AbsolutePath) -> std::io::Result<bool> {
+    inspect_binary(path, &mut [0; 256]).map(|(is_js, _)| is_js)
+}
+
+/// Also return the shebang for npm launcher repair, including for .js files.
+pub(crate) fn inspect_binary<'a>(
+    path: &AbsolutePath,
+    buffer: &'a mut [u8],
+) -> std::io::Result<(bool, &'a str)> {
     // Probe even known extensions so directories and unreadable files fail installation.
-    let mut buffer = [0u8; 256];
-    let n = match std::fs::File::open(path.as_path()).and_then(|mut file| file.read(&mut buffer)) {
+    let n = match std::fs::File::open(path.as_path()).and_then(|mut file| file.read(buffer)) {
         Ok(n) => n,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             // Windows can report NotFound when opening an existing directory with a trailing separator.
@@ -1391,21 +1406,19 @@ fn is_javascript_binary(path: &AbsolutePath) -> std::io::Result<bool> {
     };
 
     // Keep extension-based classification for targets not yet created by lifecycle scripts.
-    if let Some(ext) = path.as_path().extension() {
-        let ext = ext.to_string_lossy().to_lowercase();
-        if ext == "js" || ext == "mjs" || ext == "cjs" {
-            return Ok(true);
-        }
+    let js_extension = path
+        .as_path()
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ["js", "mjs", "cjs"].iter().any(|js| ext.eq_ignore_ascii_case(js)));
+    if !buffer[..n].starts_with(b"#!") {
+        return Ok((js_extension, ""));
     }
-
-    if buffer[..n].starts_with(b"#!") {
-        let end = buffer[..n].iter().position(|&b| b == b'\n').unwrap_or(n);
-        if let Ok(shebang) = std::str::from_utf8(&buffer[..end]) {
-            return Ok(shebang.contains("node"));
-        }
-    }
-
-    Ok(false)
+    let end = buffer[..n].iter().position(|&b| b == b'\n').unwrap_or(n);
+    let shebang = std::str::from_utf8(&buffer[..end]).unwrap_or_default().trim_end_matches('\r');
+    let is_js = js_extension || shebang.contains("node");
+    // A partial first line can identify Node but must not supply truncated arguments.
+    Ok((is_js, if end == buffer.len() { "" } else { shebang }))
 }
 
 /// Add missing executable bits to a binary target inside the package, like pnpm.
