@@ -338,7 +338,7 @@ fn detect_system_node_version() -> Option<String> {
         .env(vp_shared::env_vars::VP_BYPASS, "1")
         .output()
         .ok()?;
-    super::env::parse_node_version(&output)
+    super::env::parse_version(&output)
 }
 
 /// Execute the `--version` command.
