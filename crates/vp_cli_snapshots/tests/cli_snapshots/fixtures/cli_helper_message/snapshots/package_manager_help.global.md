@@ -333,7 +333,7 @@ Usage: vp pm approve-builds [OPTIONS] [PACKAGES]... [-- <PASS_THROUGH_ARGS>...]
 Approve dependency lifecycle scripts (install/postinstall) to run
 
 Arguments:
-  [PACKAGES]...           Packages to approve. Prefix with `!` to deny (pnpm >= 11.0.0, npm >= 11.16.0). Omit to launch interactive mode (pnpm) or list pending packages (npm >= 11.16.0)
+  [PACKAGES]...           Packages to approve, or to deny with a `!` prefix (pnpm >= 11.0.0, npm >= 11.16.0). Omit to launch interactive mode (pnpm) or list pending packages (npm >= 11.16.0)
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:

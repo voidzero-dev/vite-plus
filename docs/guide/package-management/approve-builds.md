@@ -31,7 +31,7 @@ Supply packages to approve, or prefix a name with `!` to request denial where su
 
 With no package names, pnpm opens its interactive flow and npm lists pending packages with `--allow-scripts-pending`. Bun does not open an interactive selector; inspect pending packages with `bun pm untrusted` and then name the packages to trust.
 
-Denial arguments prefixed with `!` require pnpm 11 or later or npm 11.16 or later. npm requires separate approval and denial invocations. Bun skips denial entries with a warning because it uses `trustedDependencies` rather than a denylist.
+Package names, with or without the `!` prefix, require pnpm 11 or later or npm 11.16 or later. With pnpm 10, run the command without names in a terminal and choose the packages. npm requires separate approval and denial invocations. Bun skips denial entries with a warning because it uses `trustedDependencies` rather than a denylist.
 
 For Yarn Modern, configure `enableScripts: false` and explicitly allow trusted packages through `dependenciesMeta`.
 

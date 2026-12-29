@@ -11,7 +11,7 @@ const NPM_ENFORCED_NOTE: &str = "npm records the approval in the `allowScripts` 
 #[pm_args]
 #[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApproveBuildsArgs {
-    /// Packages to approve. Prefix with `!` to deny (pnpm >= 11.0.0, npm >= 11.16.0).
+    /// Packages to approve, or to deny with a `!` prefix (pnpm >= 11.0.0, npm >= 11.16.0).
     /// Omit to launch interactive mode (pnpm) or list pending packages (npm >= 11.16.0).
     pub(crate) packages: Vec<String>,
 
@@ -37,11 +37,11 @@ impl Resolve<ApproveBuildsArgs> for Pnpm {
             );
             return CommandResolution::Noop;
         }
-        if args.packages.iter().any(|package| package.starts_with('!'))
-            && !self.supports_v11_commands()
-        {
+        // Older versions ignore the names and open the interactive prompt, which approves
+        // nothing without a terminal but still succeeds.
+        if !args.packages.is_empty() && !self.supports_v11_commands() {
             return invalid_argument(
-                "`!<pkg>` deny syntax requires pnpm >= 11.0.0. Upgrade pnpm or omit the `!` entries.",
+                "Approving or denying packages by name requires pnpm >= 11.0.0. Run `vp pm approve-builds` in a terminal to choose packages.",
             );
         }
 
@@ -251,7 +251,7 @@ mod tests {
     fn pnpm_with_packages() {
         let command = expect_run(
             resolve(
-                &pnpm("10.32.0"),
+                &pnpm("11.0.0"),
                 ApproveBuildsArgs {
                     packages: vec!["esbuild".to_string(), "fsevents".to_string()],
                     ..Default::default()
@@ -281,29 +281,19 @@ mod tests {
     }
 
     #[test]
-    fn pnpm_deny_rejected_below_v11() {
-        let resolution = resolve(
-            &pnpm("10.32.0"),
-            ApproveBuildsArgs { packages: vec!["!core-js".to_string()], ..Default::default() },
-        );
-        let CommandResolution::InvalidArgument(message) = resolution.outcome else {
-            panic!("expected invalid argument");
-        };
+    fn pnpm_package_names_rejected_below_v11() {
+        for version in ["10.1.0", "10.34.10", "11.0.0-rc.0"] {
+            for package in ["esbuild", "!core-js"] {
+                let args =
+                    ApproveBuildsArgs { packages: vec![package.to_string()], ..Default::default() };
+                let resolution = resolve(&pnpm(version), args);
+                let CommandResolution::InvalidArgument(message) = resolution.outcome else {
+                    panic!("expected invalid argument for {package} with pnpm {version}");
+                };
 
-        assert!(message.contains("requires pnpm >= 11.0.0"));
-    }
-
-    #[test]
-    fn pnpm_deny_rejects_v11_prerelease() {
-        let resolution = resolve(
-            &pnpm("11.0.0-rc.0"),
-            ApproveBuildsArgs { packages: vec!["!core-js".to_string()], ..Default::default() },
-        );
-        let CommandResolution::InvalidArgument(message) = resolution.outcome else {
-            panic!("expected invalid argument");
-        };
-
-        assert!(message.contains("requires pnpm >= 11.0.0"));
+                assert!(message.contains("requires pnpm >= 11.0.0"));
+            }
+        }
     }
 
     #[test]
