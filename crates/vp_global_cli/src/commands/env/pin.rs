@@ -57,7 +57,7 @@ pub async fn execute(
         return show_package_manager_pin(&cwd).await;
     }
 
-    let specs = EnvSpecs::parse(&specs)?;
+    let mut specs = EnvSpecs::parse(&specs)?;
     let package_manager_root = if specs.package_manager.is_some() {
         workspace_root(&cwd)?.ok_or_else(|| {
             Error::Other("cannot pin a package manager without package.json".into())
@@ -79,8 +79,8 @@ pub async fn execute(
     }
 
     // Reject an invalid hash before the Node.js pin changes a file.
-    if let Some((_, _, Some(hash))) = &specs.package_manager {
-        vp_pm_cli::semver_integrity_hash(hash)?;
+    if let Some((_, _, Some(hash))) = &mut specs.package_manager {
+        *hash = vp_pm_cli::semver_integrity_hash(hash)?;
     }
     if let Some(version) = specs.node {
         do_pin(&cwd, &version, no_install, force, target).await?;
@@ -899,23 +899,31 @@ async fn pin_package_manager(
     let use_top_level = matches!(target, Some(PinTarget::PackageManager))
         || (target.is_none() && package_json.get("packageManager").is_some());
     let field = if use_top_level { "packageManager" } else { "devEngines.packageManager" };
-    let hash = hash
-        .or_else(|| existing_hash(&package_json, use_top_level, package_manager, &resolved))
-        .map(vp_pm_cli::semver_integrity_hash)
-        .transpose()?;
+    let hash = match hash {
+        Some(hash) => Some(hash.to_string()),
+        None => existing_hash(&package_json, use_top_level, package_manager, &resolved)
+            .map(vp_pm_cli::semver_integrity_hash)
+            .transpose()?,
+    };
     let pinned_version =
         hash.as_ref().map_or_else(|| resolved.to_string(), |hash| format!("{resolved}+{hash}"));
-    let shadows_hash = hash.is_some()
+    let shadows_hash = !use_top_level
+        && hash.is_some()
         && existing_hash(&package_json, true, package_manager, &resolved)
             .and_then(|hash| vp_pm_cli::semver_integrity_hash(hash).ok())
             != hash;
-    let shadowing_top_level =
-        if use_top_level { None } else { existing_package_manager_pin(&content, true) };
+    let shadowing_top_level = if use_top_level {
+        None
+    } else {
+        existing_package_manager_pin(&content, &package_json, true)
+    };
     let shadowing_top_level = shadowing_top_level.filter(|(name, version)| {
         PackageManagerType::from_name(name) == Some(package_manager)
             && (version.as_str() != resolved.as_str() || shadows_hash)
     });
-    if let Some((name, version)) = existing_package_manager_pin(&content, use_top_level) {
+    if let Some((name, version)) =
+        existing_package_manager_pin(&content, &package_json, use_top_level)
+    {
         let existing = format!("{name}@{version}");
         let next = format!("{package_manager}@{resolved}");
         if existing != next {
@@ -969,10 +977,13 @@ async fn pin_package_manager(
     Ok(ExitStatus::default())
 }
 
-fn existing_package_manager_pin(content: &str, top_level: bool) -> Option<(String, String)> {
+fn existing_package_manager_pin(
+    content: &str,
+    package_json: &serde_json::Value,
+    top_level: bool,
+) -> Option<(String, String)> {
     let without_hash = |version: &str| version.split('+').next().unwrap_or(version).to_string();
     if top_level {
-        let package_json: serde_json::Value = serde_json::from_str(content).ok()?;
         let value = package_json.get("packageManager")?.as_str()?;
         let (name, version) = value.split_once('@')?;
         return Some((name.into(), without_hash(version)));
@@ -984,7 +995,6 @@ fn existing_package_manager_pin(content: &str, top_level: bool) -> Option<(Strin
     Some((entry.name.to_string(), without_hash(entry.version.as_deref().unwrap_or("*"))))
 }
 
-/// The integrity hash that the manifest already has for this version.
 fn existing_hash<'a>(
     package_json: &'a serde_json::Value,
     top_level: bool,
@@ -1442,9 +1452,9 @@ mod tests {
                 let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
                 let path = cwd.join("package.json");
                 tokio::fs::write(&path, manifest).await.unwrap();
-                let pin = |hash| {
-                    let pnpm = PackageManagerType::Pnpm;
-                    pin_package_manager(&cwd, &cwd, pnpm, "10.18.0", Some(hash), true, true, None)
+                let pin = |hash: &str| {
+                    let specs = vec![format!("pnpm@10.18.0+{hash}")];
+                    execute(cwd.clone(), specs, false, true, true, None)
                 };
 
                 for invalid in ["sha512-!!", "sha512-", "sha512.", "sha512.!!", "sha512.abc "] {
