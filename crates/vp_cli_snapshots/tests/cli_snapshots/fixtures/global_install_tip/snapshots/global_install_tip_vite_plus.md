@@ -1,6 +1,6 @@
 # global_install_tip_vite_plus
 
-`vp install -g vite-plus` does not update the global CLI, so the tip names `vp upgrade`. The registry serves a small `vite-plus` with the commands of the real package.
+`vp install -g` refuses `vite-plus`, so the tip names `vp upgrade`. The registry serves a small `vite-plus` with the commands of the real package.
 
 ## `npm install -g vite-plus`
 

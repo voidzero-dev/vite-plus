@@ -92,7 +92,7 @@ fn tip_for_install(kind: PackageManagerType, args: &[String]) -> Option<Tip> {
         return None;
     }
     let names: Vec<_> = packages.iter().filter_map(|spec| resolve_package_name(spec)).collect();
-    // `vp install -g` skips all commands of this package.
+    // `vp install -g` refuses this package, because only `vp upgrade` updates the global CLI.
     if names.iter().any(|name| name == "vite-plus") {
         return Some(Tip::Upgrade);
     }

@@ -98,7 +98,7 @@ You can still use `npm install -g`, `pnpm add -g`, and `bun add -g`. The package
 
 A command from `vp install -g` always runs on the Node.js version that Vite+ installed it with. For this reason, Vite+ prints a tip about `vp install -g` when you type a global install with npm, pnpm, or Bun in a terminal. The tip does not appear in CI or with options such as `--silent`. On macOS and Linux, it also does not appear in scripts.
 
-To update the global `vp` command, use [`vp upgrade`](/guide/upgrade). A global install of `vite-plus` does not change it, so the tip names `vp upgrade` after such an install.
+After a global install of `vite-plus`, the tip names [`vp upgrade`](/guide/upgrade) instead, because this install does not update the global `vp` command.
 
 ## Tools That Update Themselves
 
