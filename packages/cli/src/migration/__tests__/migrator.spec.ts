@@ -12236,6 +12236,29 @@ describe('existing Vite+ core migration finalization', () => {
     });
   });
 
+  it('keeps a command that runs a script named `vite` when tsdown moves to `vp pack`', () => {
+    const scripts = { vite: 'node vite.mjs', site: 'pnpm vite build' };
+    writePkgAt(tmpDir, {
+      name: 'test',
+      scripts: { ...scripts, build: 'tsdown', app: 'pnpm exec vite build' },
+      devDependencies: { tsdown: '^0.23.0', 'vite-plus': 'latest' },
+    });
+    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.ts'), 'export default {};\n');
+
+    finalizeCoreMigrationForExistingVitePlus(
+      makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+      true,
+      undefined,
+      { scripts: true, tsconfigTypes: true },
+    );
+
+    expect(readJson(path.join(tmpDir, 'package.json')).scripts).toEqual({
+      ...scripts,
+      build: 'vp pack',
+      app: 'pnpm exec vp build',
+    });
+  });
+
   it('detects package-level legacy signals in workspaces', () => {
     const appDir = path.join(tmpDir, 'packages', 'app');
     fs.mkdirSync(appDir, { recursive: true });

@@ -8,6 +8,8 @@ use ast_grep_language::{LanguageExt, SupportLang};
 pub struct LiteralCommandToken {
     pub value: String,
     pub range: Range<usize>,
+    /// Whether the shell reads it as `A=b`. It runs `"A=b"`, `1=2` and `./a=b` as programs.
+    pub is_assignment: bool,
 }
 
 type BashNode<'a> = Node<'a, StrDoc<SupportLang>>;
@@ -67,7 +69,10 @@ pub fn parse_literal_commands(
             }
             let value = literal_value(&word, allow_lists)?;
             word_end = range.end;
-            tokens.push(LiteralCommandToken { value, range });
+            // The parser also reads `1=2` as an assignment.
+            let is_assignment = word.kind() == "variable_assignment"
+                && !value.starts_with(|c: char| c.is_ascii_digit());
+            tokens.push(LiteralCommandToken { value, range, is_assignment });
         }
         if tokens.is_empty() {
             return None;
