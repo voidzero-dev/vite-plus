@@ -101,7 +101,11 @@ pub(super) fn check_tree(root: &Path, keep_at_root: impl Fn(&str) -> bool) -> Re
             }
             if metadata.is_dir() {
                 pending.push(entry.path());
-            } else if entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+            } else if entry.path().extension().is_some_and(|ext| {
+                // A running JS CLI can map a native addon from the package
+                // even when node.exe itself is installed elsewhere.
+                ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("node")
+            }) {
                 check_executable(&entry.path())?;
             }
         }
