@@ -42,7 +42,7 @@ the same applies to pnpm dlx
 pnpm@12.28.0 dlx lockfile-probe
 ```
 
-## `vpx lockfile-probe`
+## `vpx -y lockfile-probe`
 
 pnpm does not switch for dlx, so vpx runs the installed 12.28.0
 

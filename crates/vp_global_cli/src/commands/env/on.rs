@@ -4,11 +4,12 @@
 
 use std::process::ExitStatus;
 
-use super::{EnvScope, config::ShimMode, management_component};
+use super::{EnvScope, config::ShimMode, ensure_managed_command_allowed, management_component};
 use crate::{error::Error, help};
 
 /// Execute the `vp env on` command.
 pub async fn execute(scope: Option<String>) -> Result<ExitStatus, Error> {
+    ensure_managed_command_allowed("vp env on")?;
     let scope = EnvScope::parse(scope.as_deref())?;
     crate::self_setup::change_mode(scope, ShimMode::Managed).await?;
 
