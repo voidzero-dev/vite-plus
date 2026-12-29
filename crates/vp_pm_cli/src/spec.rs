@@ -18,6 +18,21 @@ pub fn parse_package_manager_spec(value: &str) -> Result<PackageManagerSpec, Err
     Ok((package_manager, version.to_string(), hash))
 }
 
+/// An integrity hash in the form `algorithm.hex`. The SRI form of npm, `algorithm-base64`, can
+/// contain `=`, `/`, and `+`, which make a version with the hash invalid SemVer.
+pub fn semver_integrity_hash(hash: &str) -> Result<String, Error> {
+    let invalid_hash = || vp_error::Error::InvalidHashFormat(hash.into());
+    let semver_hash = match hash.split_once('-') {
+        Some((algorithm, digest)) => {
+            let digest = base64_simd::STANDARD.decode_to_vec(digest).map_err(|_| invalid_hash())?;
+            [algorithm, &hex::encode(digest)].join(".")
+        }
+        None => hash.to_string(),
+    };
+    semver::Version::parse(&["0.0.0", &semver_hash].join("+")).map_err(|_| invalid_hash())?;
+    Ok(semver_hash)
+}
+
 /// Read the package manager override used by `vp` commands.
 pub fn package_manager_override() -> Result<Option<PackageManagerSpec>, Error> {
     EnvConfig::get()
