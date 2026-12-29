@@ -1695,27 +1695,63 @@ describe('Prettier migration', () => {
   });
 
   it.each([
-    { name: 'no such files', files: [], globs: undefined },
-    { name: 'only ignored files', files: ['.gitignore', 'generated/a.toml'], globs: undefined },
+    { name: 'no such files', files: {} },
+    {
+      name: 'a directory in .gitignore',
+      files: { '.gitignore': 'generated\n', 'generated/a.toml': '' },
+    },
+    {
+      name: 'a file in .gitignore',
+      files: { '.gitignore': 'local.toml\n', 'local.toml': '' },
+    },
+    {
+      name: 'a pattern in .prettierignore',
+      files: { '.prettierignore': '**/*.toml\n', 'config.toml': '' },
+    },
+    {
+      name: 'some files in ignore files',
+      files: {
+        '.gitignore': 'local.toml\n',
+        '.prettierignore': '**/*.astro\n',
+        'local.toml': '',
+        'config.toml': '',
+        'src/Page.astro': '',
+      },
+      globs: '"**/*.toml"',
+    },
     {
       name: 'files in the root and in a package',
-      files: ['netlify.toml', 'packages/app/package.json', 'packages/app/src/App.svelte'],
+      files: {
+        'netlify.toml': '',
+        'packages/app/package.json': '{}',
+        'packages/app/src/App.svelte': '',
+      },
       globs: '"**/*.svelte", "**/*.toml"',
     },
+    {
+      name: 'a file with a syntax error',
+      files: { 'config.toml': 'a = = 1' },
+      globs: '"**/*.toml"',
+    },
   ])('lists the file types that Prettier skipped for $name', async ({ files, globs }) => {
-    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
-    for (const file of files) {
-      const filePath = path.join(projectPath, file);
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, file === '.gitignore' ? 'generated\n' : '{}');
+    writeProjectFile('.prettierrc.json', { semi: false });
+    for (const [file, content] of Object.entries(files)) {
+      writeProjectFile(file, content);
     }
-    mockRunCommandSilently.mockResolvedValue({
-      exitCode: 0,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.from(
-        `\nPlease review:\n${printWidthNote}\n${newlyFormattedNote('"**/*.svelte", "**/*.astro", "**/*.toml"')}\n`,
-      ),
-    });
+    const actual = await vi.importActual<{ runCommandSilently: typeof runCommandSilently }>(
+      '../../utils/command.ts',
+    );
+    mockRunCommandSilently.mockImplementation(async (command) =>
+      command.args.includes('--check')
+        ? await actual.runCommandSilently(command)
+        : {
+            exitCode: 0,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.from(
+              `\nPlease review:\n${printWidthNote}\n${newlyFormattedNote('"**/*.svelte", "**/*.astro", "**/*.toml"')}\n`,
+            ),
+          },
+    );
     const report = createMigrationReport();
 
     await expect(
@@ -1725,7 +1761,10 @@ describe('Prettier migration', () => {
       }),
     ).resolves.toBe('migrated');
 
-    expect(report.warnings).toEqual(
+    const warnings = report.warnings.filter(
+      (warning) => !warning.includes('.prettierignore found'),
+    );
+    expect(warnings).toEqual(
       globs ? [`Review the migrated Prettier configuration:\n  ${newlyFormattedNote(globs)}`] : [],
     );
   });
