@@ -17,8 +17,8 @@ use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
 use vt_path::AbsolutePath;
 
 use super::{
-    config, package_manager as package_manager_resolution, read_tool_version,
-    spec::parse_package_manager_spec_with_hash,
+    config, ensure_managed_command_allowed, package_manager as package_manager_resolution,
+    read_tool_version, spec::parse_package_manager_spec_with_hash,
 };
 use crate::{
     cli::exit_status,
@@ -43,7 +43,11 @@ pub async fn execute(
 
     if command.is_empty() {
         eprintln!("vp env exec: missing command to execute");
-        eprintln!("Usage: vp env exec [--node <version>] <command> [args...]");
+        if vp_shared::EnvConfig::get().env_forbidden {
+            eprintln!("Usage: vp env exec <command> [args...]");
+        } else {
+            eprintln!("Usage: vp env exec [--node <version>] <command> [args...]");
+        }
         return Ok(exit_status(1));
     }
 
@@ -56,6 +60,7 @@ pub async fn execute(
         .or_else(|| npm_version.map(|version| format!("npm@{version}")));
 
     if node_version.is_some() || package_manager.is_some() {
+        ensure_managed_command_allowed("vp env exec --node|--npm|--package-manager")?;
         // The flags of a direct pnpm command decide which pnpm version runs
         // it, and `--dir` names the project that declares the version. An
         // explicit package manager reads neither.
@@ -116,6 +121,17 @@ pub async fn execute(
         }
         let exit_code = shim_dispatch(tool, &args, env).await;
         return Ok(exit_status(exit_code));
+    }
+
+    // VP_ENV_FORBIDDEN=1 rejects `vp env exec --node`.
+    if vp_shared::EnvConfig::get().env_forbidden {
+        eprintln!("vp env exec: only shim tools can run with {}=1", env_vars::VP_ENV_FORBIDDEN);
+        eprintln!("Usage: vp env exec <command> [args...]");
+        eprintln!();
+        eprintln!("For example:");
+        eprintln!("  vp env exec node script.js");
+        eprintln!("  vp env exec npm install");
+        return Ok(exit_status(1));
     }
 
     eprintln!("vp env exec: --node is required when running non-shim commands");

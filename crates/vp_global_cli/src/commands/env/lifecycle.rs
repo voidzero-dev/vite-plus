@@ -4,7 +4,7 @@ use vp_pm_cli::{download_package_manager_for_cwd, resolve_package_manager_versio
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
-    config,
+    config, ensure_managed_command_allowed,
     list::package_manager_version_dirs,
     package_manager,
     package_metadata::PackageMetadata,
@@ -28,6 +28,7 @@ pub(crate) async fn install(
     cwd: AbsolutePathBuf,
     requests: Vec<String>,
 ) -> Result<ExitStatus, Error> {
+    ensure_managed_command_allowed("vp env install")?;
     let (scope, specs) = EnvSpecs::parse_requests(&requests)?;
     let mut status = ExitStatus::default();
 
@@ -96,6 +97,7 @@ pub(crate) async fn install(
 }
 
 pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
+    ensure_managed_command_allowed("vp env uninstall")?;
     let specs = EnvSpecs::parse(&specs)?;
     let package_manager = specs
         .package_manager
@@ -223,7 +225,10 @@ mod tests {
 
     async fn run_uninstall(vp_home: &std::path::Path) -> Result<ExitStatus, Error> {
         vp_shared::EnvConfig::with_vars_async(
-            [(vp_shared::env_vars::VP_HOME, vp_home.as_os_str())],
+            [
+                (vp_shared::env_vars::VP_HOME, Some(vp_home.as_os_str())),
+                (vp_shared::env_vars::VP_ENV_FORBIDDEN, None),
+            ],
             |_| async { uninstall(vec!["pnpm@10.34.7".to_string()]).await },
         )
         .await
@@ -273,9 +278,7 @@ mod tests {
     #[tokio::test]
     async fn uninstall_reports_an_absent_manager() {
         let temp = TempDir::new().unwrap();
-        assert!(
-            run_uninstall(temp.path()).await.is_err(),
-            "uninstall must fail when no install exists"
-        );
+        let error = run_uninstall(temp.path()).await.unwrap_err().to_string();
+        assert!(error.contains("pnpm v10.34.7 is not installed"), "unexpected error: {error}");
     }
 }
