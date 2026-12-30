@@ -6862,9 +6862,9 @@ function isConfigProperty(editor: SourceEditor, property: Node): boolean {
 
 /** Whether consumers of the package can load the file. They do not get `vite-plus`. */
 function publishesFile(projectPath: string, filename: string): boolean {
-  const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json')) as
-    | JsonObject
-    | undefined;
+  const pkg: JsonObject | undefined = readPackageJsonIfExists(
+    path.join(projectPath, 'package.json'),
+  );
   return JSON.stringify([pkg?.main, pkg?.exports]).includes(filename);
 }
 
