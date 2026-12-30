@@ -12,6 +12,6 @@
   "oxc-node": {
     "repo": "https://github.com/oxc-project/oxc-node.git",
     "branch": "main",
-    "hash": "8fee2b47d5f24f6665bd0d0e67463c9661eb3a00"
+    "hash": "1268ca965da7e95f3a44287de208bd917affae27"
   }
 }
