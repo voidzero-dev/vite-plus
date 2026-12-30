@@ -26,6 +26,7 @@ use crate::{
         global::{
             bin_lock,
             install::{extract_binaries, is_executable_file, is_protected_shim},
+            parse_package_spec,
         },
         shell::abbreviate_home_path,
     },
@@ -126,7 +127,9 @@ fn parse_npm_global_command(args: &[String], subcommands: &[&str]) -> Option<Npm
 fn parse_npm_global_install(args: &[String]) -> Option<NpmGlobalCommand> {
     let mut parsed = parse_npm_global_command(args, NPM_INSTALL_SUBCOMMANDS)?;
     // Filter out URLs and git+ prefixes (too complex to resolve package names)
-    parsed.packages.retain(|pkg| !pkg.contains("://") && !pkg.starts_with("git+"));
+    parsed.packages.retain(|pkg| {
+        pkg.starts_with("file:") || (!pkg.contains("://") && !pkg.starts_with("git+"))
+    });
     if parsed.packages.is_empty() { None } else { Some(parsed) }
 }
 
@@ -135,47 +138,9 @@ fn parse_npm_global_uninstall(args: &[String]) -> Option<NpmGlobalCommand> {
     parse_npm_global_command(args, NPM_UNINSTALL_SUBCOMMANDS)
 }
 
-/// Resolve package name from a spec string.
-///
-/// Handles:
-/// - Regular specs: "codex" → "codex", "typescript@5" → "typescript"
-/// - Scoped specs: "@scope/pkg" → "@scope/pkg", "@scope/pkg@1.0" → "@scope/pkg"
-/// - Local paths: "./foo" → reads foo/package.json → name field
-fn is_local_path(spec: &str) -> bool {
-    spec == "."
-        || spec == ".."
-        || spec.starts_with("./")
-        || spec.starts_with("../")
-        || spec.starts_with('/')
-        || (cfg!(windows)
-            && spec.len() >= 3
-            && spec.as_bytes()[1] == b':'
-            && (spec.as_bytes()[2] == b'\\' || spec.as_bytes()[2] == b'/'))
-}
-
 pub(super) fn resolve_package_name(spec: &str) -> Option<String> {
     // Local path — read package.json to get the actual name
-    if is_local_path(spec) {
-        let pkg_json_path = current_dir().ok()?.join(spec).join("package.json");
-        let content = std::fs::read_to_string(pkg_json_path.as_path()).ok()?;
-        let json: serde_json::Value = serde_json::from_str(&content).ok()?;
-        return json.get("name").and_then(|n| n.as_str()).map(str::to_string);
-    }
-
-    // Scoped package: @scope/name or @scope/name@version
-    if let Some(rest) = spec.strip_prefix('@') {
-        if let Some(idx) = rest.find('@') {
-            return Some(spec[..=idx].to_string());
-        }
-        return Some(spec.to_string());
-    }
-
-    // Regular package: name or name@version
-    if let Some(idx) = spec.find('@') {
-        return Some(spec[..idx].to_string());
-    }
-
-    Some(spec.to_string())
+    parse_package_spec(spec).ok().map(|(name, _)| name)
 }
 
 /// Get the actual npm global prefix directory.
@@ -2618,6 +2583,12 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_npm_global_install_file_url() {
+        let result = parse_npm_global_install(&s(&["install", "-g", "file:///tmp/pkg.tgz"]));
+        assert_eq!(result.unwrap().packages, ["file:///tmp/pkg.tgz"]);
+    }
+
+    #[test]
     fn test_create_bin_link_rejects_invalid_binary_name() {
         let temp = TempDir::new().unwrap();
         vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, temp.path())], |_| {
@@ -3142,44 +3113,6 @@ mod tests {
             names.sort();
             assert_eq!(names, expected);
         }
-    }
-
-    // --- is_local_path tests ---
-
-    #[test]
-    fn test_is_local_path_bare_dot() {
-        assert!(is_local_path("."));
-    }
-
-    #[test]
-    fn test_is_local_path_bare_dotdot() {
-        assert!(is_local_path(".."));
-    }
-
-    #[test]
-    fn test_is_local_path_relative_dot() {
-        assert!(is_local_path("./foo"));
-        assert!(is_local_path("../bar"));
-    }
-
-    #[test]
-    fn test_is_local_path_absolute() {
-        assert!(is_local_path("/usr/local/pkg"));
-    }
-
-    #[test]
-    fn test_is_local_path_package_name() {
-        assert!(!is_local_path("typescript"));
-        assert!(!is_local_path("@scope/pkg"));
-        assert!(!is_local_path("pkg@1.0.0"));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_is_local_path_windows_drive() {
-        assert!(is_local_path("C:\\pkg"));
-        assert!(is_local_path("D:/projects/my-pkg"));
-        assert!(!is_local_path("C")); // too short
     }
 
     // --- dedup missing_bins tests ---

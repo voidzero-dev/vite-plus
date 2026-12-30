@@ -18,3 +18,28 @@ steps = [
   { argv = ["vp", "install", "test-vite-plus-package@1.0.0", "--filter", "*", "--workspace-root", "--", "--no-audit"], comment = "should install packages alias for add command" },
   { argv = ["vpt", "print-file", "package.json", "packages/app/package.json", "packages/utils/package.json"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "command_add_npm10_from_workspace_member"
+vp = "global"
+steps = [
+  { argv = ["vp", "add", "testnpm2", "-D", "-w", "--", "--no-audit"], cwd = "packages/app", comment = "should add package to the workspace root only" },
+  ["vpt", "print-file", "package.json", "packages/app/package.json", "packages/utils/package.json"],
+]
+
+[[case]]
+name = "command_add_npm10_local_path_from_workspace_member"
+vp = "global"
+steps = [
+  { argv = ["vp", "add", "-w", "local/", "--", "--no-audit"], cwd = "packages/app", snapshot = false },
+  { argv = ["vpt", "print-file", "package.json", "packages/app/package.json"], comment = "The root depends on the member's local package." },
+]
+
+[[case]]
+name = "npm_add_root_with_workspaces_npmrc"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", ".npmrc", "workspaces=true"], snapshot = false },
+  { argv = ["vp", "add", "-w", "./local", "--", "--no-audit"], cwd = "packages/app", snapshot = false },
+  { argv = ["vpt", "print-file", "package.json", "packages/app/package.json", "packages/utils/package.json"], comment = "Only the root gets the dependency." },
+]

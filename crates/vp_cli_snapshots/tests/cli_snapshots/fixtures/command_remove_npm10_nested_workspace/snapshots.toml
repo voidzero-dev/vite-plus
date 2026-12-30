@@ -1,0 +1,10 @@
+[[case]]
+name = "command_remove_npm10_nested_workspace"
+vp = "global"
+steps = [
+  { argv = ["vp", "remove", "-w", "testnpm2", "--", "--no-audit"], cwd = "suite/packages/app", comment = "Remove testnpm2 only from the suite root." },
+  { argv = ["vp", "remove", "-r", "test-vite-plus-install", "--", "--no-audit"], cwd = "suite/packages/app", comment = "Remove test-vite-plus-install from the suite root and its workspaces." },
+  { argv = ["vpt", "print-file", "suite/package.json", "suite/packages/app/package.json", "suite/packages/utils/package.json"] },
+  { argv = ["vpt", "print-file", "package.json"], comment = "The outer manifest is unchanged." },
+  { argv = ["vpt", "list-dir", "."], comment = "The outer workspace gets no lockfile." },
+]

@@ -2743,6 +2743,30 @@ printf '#!/bin/sh\n' > "$package/cli"
     }
 
     #[test]
+    fn test_is_local_package_spec_absolute_paths() {
+        assert!(is_local_package_spec("/usr/local/pkg"));
+        if cfg!(windows) {
+            assert!(is_local_package_spec("C:\\pkg"));
+            assert!(is_local_package_spec("D:/projects/my-pkg"));
+            assert!(!is_local_package_spec("C"));
+        }
+    }
+
+    #[test]
+    fn test_is_local_package_spec_tarballs() {
+        assert!(is_local_package_spec("pkg-1.0.0.tgz"));
+        assert!(is_local_package_spec("dist/packages/pkg.tar.gz"));
+        assert!(is_local_package_spec("dist/pkg@1.0.0.tgz"));
+        assert!(is_local_package_spec("dist/pkg@1.0.0/pkg-1.0.0.tgz"));
+        // A GitHub repository, URLs, and a package with a name
+        assert!(!is_local_package_spec("owner/repo.tgz"));
+        assert!(!is_local_package_spec("https://example.org/pkg.tgz"));
+        assert!(!is_local_package_spec("git@example.org:repo.tar"));
+        assert!(!is_local_package_spec("pkg@pkg-1.0.0.tgz"));
+        assert!(!is_local_package_spec("@scope/pkg@a/b/pkg.tgz"));
+    }
+
+    #[test]
     fn test_is_local_package_spec_registry_packages() {
         assert!(!is_local_package_spec("typescript"));
         assert!(!is_local_package_spec("typescript@5.9.3"));
