@@ -247,7 +247,8 @@ fn check_npm_global_install_result(
         }
     }
 
-    let is_interactive = vp_shared::is_stdin_terminal();
+    // Some CI systems run commands in a terminal, where nobody can answer the prompt.
+    let is_interactive = vp_shared::is_stdin_terminal() && !vp_shared::is_ci_environment();
     let lock = match bin_lock::acquire_sync() {
         Ok(lock) => lock,
         Err(error) => {

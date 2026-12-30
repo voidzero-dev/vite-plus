@@ -23,3 +23,12 @@ steps = [
   ["vpt", "stat-file", "$VP_HOME/bin/npm-global-hint-cli", "--assert", "missing"],
   { argv = ["npm", "uninstall", "-g", "npm-global-hint-pkg"], tty = false },
 ]
+
+[[case]]
+name = "npm_global_install_ci_no_prompt"
+vp = "global"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["npm", "install", "-g", "./npm-global-hint-pkg"], envs = [["CI", "true"]] },
+  ["npm-global-hint-cli"],
+]
