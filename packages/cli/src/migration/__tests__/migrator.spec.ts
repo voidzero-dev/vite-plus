@@ -51,6 +51,7 @@ const {
   rewriteStandaloneProject,
   rewriteMonorepo,
   rewriteMonorepoProject,
+  collectRetainedImportDependencies,
   detectPendingCoreMigration,
   getScriptRulesYaml,
   readPrepareRulesYaml,
@@ -18283,9 +18284,25 @@ export default defineConfig(() => {
 
   describe.each([
     [
-      'an existing Vite+ project',
+      'a first migration',
       (workspaceInfo: WorkspaceInfo, report: MigrationReport) =>
-        finalizeCoreMigrationForExistingVitePlus(workspaceInfo, true, report),
+        rewriteMonorepo(workspaceInfo, true, true, report),
+    ],
+    [
+      'an existing Vite+ project',
+      (workspaceInfo: WorkspaceInfo, report: MigrationReport) => {
+        const { keptTools } = collectRetainedImportDependencies(workspaceInfo, undefined, report);
+        const pending = detectPendingCoreMigration(workspaceInfo, keptTools);
+        const { manualWarnings } = finalizeCoreMigrationForExistingVitePlus(
+          workspaceInfo,
+          true,
+          report,
+          pending,
+          undefined,
+          keptTools,
+        );
+        report.warnings.push(...manualWarnings);
+      },
     ],
     [
       'a tsup migration',
@@ -18371,26 +18388,92 @@ export default defineConfig(() => {
         },
         /TS6307: migration cannot add \S*tsdown\.config\.ts to its files/,
       ],
-    ])('leave out the tsdown config if one %s', (_name, tsconfig, reason) => {
+    ])('keep tsdown and its config if one %s', (_name, tsconfig, reason) => {
+      const tsdownConfig =
+        "import { defineConfig } from 'tsdown';\nimport { entry } from './build/entry.ts';\nexport default defineConfig({ entry, external: ['vue'] });\n";
       const report = migrateLib({
-        'packages/lib/tsdown.config.ts':
-          "import { entry } from './build/entry.ts';\nexport default { entry };\n",
+        'packages/lib/tsdown.config.ts': tsdownConfig,
         'packages/lib/build/entry.ts': "export const entry = 'src/index.ts';\n",
         'packages/lib/tsconfig.base.json':
           '{ "compilerOptions": { "composite": true, "noEmit": true, "allowImportingTsExtensions": true }, "include": ["vite.config.ts"] }',
         'packages/lib/tsconfig.json': JSON.stringify(tsconfig),
       });
 
-      expect(
-        fs.readFileSync(path.join(tmpDir, 'packages/lib/vite.config.ts'), 'utf8'),
-      ).not.toContain('tsdown');
-      expect(readJson(path.join(tmpDir, 'packages/lib/tsconfig.json'))).toEqual(tsconfig);
+      const libDir = path.join(tmpDir, 'packages/lib');
+      const readLib = (file: string) => fs.readFileSync(path.join(libDir, file), 'utf8');
+      expect(readLib('vite.config.ts')).not.toContain('tsdown');
+      expect(JSON.parse(readLib('tsconfig.json'))).toEqual(tsconfig);
+      expect(readLib('tsdown.config.ts')).toBe(tsdownConfig);
+      expect(JSON.parse(readLib('package.json'))).toMatchObject({
+        scripts: { build: 'tsdown' },
+        devDependencies: { tsdown: '^0.22.0' },
+      });
       expect(report.warnings).toEqual([
         expect.stringMatching(/`vp pack` does not read \S*tsdown\.config\.ts\./),
       ]);
       expect(report.warnings[0]).toMatch(reason);
       expect(report.tsdownImportCount).toBe(0);
     });
+  });
+
+  it('keeps tsdown for each command that reads a config which TypeScript rejects', () => {
+    const files = {
+      'package.json': JSON.stringify({
+        name: 'root',
+        private: true,
+        scripts: {
+          build: 'tsdown -c tsdown.config.ts',
+          'build:app': 'cd packages/app && tsdown',
+          'build:lib': 'cd packages/lib && tsdown',
+        },
+        devDependencies: { tsdown: '^0.22.0' },
+      }),
+      'vite.config.ts': 'export default {};\n',
+      'tsdown.config.ts': "import './shared.ts';\nexport default {};\n",
+      'shared.ts': '',
+      'tsconfig.json': '{ "compilerOptions": { "noEmit": true }, "include": ["vite.config.ts"] }',
+      // tsdown finds the config of the root.
+      'packages/app/package.json': '{ "name": "app", "scripts": { "build": "tsdown" } }',
+      'packages/lib/package.json': '{ "name": "lib", "scripts": { "build": "tsdown" } }',
+      'packages/lib/tsdown.config.ts': 'export default {};\n',
+      // Migration never connects the config of a package that runs tsdown at runtime.
+      'packages/cli/package.json': '{ "name": "cli", "dependencies": { "tsdown": "^0.22.0" } }',
+      'packages/cli/tsdown.config.ts': "import './shared.ts';\nexport default {};\n",
+      'packages/cli/shared.ts': '',
+      'packages/cli/tsconfig.json': '{ "include": ["vite.config.ts"] }',
+    };
+    for (const [file, content] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(tmpDir, file)), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, file), content);
+    }
+    const workspaceInfo = {
+      ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+      isMonorepo: true,
+      packages: [
+        { name: 'app', path: 'packages/app' },
+        { name: 'cli', path: 'packages/cli' },
+        { name: 'lib', path: 'packages/lib' },
+      ],
+    };
+    const report = createMigrationReport();
+    rewriteMonorepo(workspaceInfo, true, true, report);
+
+    const readPackage = (dir: string) => readJson(path.join(tmpDir, dir, 'package.json'));
+    expect(readPackage('.')).toMatchObject({
+      scripts: {
+        build: 'tsdown -c tsdown.config.ts',
+        'build:app': 'cd packages/app && tsdown',
+        'build:lib': 'cd packages/lib && vp pack',
+      },
+      devDependencies: { tsdown: '^0.22.0' },
+    });
+    expect(readPackage('packages/app').scripts).toEqual({ build: 'tsdown' });
+    expect(readPackage('packages/lib').scripts).toEqual({ build: 'vp pack' });
+    expect(report.warnings).toEqual([
+      expect.stringMatching(
+        /^Kept tsdown because `vp pack` does not read .* TS5097: .*'\.\/shared\.ts'/,
+      ),
+    ]);
   });
 
   it('retains hoisted root tsdown when an unmigrated member runs indirect shell or loop invocations', () => {

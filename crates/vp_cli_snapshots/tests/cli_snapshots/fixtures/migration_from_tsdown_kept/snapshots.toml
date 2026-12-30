@@ -1,0 +1,22 @@
+[[case]]
+name = "migration_from_tsdown_kept"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = """
+The TypeScript project of the Vite config does not allow the `.ts` import in the tsdown config, so migration does not \
+connect that config. It keeps the tsdown command and dependency, and the build still creates `cli.cjs`.
+"""
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], timeout = 120000 },
+  ["vpt", "print-file", "package.json", "vite.config.ts", "tsdown.config.ts"],
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "should not change the project again" },
+  { argv = ["vp", "run", "build"], snapshot = false },
+  ["vpt", "list-dir", "dist"],
+  { argv = ["vpt", "rm", "-r", "dist"], snapshot = false },
+  { argv = ["vpt", "json-edit", "tsconfig.json", "compilerOptions.allowImportingTsExtensions", "true"], comment = "change the TypeScript project, as the warning says" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "should connect the config now", timeout = 120000 },
+  ["vpt", "print-file", "package.json", "vite.config.ts", "tsdown.config.ts"],
+  { argv = ["vp", "run", "build"], snapshot = false },
+  { argv = ["vpt", "list-dir", "dist"], comment = "`vp pack` creates the same file" },
+]

@@ -104,7 +104,7 @@ export interface RetainedImportDependencies {
   vitest: ReadonlySet<string>;
   /** Declared bundled dependencies and peers to keep in each package directory. */
   bundled: ReadonlyMap<string, ReadonlySet<string>>;
-  keptTools?: KeptOxcTools;
+  keptTools?: KeptTools;
 }
 
 /**
@@ -115,13 +115,30 @@ export type OxcMerges = 'all' | 'root' | 'pending' | 'none';
 
 export const OXC_TOOL_NAMES: ReadonlySet<string> = new Set(['oxlint', 'oxfmt']);
 
-/** The result of `findKeptOxcTools`. */
-export interface KeptOxcTools {
-  /** The tools (`oxlint`, `oxfmt`) that the commands in each project directory still need. */
+/** The result of `findKeptTools`. */
+export interface KeptTools {
+  /** The tools (`oxlint`, `oxfmt`, `tsdown`) that the commands in each project directory still need. */
   byProject: ReadonlyMap<string, ReadonlySet<string>>;
   /** The tools for a command in any directory of the workspace. */
   inDirectory: (dir: string) => ReadonlySet<string> | undefined;
   warnings: ReadonlyArray<string>;
+}
+
+/** The project directories whose commands still need a tool. */
+export function keptToolDirs(kept: KeptTools | undefined, name: string): Array<string> {
+  return Array.from(kept?.byProject ?? []).flatMap(([dir, tools]) => (tools.has(name) ? dir : []));
+}
+
+/** The nearest directory that the callback accepts, from `dir` up. */
+export function findUp(dir: string, accepts: (dir: string) => boolean): string | undefined {
+  for (let current = dir; ; current = path.dirname(current)) {
+    if (accepts(current)) {
+      return current;
+    }
+    if (current === path.dirname(current)) {
+      return undefined;
+    }
+  }
 }
 
 export const DISABLED_IMPORT_RULE_CONFIG = JSON.stringify({ enabled: false, overrides: [] });

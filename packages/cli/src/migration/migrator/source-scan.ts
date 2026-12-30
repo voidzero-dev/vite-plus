@@ -26,7 +26,7 @@ import {
   collectHookTools,
   collectKeptScriptTools,
   collectRemainingOxcRuns,
-  findKeptOxcTools,
+  findKeptTools,
   planVitestDeclarations,
   projectUsesVitestDirectly,
 } from '../migrator.ts';
@@ -62,7 +62,7 @@ export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProject
  * Find the managed packages that supply imports the migration leaves alone: Vitest imports
  * preserved by the lint rule, and `oxlint` or `oxfmt` imports without a Vite+ equivalent.
  * The current Git hooks and their lint-staged commands also need these tools until Vite+ hooks
- * replace them. The tools of {@link findKeptOxcTools} and {@link collectRemainingOxcRuns} also stay.
+ * replace them. The tools of {@link findKeptTools} and {@link collectRemainingOxcRuns} also stay.
  */
 export function collectRetainedImportDependencies(
   workspace: WorkspaceProjects,
@@ -131,7 +131,7 @@ export function collectRetainedImportDependencies(
       }
     }
   }
-  const keptTools = findKeptOxcTools(workspace, { merges });
+  const keptTools = findKeptTools(workspace, { merges });
   const keepsTools = keptTools.byProject.size > 0;
   /** Keep a tool that the commands in a package run. */
   function retainTool(dir: string, name: string): void {

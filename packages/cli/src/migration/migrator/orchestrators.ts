@@ -88,6 +88,7 @@ import type {
   RetainedImportDependencies,
 } from './shared.ts';
 import {
+  keptToolDirs,
   PROVIDER_OVERRIDE_DROP_NAMES,
   pnpmMajor,
   updateInstalledPackageCounts,
@@ -114,7 +115,6 @@ export function rewriteStandaloneProject(
   // A connected config no longer needs the standalone tool, so this comes before the reads of
   // the source tree below.
   connectOxcConfigs([projectPath], silent, report);
-  dropDefaultTsdownConfigFlags([projectPath]);
   const packageManager = workspaceInfo.packageManager;
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     projectPath,
@@ -146,6 +146,8 @@ export function rewriteStandaloneProject(
     { keepsHooks: !!skipStagedMigration, merges: 'all' },
   );
   warnKeptTools(retainedImportDependencies, report);
+  const { keptTools } = retainedImportDependencies;
+  dropDefaultTsdownConfigFlags([projectPath], keptTools);
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
     sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
@@ -406,10 +408,11 @@ export function rewriteStandaloneProject(
   injectLintTypeCheckDefaults(projectPath, silent, report);
   const directDependencies = originalDependencies.get(projectPath);
   injectFmtDefaults(projectPath, silent, report, directDependencies);
-  mergeWorkspaceTsdownConfigs({ rootDir: projectPath }, silent, report);
+  mergeWorkspaceTsdownConfigs({ rootDir: projectPath }, silent, report, keptTools);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(projectPath, silent, report, {
     oxlintOwnerDirs,
+    tsdownOwnerDirs: keptToolDirs(keptTools, 'tsdown'),
     importRuleConfig,
     projectPaths: getWorkspaceProjectPaths({
       rootDir: projectPath,
@@ -438,7 +441,6 @@ export function rewriteMonorepo(
   // A connected config no longer needs the standalone tool, so this comes before the reads of
   // the source tree below.
   connectOxcConfigs(projectPaths, silent, report);
-  dropDefaultTsdownConfigFlags(projectPaths);
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     workspaceInfo.rootDir,
     workspaceInfo.packageManager,
@@ -485,6 +487,8 @@ export function rewriteMonorepo(
     { keepsHooks: !!skipStagedMigration, merges: 'all' },
   );
   warnKeptTools(retainedImportDependencies, report);
+  const { keptTools } = retainedImportDependencies;
+  dropDefaultTsdownConfigFlags(projectPaths, keptTools);
   const workspaceUsesVitest = workspaceUsesVitestDirectly(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
@@ -639,10 +643,11 @@ export function rewriteMonorepo(
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
   ignoreTanStackRouteTrees(workspaceInfo, originalDependencies, silent, report);
-  mergeWorkspaceTsdownConfigs(workspaceInfo, silent, report);
+  mergeWorkspaceTsdownConfigs(workspaceInfo, silent, report, keptTools);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(workspaceInfo.rootDir, silent, report, {
     oxlintOwnerDirs,
+    tsdownOwnerDirs: keptToolDirs(keptTools, 'tsdown'),
     importRuleConfig,
     projectPaths,
   });
@@ -823,11 +828,15 @@ export function rewriteMonorepoProject(
   }
 
   if (!deferLazyPluginWrapping) {
-    mergeWorkspaceTsdownConfigs({ rootDir: projectPath }, silent, report);
+    const { keptTools } = retainedImportDependencies;
+    mergeWorkspaceTsdownConfigs({ rootDir: projectPath }, silent, report, keptTools);
     // Leave configs outside this package unchanged, because other packages can extend them.
     replaceNode10ModuleResolution({ rootDir: projectPath, packages: [] }, report);
     // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
-    rewriteAllImports(projectPath, silent, report, { projectPaths: [projectPath] });
+    rewriteAllImports(projectPath, silent, report, {
+      projectPaths: [projectPath],
+      tsdownOwnerDirs: keptToolDirs(keptTools, 'tsdown'),
+    });
     wrapLazyPluginsInViteConfig(projectPath, silent, report);
     migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
   }

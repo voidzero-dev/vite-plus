@@ -46,7 +46,7 @@ import {
   walkAstNodes,
 } from '../migrator.ts';
 import type { EslintPeer, MigrationReport } from '../report.ts';
-import type { DependencyBag, KeptOxcTools, OxlintConfigFile } from './shared.ts';
+import type { DependencyBag, KeptTools, OxlintConfigFile } from './shared.ts';
 import {
   CODE_EXTENSIONS,
   commandName,
@@ -222,7 +222,7 @@ async function runOxlintMigrateStep(
 export function keepsEslint(
   workspace: { rootDir: string; packages?: ReadonlyArray<{ path: string }> },
   report?: MigrationReport,
-  keptTools: KeptOxcTools = findKeptOxcTools(workspace, {
+  keptTools: KeptTools = findKeptOxcTools(workspace, {
     merges: 'all',
     connected: false,
   }),

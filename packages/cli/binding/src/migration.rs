@@ -580,6 +580,8 @@ pub fn migrate_task_cache_config(vite_config_path: String) -> Result<TaskCacheCo
 ///   them when omitted
 /// * `kept_vitest_declarations` - Files from `findVitestTypeFiles` whose
 ///   `declare module 'vitest'` stays
+/// * `tsdown_owner_dirs` - Directories of the packages that keep tsdown, and so
+///   its config and imports
 ///
 /// # Returns
 ///
@@ -604,6 +606,7 @@ pub fn rewrite_imports_in_directory(
     import_rule_config: Option<String>,
     project_dirs: Option<Vec<String>>,
     kept_vitest_declarations: Option<Vec<String>>,
+    tsdown_owner_dirs: Option<Vec<String>>,
 ) -> Result<BatchRewriteResult> {
     let import_rule = match import_rule_config.as_deref() {
         Some(json) => ImportRuleConfig::from_json(json).map_err(anyhow::Error::from)?,
@@ -615,6 +618,11 @@ pub fn rewrite_imports_in_directory(
             import_rule,
             preserve_vitest_in_nuxt_packages: preserve_vitest_in_nuxt_packages.unwrap_or(false),
             oxlint_owner_dirs: oxlint_owner_dirs
+                .unwrap_or_default()
+                .into_iter()
+                .map(std::path::PathBuf::from)
+                .collect(),
+            tsdown_owner_dirs: tsdown_owner_dirs
                 .unwrap_or_default()
                 .into_iter()
                 .map(std::path::PathBuf::from)

@@ -37,13 +37,14 @@ import {
   rewriteTsconfigTypes,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import type { DependencyBag, KeptOxcTools, MergedOxcConfigs } from './shared.ts';
+import type { DependencyBag, KeptTools, MergedOxcConfigs } from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
   OXC_TOOL_NAMES,
   SHELL_STATE_COMMANDS,
   collectOxlintOwnerDirs,
   declaresRuntimeDependency,
+  keptToolDirs,
   packageDeclaresRuntimeDependency,
   readPackageJsonIfExists,
   removeReplacedDevDependency,
@@ -194,7 +195,7 @@ export type CoreMigrationFinalizationResult = {
 
 interface ScriptRewriteOptions {
   keepsLintStaged?: boolean;
-  kept?: KeptOxcTools;
+  kept?: KeptTools;
   /** Replace only `oxlint` and `oxfmt`. */
   onlyOxc?: boolean;
 }
@@ -234,20 +235,20 @@ export function rewriteCoreScriptsObject(
   );
 }
 
-const OXC_TOOL_WORD = /(?<![\w./@-])(?:oxlint|oxfmt)(?![\w./@-])/g;
+const KEPT_TOOL_WORD = /(?<![\w./@-])(?:oxlint|oxfmt|tsdown)(?![\w./@-])/g;
 const HIDDEN_PREFIX = '__vp_kept_';
 
 /**
- * The names `oxlint` and `oxfmt` in a script, in source order, with the directory in which the
+ * The names `oxlint`, `oxfmt` and `tsdown` in a script, in source order, with the directory in which the
  * command runs. The directory is `undefined` after a `cd` that migration cannot follow.
  */
-function listOxcToolWords(
+function listToolWords(
   script: string,
   projectPath: string,
 ): Array<{ name: string; dir: string | undefined }> {
   const words: Array<{ name: string; dir: string | undefined }> = [];
   // Number the names, because `listShellCommands` returns no positions.
-  const numbered = script.replaceAll(OXC_TOOL_WORD, (name) => {
+  const numbered = script.replaceAll(KEPT_TOOL_WORD, (name) => {
     words.push({ name, dir: projectPath });
     return `${name}__${words.length - 1}`;
   });
@@ -263,7 +264,7 @@ function listOxcToolWords(
       dir = outer.pop();
     } else {
       const values = command.map((word) =>
-        word.replaceAll(/(oxlint|oxfmt)__(\d+)/g, (_match, name: string, index: string) => {
+        word.replaceAll(/(oxlint|oxfmt|tsdown)__(\d+)/g, (_match, name: string, index: string) => {
           words[Number(index)].dir = dir;
           return name;
         }),
@@ -277,13 +278,13 @@ function listOxcToolWords(
 }
 
 /** Hide the tools that must stay. A command after `cd` reads the config in that directory. */
-function hideKeptTools(script: string, projectPath: string, kept: KeptOxcTools): string {
+function hideKeptTools(script: string, projectPath: string, kept: KeptTools): string {
   if (typeof script !== 'string') {
     return script;
   }
-  const words = listOxcToolWords(script, projectPath);
+  const words = listToolWords(script, projectPath);
   let index = 0;
-  return script.replaceAll(OXC_TOOL_WORD, (name) => {
+  return script.replaceAll(KEPT_TOOL_WORD, (name) => {
     const { dir = projectPath } = words[index++];
     return kept.inDirectory(dir)?.has(name) ? `${HIDDEN_PREFIX}${name}` : name;
   });
@@ -293,14 +294,14 @@ const showKeptTools = (script: string): string =>
   typeof script === 'string' ? script.replaceAll(HIDDEN_PREFIX, '') : script;
 
 /** The kept tools that the scripts of a package run, also in another package after `cd`. */
-export function collectKeptScriptTools(projectPath: string, kept: KeptOxcTools): Set<string> {
+export function collectKeptScriptTools(projectPath: string, kept: KeptTools): Set<string> {
   const pkg: PackageManifestWithScripts | undefined = readPackageJsonIfExists(
     path.join(projectPath, 'package.json'),
   );
   return new Set(
     Object.values(pkg?.scripts ?? {})
       .filter((script) => typeof script === 'string')
-      .flatMap((script) => listOxcToolWords(script, projectPath))
+      .flatMap((script) => listToolWords(script, projectPath))
       .filter(({ name, dir = projectPath }) => kept.inDirectory(dir)?.has(name))
       .map(({ name }) => name),
   );
@@ -335,8 +336,15 @@ const DEFAULT_TSDOWN_CONFIG_FLAG =
  * Remove a flag that names the default config file, before scripts and dependencies are migrated.
  * Migration connects that file to `pack` in vite.config.ts, and `vp pack` has no such flag.
  */
-export function dropDefaultTsdownConfigFlags(projectPaths: ReadonlyArray<string>): void {
+export function dropDefaultTsdownConfigFlags(
+  projectPaths: ReadonlyArray<string>,
+  keptTools?: KeptTools,
+): void {
+  const keepsTsdown = new Set(keptToolDirs(keptTools, 'tsdown'));
   for (const projectPath of projectPaths) {
+    if (keepsTsdown.has(projectPath)) {
+      continue;
+    }
     const packageJsonPath = path.join(projectPath, 'package.json');
     if (!fs.existsSync(packageJsonPath)) {
       continue;
@@ -366,7 +374,7 @@ export function dropDefaultTsdownConfigFlags(projectPaths: ReadonlyArray<string>
   }
 }
 
-function hasCorePackageScriptRewrites(projectPath: string, kept?: KeptOxcTools): boolean {
+function hasCorePackageScriptRewrites(projectPath: string, kept?: KeptTools): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return false;
@@ -377,7 +385,7 @@ function hasCorePackageScriptRewrites(projectPath: string, kept?: KeptOxcTools):
 
 function rewriteCorePackageScripts(
   projectPath: string,
-  options: { kept?: KeptOxcTools; onlyOxc?: boolean },
+  options: { kept?: KeptTools; onlyOxc?: boolean },
 ): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -399,7 +407,7 @@ function rewriteCorePackageScripts(
 
 export function detectPendingCoreMigration(
   workspaceInfo: CoreMigrationWorkspace,
-  keptTools?: KeptOxcTools,
+  keptTools?: KeptTools,
 ): PendingCoreMigration {
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
   return {
@@ -419,7 +427,7 @@ export function finalizeCoreMigrationForExistingVitePlus(
   pending = detectPendingCoreMigration(workspaceInfo),
   // null defers import rewriting until dynamic lint settings can be resolved.
   importRuleConfig?: string | null,
-  keptTools?: KeptOxcTools,
+  keptTools?: KeptTools,
 ): CoreMigrationFinalizationResult {
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
   const result: CoreMigrationFinalizationResult = {
@@ -451,6 +459,7 @@ export function finalizeCoreMigrationForExistingVitePlus(
       importRuleConfig,
       projectPaths,
       manualWarnings: result.manualWarnings,
+      tsdownOwnerDirs: keptToolDirs(keptTools, 'tsdown'),
     });
   }
   result.dependencies = dropDeadOxlintPluginsDependency(
@@ -462,7 +471,7 @@ export function finalizeCoreMigrationForExistingVitePlus(
   // tsdown.config.* undiscoverable by vp pack. Finalize those configs on the
   // existing-Vite+ path just as the fresh migration path does, without unlinking
   // JSON configs still used by surviving standalone tsdown commands.
-  result.tsdownConfig = mergeWorkspaceTsdownConfigs(workspaceInfo, silent, report);
+  result.tsdownConfig = mergeWorkspaceTsdownConfigs(workspaceInfo, silent, report, keptTools);
 
   for (const projectPath of projectPaths) {
     result.taskCacheConfig =
@@ -475,14 +484,19 @@ export function finalizeCoreMigrationForExistingVitePlus(
 
 /**
  * Connect the tsdown config of each package to `pack`. The scripts must be migrated first,
- * because a JSON config that a remaining tsdown command reads is kept.
+ * because a JSON config that a remaining tsdown command reads is kept. A package in `keptTools`
+ * that still runs tsdown also keeps its config.
  */
 export function mergeWorkspaceTsdownConfigs(
   workspaceInfo: CoreMigrationWorkspace,
   silent = false,
   report?: MigrationReport,
+  keptTools?: KeptTools,
 ): boolean {
-  const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
+  const keepsTsdown = new Set(keptToolDirs(keptTools, 'tsdown'));
+  const projectPaths = getWorkspaceProjectPaths(workspaceInfo).filter(
+    (dir) => !keepsTsdown.has(dir),
+  );
   let changed = false;
   const hasJsonTsdownConfig = projectPaths.some(
     (projectPath) => detectConfigs(projectPath).tsdownConfig?.endsWith('.json') === true,
@@ -5428,7 +5442,7 @@ export interface ExistingVitePlusFullConfigOptions {
   // null defers import rewriting until dynamic lint settings can be resolved.
   importRuleConfig?: string | null;
   oxlintOwnerDirs?: Array<string>;
-  keptTools?: KeptOxcTools;
+  keptTools?: KeptTools;
   silent?: boolean;
 }
 
@@ -5574,6 +5588,7 @@ export function finalizeExistingVitePlusFullConfigs(
           oxlintOwnerDirs: resolvedOxlintOwnerDirs,
           importRuleConfig,
           projectPaths,
+          tsdownOwnerDirs: keptToolDirs(keptTools, 'tsdown'),
         });
       } else {
         rewriteConnectedTsdownConfigFiles(
