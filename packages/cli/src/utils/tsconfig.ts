@@ -180,7 +180,8 @@ function compileListEntry(entry: string): {
   prefix: string;
   covers: (relativePath: string) => boolean;
 } {
-  const pattern = entry.replaceAll(/^(?:\$\{configDir\}|\.)\/|\/$/g, '');
+  // `.` names the directory of the config itself.
+  const pattern = entry.replaceAll(/^(?:\$\{configDir\}|\.)(?:\/|$)|\/$/g, '') || '**';
   // An entry can name a directory.
   const globs = [pattern, `${pattern}/**`].map((glob) => new Minimatch(glob, { dot: true }));
   return {
