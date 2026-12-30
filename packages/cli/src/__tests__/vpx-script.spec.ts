@@ -33,6 +33,7 @@ import {
   createHelperResolver,
   HELPER_MODULE_NAME,
   isSupportedNodeVersion,
+  loaderOptions,
   loadOxcNode,
   rejectLostFieldName,
   resolveHelperImport,
@@ -457,6 +458,58 @@ describe('script hooks', () => {
     expect(resolve('./value.js')).toBe(path.join(root, 'value.ts'));
     expect(resolve('./missing')).toBeNull();
     expect(resolve('node:fs')).toBeNull();
+  });
+
+  it('does not find the file of a `require()` that is gone since the last lookup', () => {
+    const root = realpathSync.native(project({ 'package.json': '{}', 'value.ts': 'export {};\n' }));
+    const find = () =>
+      loadOxcNode().findForRequire(root, path.join(root, 'main.ts'), './value', [
+        'node',
+        'require',
+      ]);
+    expect(find()).toBe(path.join(root, 'value.ts'));
+    rmSync(path.join(root, 'value.ts'));
+    expect(find()).toBeNull();
+  });
+
+  it('compiles a file that the binding reads to the code of the other functions', () => {
+    const root = realpathSync.native(
+      project({
+        'package.json': '{ "type": "module" }',
+        'module.ts': 'export const text: string = "é";\n',
+        'required.cts': 'module.exports = "é" as string;\n',
+        'quoted.ts':
+          "const column: any = () => {};\nexport class User { @column 'first-name' = 1; }\n",
+        'quoted.cts':
+          "const column: any = () => {};\nmodule.exports = class { @column 'first-name' = 1; };\n",
+      }),
+    );
+    const file = (name: string) => path.join(root, name);
+    const url = (name: string) => pathToFileURL(file(name)).href;
+    const { binding } = loaderOptions();
+    assert(binding.loadModule);
+    const { source } = binding.load(
+      url('module.ts'),
+      { format: 'module', importAttributes: {}, conditions: [] },
+      () => ({ format: 'module', source: readFileSync(file('module.ts')) }),
+      HELPER_MODULE_NAME,
+    );
+    expect(binding.loadModule(url('module.ts'), HELPER_MODULE_NAME)).toBe(String(source));
+    expect(binding.loadModule(url('missing.ts'), HELPER_MODULE_NAME)).toBeNull();
+
+    const transformer = new binding.OxcTransformer(root, HELPER_MODULE_NAME);
+    const { code } = transformer.transformForRequire(
+      file('required.cts'),
+      readFileSync(file('required.cts'), 'utf8'),
+    );
+    const required = transformer.loadForRequire?.(file('required.cts'));
+    expect(required?.split('\n//# sourceMappingURL=')[0]).toBe(code);
+    expect(transformer.loadForRequire?.(file('missing.cts'))).toBeNull();
+
+    // These do not go through `load` and `transformForRequire`, which have the same check.
+    const { loadModule } = binding;
+    expect(() => loadModule(url('quoted.ts'), HELPER_MODULE_NAME)).toThrow('with a quoted name');
+    expect(() => transformer.loadForRequire?.(file('quoted.cts'))).toThrow('with a quoted name');
   });
 
   it('maps oxc-node runtime helpers to @oxc-project/runtime', () => {

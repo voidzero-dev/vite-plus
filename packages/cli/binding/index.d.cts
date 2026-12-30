@@ -5163,6 +5163,12 @@ export declare namespace oxcNode {
      * Node.js reads the map.
      */
     transformForRequire(path: string, source: string | Uint8Array): RequireOutput;
+    /**
+     * The code of `transformForRequire` for the file at `path`, with its source map appended. It
+     * reads the file, so the source does not go through JavaScript. `null` if it cannot read the
+     * file.
+     */
+    loadForRequire(path: string): string | null;
   }
   /**
    * `createResolve` for the hook that runs last: a file that oxc-node finds is then the answer,
@@ -5185,6 +5191,16 @@ export declare namespace oxcNode {
     ) => ResolveFnOutput | Promise<ResolveFnOutput>,
   ): ResolveFnOutput | Promise<ResolveFnOutput>;
   export function enableWatchReport(): void;
+  /**
+   * `resolveForRequire`, but `null` when the file is not there anymore, so the caller does not have
+   * to look at the file again.
+   */
+  export function findForRequire(
+    cwd: string,
+    parent: string,
+    specifier: string,
+    conditions: Array<string>,
+  ): string | null;
   export function freezeTransformDeps(): string;
   /** Freeze the effective config before registering the off-thread ESM hooks. */
   export function freezeTsconfig(cwd: string): FrozenTsconfig;
@@ -5208,6 +5224,14 @@ export declare namespace oxcNode {
     ) => LoadFnOutput | Promise<LoadFnOutput>,
     helperModuleName?: string | undefined | null,
   ): LoadFnOutput | Promise<LoadFnOutput>;
+  /**
+   * The code that `load` returns for the ES module in the file of `url`. It reads the file, so the
+   * source does not go through JavaScript. `null` if it cannot read the file.
+   */
+  export function loadModule(
+    url: string,
+    helperModuleName?: string | undefined | null,
+  ): string | null;
   /** The path of the file that `createResolve` finds, for `require()`. */
   export function resolveForRequire(
     cwd: string,
