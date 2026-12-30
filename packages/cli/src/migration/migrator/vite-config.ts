@@ -6865,7 +6865,8 @@ function publishesFile(projectPath: string, filename: string): boolean {
   const pkg: JsonObject | undefined = readPackageJsonIfExists(
     path.join(projectPath, 'package.json'),
   );
-  return JSON.stringify([pkg?.main, pkg?.exports]).includes(filename);
+  const entries = JSON.stringify([pkg?.main, pkg?.exports]);
+  return [`"${filename}"`, `"./${filename}"`].some((entry) => entries.includes(entry));
 }
 
 /**

@@ -2979,7 +2979,10 @@ fn get_package_rewrite_context(package_json_path: &Path, covered: bool) -> Packa
             .into_iter()
             .any(|key| has_package(key, "@nuxt/test-utils")),
         publishes_vite_config: ["main", "exports"].into_iter().any(|key| {
-            pkg.get(key).is_some_and(|entry| entry.to_string().contains("vite.config."))
+            pkg.get(key).is_some_and(|entry| {
+                let entry = entry.to_string();
+                ["\"vite.config.", "\"./vite.config."].iter().any(|path| entry.contains(path))
+            })
         }),
         installed_separately: !covered
             && ["dependencies", "devDependencies"]
@@ -6354,8 +6357,13 @@ export default defineConfig({});"#
             "exports": { ".": { "import": "./vite.config.ts" } },
             "peerDependencies": { "vitest": "^4.0.0" }
         }"#;
+        let preset = r#"{
+            "exports": "./presets/vite.config.ts",
+            "peerDependencies": { "vitest": "^4.0.0" }
+        }"#;
         for (manifest, options, rule_enabled, rewrites) in [
             (runtime, "{ fmt: {} }", true, true),
+            (preset, "{ lint: {} }", true, true),
             (peer, "{ lint: {} }", true, true),
             (peer, "{ lint: {} }", false, false),
             (peer, "{ test: {} }", true, false),

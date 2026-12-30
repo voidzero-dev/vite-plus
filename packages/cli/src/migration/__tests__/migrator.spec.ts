@@ -12008,24 +12008,24 @@ export default defineConfig({
   });
 
   it.each([
-    ['main', './vite.config.ts'],
-    ['exports', { '.': { import: './vite.config.ts' } }],
-  ])('leaves a Vite config that `%s` publishes unwrapped', (field, entry) => {
-    const plugins = 'plugins: [react()]';
+    [{ main: 'vite.config.ts' }, false],
+    [{ exports: { '.': { import: './vite.config.ts' } } }, false],
+    [{ exports: './presets/vite.config.ts' }, true],
+  ])('wraps the plugins of a Vite config in a package with %j: %s', (entry, wraps) => {
     fs.writeFileSync(
       path.join(tmpDir, 'package.json'),
-      JSON.stringify({ name: 'preset', [field]: entry, peerDependencies: { vite: '^8.0.0' } }),
+      JSON.stringify({ name: 'preset', ...entry, peerDependencies: { vite: '^8.0.0' } }),
     );
     fs.writeFileSync(
       path.join(tmpDir, 'vite.config.ts'),
-      `import react from '@vitejs/plugin-react';\n\nexport default { ${plugins} };\n`,
+      `import react from '@vitejs/plugin-react';\n\nexport default { plugins: [react()] };\n`,
     );
 
     rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
 
     const viteConfig = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
-    expect(viteConfig).toContain(plugins);
-    expect(viteConfig).not.toMatch(/from 'vite-plus'/);
+    expect(viteConfig.includes('lazyPlugins')).toBe(wraps);
+    expect(viteConfig.includes("from 'vite-plus'")).toBe(wraps);
   });
 
   it('leaves unsupported plugin expressions unchanged', () => {
