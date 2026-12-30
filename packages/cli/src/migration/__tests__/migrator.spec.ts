@@ -26,7 +26,7 @@ import { editJsonFile, readJsonFile as readJson } from '../../utils/json.ts';
 import type { RetainedImportDependencies } from '../migrator/shared.ts';
 import { DISABLED_IMPORT_RULE_CONFIG } from '../migrator/shared.ts';
 import type { MigrationReport } from '../report.ts';
-import { createMigrationReport } from '../report.ts';
+import { applyMigrationExitCode, createMigrationReport } from '../report.ts';
 import { fixtureObject, fixtureString } from './fixture-json.ts';
 
 // Mock VITE_PLUS_VERSION to a stable value for snapshot tests.
@@ -18597,6 +18597,132 @@ export default defineConfig(() => {
     const updated = fs.readFileSync(viteConfigPath, 'utf8');
     expect(updated).toContain("import tsdownConfig from './tsdown.config.js'");
     expect(updated).toContain('pack: tsdownConfig');
+  });
+
+  it.each([
+    [
+      'an existing Vite+ project',
+      (workspaceInfo: WorkspaceInfo, report: MigrationReport) =>
+        finalizeCoreMigrationForExistingVitePlus(workspaceInfo, true, report),
+    ],
+    [
+      'a tsup migration',
+      (workspaceInfo: WorkspaceInfo, report: MigrationReport) =>
+        finalizeExistingVitePlusFullConfigs(workspaceInfo, {
+          eslintMigrated: false,
+          prettierMigrated: false,
+          tsupMigrated: true,
+          report,
+        }),
+    ],
+  ])('lists the tsdown config in each composite project of the Vite config in %s', (_, migrate) => {
+    const files = {
+      'package.json': '{ "name": "root", "private": true }',
+      'tsconfig.json':
+        '{ "compilerOptions": { "composite": true }, "include": ["packages/*/vite.config.ts"] }',
+      'packages/lib/package.json':
+        '{ "name": "lib", "scripts": { "build": "tsdown" }, "devDependencies": { "tsdown": "^0.22.0", "vite-plus": "latest" } }',
+      'packages/lib/vite.config.ts':
+        "import { defineConfig } from 'vite-plus';\nexport default defineConfig({});\n",
+      'packages/lib/tsdown.config.mts':
+        "import { entry } from './build/entry.cjs';\nexport default { entry };\n",
+      'packages/lib/build/entry.cts': "export const entry = 'src/index.ts';\n",
+      'packages/lib/tsconfig.node.json':
+        '{ "compilerOptions": { "composite": true }, "include": ["vite.config.ts"] }',
+      'packages/lib/tsconfig.json': '{ "include": ["vite.config.ts"] }',
+      'packages/lib/tsconfig.build.json':
+        '{ "extends": "./tsconfig.node.json", "exclude": ["vite.config.ts"] }',
+      'packages/lib/tsconfig.vite.json': '{ "extends": "./tsconfig.node.json" }',
+    };
+    fs.mkdirSync(path.join(tmpDir, 'packages/lib/build'), { recursive: true });
+    for (const [file, content] of Object.entries(files)) {
+      fs.writeFileSync(path.join(tmpDir, file), content);
+    }
+
+    const report = createMigrationReport();
+
+    migrate(
+      {
+        ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+        isMonorepo: true,
+        packages: [{ name: 'lib', path: 'packages/lib' }],
+      },
+      report,
+    );
+
+    applyMigrationExitCode(report, true);
+    expect(report.warnings).toEqual([]);
+    expect(process.exitCode).toBeUndefined();
+    const include = (file: string) => readJson(path.join(tmpDir, file)).include;
+    expect(include('tsconfig.json')).toEqual([
+      'packages/*/vite.config.ts',
+      'packages/lib/tsdown.config.mts',
+      'packages/lib/build/entry.cts',
+    ]);
+    expect(include('packages/lib/tsconfig.node.json')).toEqual([
+      'vite.config.ts',
+      'tsdown.config.mts',
+      'build/entry.cts',
+    ]);
+    expect(include('packages/lib/tsconfig.json')).toEqual(['vite.config.ts']);
+    expect(readJson(path.join(tmpDir, 'packages/lib/tsconfig.build.json'))).toEqual({
+      extends: './tsconfig.node.json',
+      exclude: ['vite.config.ts', 'tsdown.config.mts', 'build/entry.cts'],
+    });
+  });
+
+  it.each([
+    [
+      'does not allow an import in it',
+      { compilerOptions: { noEmit: true }, include: ['vite.config.ts'] },
+      /report TS5097: it does not allow the import of '\.\/build\/entry\.ts'\.$/,
+    ],
+    [
+      'gets its files from a base that is not composite',
+      {
+        extends: './tsconfig.base.json',
+        compilerOptions: { composite: true },
+      },
+      /report TS6307: migration cannot add \S*tsdown\.config\.ts to its files\.$/,
+    ],
+    [
+      'excludes it',
+      {
+        compilerOptions: { composite: true, noEmit: true, allowImportingTsExtensions: true },
+        include: ['vite.config.ts'],
+        exclude: ['tsdown.config.ts'],
+      },
+      /report TS6307: migration cannot add \S*tsdown\.config\.ts to its files\.$/,
+    ],
+  ])('connects the tsdown config and warns if a TypeScript project %s', (_, tsconfig, reason) => {
+    const files = {
+      'package.json':
+        '{ "name": "lib", "scripts": { "build": "tsdown" }, "devDependencies": { "tsdown": "^0.22.0", "vite-plus": "latest" } }',
+      'vite.config.ts': 'export default () => ({});\n',
+      'tsdown.config.ts':
+        "import { entry } from './build/entry.ts';\nexport default { entry, format: ['cjs'] };\n",
+      'build/entry.ts': "export const entry = 'src/cli.ts';\n",
+      'tsconfig.base.json':
+        '{ "compilerOptions": { "noEmit": true, "allowImportingTsExtensions": true }, "include": ["vite.config.ts"] }',
+      'tsconfig.json': JSON.stringify(tsconfig),
+    };
+    fs.mkdirSync(path.join(tmpDir, 'build'));
+    for (const [file, content] of Object.entries(files)) {
+      fs.writeFileSync(path.join(tmpDir, file), content);
+    }
+    const report = createMigrationReport();
+
+    finalizeCoreMigrationForExistingVitePlus(
+      makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+      true,
+      report,
+    );
+
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
+      'pack: tsdownConfig',
+    );
+    expect(readJson(path.join(tmpDir, 'package.json')).scripts).toEqual({ build: 'vp pack' });
+    expect(report.warnings).toEqual([expect.stringMatching(reason)]);
   });
 
   it('retains hoisted root tsdown when an unmigrated member runs indirect shell or loop invocations', () => {
