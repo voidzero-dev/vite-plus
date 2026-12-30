@@ -78,6 +78,7 @@ import { detectConfigs, detectOxlintConfig } from '../detector.ts';
 import {
   cleanUpMergedOxcConfigs,
   collectInstalledPackageCounts,
+  describeImportProblem,
   hasDirectVitePlusInstallEntry,
   hasMergedConfigMarker,
   mergedConfigMarker,
@@ -5903,14 +5904,21 @@ export function mergeTsdownConfigFile(
     (!preserveExisting ||
       exportedConfigGuaranteesPack(fullViteConfigPath, content, 'tsdownConfig'));
   if (wiredPackConfig) {
-    fs.writeFileSync(fullViteConfigPath, content);
     if (/\.[cm]?ts$/.test(fullTsdownConfigPath)) {
-      includeInCompositeProjects(
-        [projectPath, options?.rootDir ?? projectPath],
-        fullViteConfigPath,
-        readTypeScriptModules(fullTsdownConfigPath),
-      );
+      const packageDirs = [projectPath, options?.rootDir ?? projectPath];
+      const modules = readTypeScriptModules(fullTsdownConfigPath);
+      const problem = describeImportProblem(packageDirs, fullViteConfigPath, {
+        file: fullTsdownConfigPath,
+        modules,
+        configKey: 'pack',
+      });
+      if (problem) {
+        warnMigration(problem, report);
+        return createdViteConfig && !preserveExisting;
+      }
+      includeInCompositeProjects(packageDirs, fullViteConfigPath, modules);
     }
+    fs.writeFileSync(fullViteConfigPath, content);
     warnSpread(fullViteConfigPath, 'pack', report);
     if (report) {
       report.tsdownImportCount++;

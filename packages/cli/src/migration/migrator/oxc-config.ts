@@ -147,18 +147,30 @@ function planOxcConfig(
     return { problem: manualConnection(file, viteConfig, tool) };
   }
   const modules = readTypeScriptModules(file);
-  const failure = findImportProblem(
+  const problem = describeImportProblem(
     [projectPath, rootDir],
     path.join(projectPath, viteConfig),
-    modules,
+    { file, modules, configKey: tool.configKey },
   );
-  if (failure) {
-    const tsconfig = displayRelative(failure.tsconfigPath);
-    return {
-      problem: `\`vp ${tool.configKey}\` does not read ${displayRelative(file)}. If ${viteConfig} imported it, the TypeScript project ${tsconfig} would report ${failure.reason}. Change that project, then import the file in ${viteConfig} as the ${tool.configKey} config.`,
-    };
+  if (problem) {
+    return { problem };
   }
   return { tool, file, needsEsm, config, modules, defaults };
+}
+
+/** Why a Vite config must not import this config, if a TypeScript project would then fail. */
+export function describeImportProblem(
+  packageDirs: ReadonlyArray<string>,
+  viteConfigPath: string,
+  { file, modules, configKey }: { file: string; modules: TypeScriptModules; configKey: string },
+): string | undefined {
+  const failure = findImportProblem(packageDirs, viteConfigPath, modules);
+  if (!failure) {
+    return undefined;
+  }
+  const viteConfig = path.basename(viteConfigPath);
+  const tsconfig = displayRelative(failure.tsconfigPath);
+  return `\`vp ${configKey}\` does not read ${displayRelative(file)}. If ${viteConfig} imported it, the TypeScript project ${tsconfig} would report ${failure.reason}. Change that project, then import the file in ${viteConfig} as the ${configKey} config.`;
 }
 
 function manualConnection(file: string, viteConfig: string, tool: OxcTool): string {
