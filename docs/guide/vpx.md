@@ -192,6 +192,21 @@ In projects without a global `vp` install, `#!/usr/bin/env vpx` resolves the loc
 
 The `vpx` bin of the `vite-plus` package runs scripts on its own, so `"seed": "vpx ./scripts/seed.ts"` works in `package.json` scripts without the global CLI. It runs them on the Node.js that started it, which inside `vp run` and package manager scripts is the project's version.
 
+### Compile Cache
+
+`vpx` keeps the compiled code of a script in `node_modules/.cache/oxc-node`, so its next start is faster. This is the [module compile cache](https://nodejs.org/api/module.html#module-compile-cache) of Node.js, and `oxnode` uses the same folder. You can delete the folder at any time.
+
+`vpx` does not use the cache:
+
+- in CI
+- when test coverage is on from the start, with `--experimental-test-coverage`, `NODE_V8_COVERAGE`, or a Node.js config file
+- for a script from stdin, or a URL after `--entry-url`
+- for a script without a `node_modules` folder in its directory or a parent directory
+
+To turn it off, set `NODE_DISABLE_COMPILE_CACHE=1`. To use another folder, set `NODE_COMPILE_CACHE`.
+
+If a script turns on coverage itself, for example with `run({ coverage: true, isolation: 'none' })` from `node:test`, set `NODE_DISABLE_COMPILE_CACHE=1` before you start `vpx`. Otherwise, the next runs can report less branch coverage, because Node.js has less detail for a function from the cache.
+
 ### Using Node.js Directly
 
 To run TypeScript with `node`, use `--import vite-plus/register`. This registers the Vite+ TypeScript loader before your script runs:

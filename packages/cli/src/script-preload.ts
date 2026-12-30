@@ -18,6 +18,7 @@ import { addHook } from 'pirates';
 
 import { installRequire, registerInThread } from '../../../oxc-node/packages/core/loader.mjs';
 import { installSignalAck } from '../../../oxc-node/packages/core/signal-ack.mjs';
+import { enableScriptCompileCache } from './script-compile-cache.ts';
 import { canRegisterSyncHooks, hooksThreadLoadsSync } from './script-hooks-support.ts';
 import {
   hasThreadScriptConfig,
@@ -40,6 +41,13 @@ if (!isSupportedNodeVersion(process.versions.node)) {
 // the script already got from the terminal is not sent again. A no-op otherwise.
 if (workerThreads.isMainThread) {
   installSignalAck();
+}
+
+// Only for `vpx <script>`, which has this file in its Node.js options, not for a program that
+// loads `vite-plus/register`.
+const [, script] = process.argv;
+if (workerThreads.isMainThread && script && process.execArgv.includes(import.meta.filename)) {
+  enableScriptCompileCache(script, process.execArgv);
 }
 
 // Loaded after the version check so the native addon never loads on an
