@@ -169,6 +169,19 @@ pub fn resolve_for_require(
     ::oxc_node::resolve_for_require(env, cwd, parent, specifier, conditions)
 }
 
+/// `resolveForRequire`, but `null` when the file is not there anymore, so the caller does not have
+/// to look at the file again.
+#[napi(namespace = "oxcNode")]
+pub fn find_for_require(
+    env: Env,
+    cwd: String,
+    parent: String,
+    specifier: String,
+    conditions: Vec<String>,
+) -> Result<Option<String>> {
+    ::oxc_node::find_for_require(env, cwd, parent, specifier, conditions)
+}
+
 /// Whether one of `names`, each a way to name a module after `--require` or `--import`, is the
 /// first module that Node.js preloads, so that no other code registered hooks before it. Only
 /// for the main thread.
@@ -190,6 +203,17 @@ pub fn load<'env>(
     helper_module_name: Option<String>,
 ) -> Result<Either<LoadFnOutput, PromiseRaw<'env, LoadFnOutput>>> {
     ::oxc_node::load(url, context, next_load, helper_module_name)
+}
+
+/// The code that `load` returns for the ES module in the file of `url`. It reads the file, so the
+/// source does not go through JavaScript. `null` if it cannot read the file.
+#[napi(namespace = "oxcNode")]
+pub fn load_module(
+    env: Env,
+    url: String,
+    helper_module_name: Option<String>,
+) -> Result<Option<String>> {
+    ::oxc_node::load_module(env, url, helper_module_name)
 }
 
 #[napi(namespace = "oxcNode")]
@@ -214,5 +238,13 @@ impl OxcTransformer {
         source: Either<String, &[u8]>,
     ) -> Result<RequireOutput> {
         self.inner.transform_for_require(env, path, source)
+    }
+
+    /// The code of `transformForRequire` for the file at `path`, with its source map appended. It
+    /// reads the file, so the source does not go through JavaScript. `null` if it cannot read the
+    /// file.
+    #[napi]
+    pub fn load_for_require(&self, env: Env, path: String) -> Result<Option<String>> {
+        self.inner.load_for_require(env, path)
     }
 }

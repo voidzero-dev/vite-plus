@@ -259,8 +259,8 @@ const ignoreOptions =
 /**
  * What oxc-node's loader needs from Vite+, for each thread and entry. The Vite+ binding has the
  * functions of oxc-node's own one, with two differences: `createResolve()` and
- * `createLastResolve()` take no options, and `import.meta.glob` is always on. The code of both
- * transforms goes through `rejectLostFieldName()`.
+ * `createLastResolve()` take no options, and `import.meta.glob` is always on. All compiled code
+ * goes through `rejectLostFieldName()`.
  */
 export function loaderOptions(): Omit<LoaderOptions, 'addHook'> {
   const oxcNode = loadOxcNode();
@@ -271,6 +271,11 @@ export function loaderOptions(): Omit<LoaderOptions, 'addHook'> {
         const output = super.transformForRequire(file, source);
         rejectLostFieldName(file, output.code);
         return output;
+      }
+      override loadForRequire(file: string) {
+        const code = super.loadForRequire(file);
+        rejectLostFieldName(file, code);
+        return code;
       }
     },
     createResolve: ignoreOptions(oxcNode.createResolve),
@@ -287,6 +292,11 @@ export function loaderOptions(): Omit<LoaderOptions, 'addHook'> {
       };
       const result = oxcNode.load(url, context, nextLoad, helperModuleName);
       return 'then' in result ? result.then(check) : check(result);
+    },
+    loadModule(url, helperModuleName) {
+      const source = oxcNode.loadModule(url, helperModuleName);
+      rejectLostFieldName(url, source);
+      return source;
     },
     getImportGlob: () => true,
   };
