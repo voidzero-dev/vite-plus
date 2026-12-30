@@ -3,25 +3,30 @@
  *
  * Package managers and `vp run` put `node_modules/.bin` first on `PATH`, so this bin,
  * not the global `vpx`, runs in package.json scripts. It never hands off to the global
- * CLI. Script files run with the loader shipped in this package, and `--watch` runs the
- * watcher in `script-watch.ts` in this process. A binary installed in
+ * CLI. Script files run with the loader shipped in this package, in this process where
+ * `canRunMain` allows it, and `--watch` runs the watcher in `script-watch.ts` in this
+ * process. A binary installed in
  * `node_modules/.bin` runs directly; a versioned package, `--package`, `--shell-mode`,
  * or, with `--yes`, a package that is not installed runs with this package's `vp dlx`.
  * See `packageInvocation`.
  *
- * Only `vp dlx` loads the CLI bundle and the native binding. A script's own Node.js
- * process loads the binding through `script-preload.cjs`.
+ * Only `vp dlx` loads the CLI bundle. A script loads the native binding through
+ * `script-preload.cjs`.
+ *
+ * Built to CommonJS, because this is the start of each script in this process: an `import`
+ * of `node:fs` reads all its exports, which takes 8 ms on Node.js 22, and each ES module
+ * of the bundle about 1 ms. There is no top-level `await` in CommonJS, so `bin/vpx` waits for
+ * `running`.
  */
 import type { Serializable } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
+import module from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { styleText } from 'node:util';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { spawn } from 'cross-spawn';
-
-import { exitCodeFromClose } from './utils/command.ts';
+import { canRunMain, runMain } from '../../../oxc-node/packages/cli/src/run-main.ts';
 import { errorMessage } from './utils/error.ts';
+import { exitCodeFromClose } from './utils/exit-code.ts';
 import { parseJsonObject } from './utils/json-value.ts';
 import { setBlocking } from './utils/stdio.ts';
 import { setUserAgent } from './utils/user-agent.ts';
@@ -38,6 +43,8 @@ import {
 setUserAgent();
 
 function errorMsg(message: string) {
+  // Not an import, which opens stderr, also when this process runs a script.
+  const { styleText } = process.getBuiltinModule('node:util');
   console.error(styleText(['red', 'bold'], 'error:'), message);
 }
 
@@ -118,15 +125,17 @@ function execInPlace(command: string, args: Array<string>, env: NodeJS.ProcessEn
  * `process.send()` in a script reaches the process that started `vpx`. Messages use the
  * default JSON serialization; a message it cannot serialize, or a handle, is not relayed.
  */
-function runAndExit(
+async function runAndExit(
   command: string,
   args: Array<string>,
   env: NodeJS.ProcessEnv,
   { relayIpc = false } = {},
-): void {
+): Promise<void> {
   if (process.send === undefined) {
     execInPlace(command, args, env);
   }
+  // Only here: `node:child_process` takes 9 ms to load on Node.js 22.
+  const { spawn } = await import('cross-spawn');
   const send = relayIpc ? process.send?.bind(process) : undefined;
   const ipc = send !== undefined;
   const child = spawn(command, args, {
@@ -237,10 +246,42 @@ Examples:
 function fail(message: string, note?: string): never {
   errorMsg(message);
   if (note) {
+    const { styleText } = process.getBuiltinModule('node:util');
     console.error(styleText(['dim', 'bold'], 'note:'), note);
   }
   process.exit(1);
 }
+
+/**
+ * Has Node.js run `preload` on the thread of `module.register()` too, before the hooks of the
+ * script load there. Node.js does that itself for a `--require` option, which this process does not
+ * have. Without the preload, `require()` of TypeScript fails on that thread.
+ */
+function preloadHooksThread(preload: string): void {
+  const { register } = module;
+  // Deprecated, so a later Node.js can lack it.
+  if (typeof register !== 'function') {
+    return;
+  }
+  let isLoaded = false;
+  Object.assign(module, {
+    register(...hooks: Parameters<typeof register>) {
+      if (!isLoaded) {
+        isLoaded = true;
+        register(pathToFileURL(preload));
+      }
+      return register(...hooks);
+    },
+  });
+}
+
+/**
+ * Settles when the script or the command has started. `bin/vpx` waits for it, so Node.js reports an
+ * error of the start, and exits with 1, as for any main module. Without that, the error would be an
+ * unhandled rejection, and `--unhandled-rejections` could hide it. On Node.js 26, that includes an
+ * error that the script throws.
+ */
+export let running: Promise<unknown> | undefined;
 
 const args = process.argv.slice(2);
 const cwd = process.cwd();
@@ -294,9 +335,13 @@ if (!packageFlags || !first.startsWith('-')) {
 }
 
 if (invocation) {
-  // With `--watch`, the watcher runs in this process, as `vp dlx` does below, and starts
-  // the script itself, so it takes this process's environment.
-  const env = invocation.watch ? prependLocalBins(process.env, cwd) : childEnv(cwd);
+  const { nodeArgs, watch } = invocation;
+  // A second Node.js process costs about as much as the start of a small script. An option
+  // before the script is one for Node.js, which reads it only when it starts.
+  const inProcess = !watch && !nodeArgs[0].startsWith('-') && canRunMain();
+  // The watcher runs in this process too, as `vp dlx` does below, and starts the script
+  // itself, so it takes this process's environment.
+  const env = watch || inProcess ? prependLocalBins(process.env, cwd) : childEnv(cwd);
   const tsconfig = invocation.tsconfig ?? flags.tsconfig;
   if (tsconfig === undefined) {
     delete env.VP_SCRIPT_TSCONFIG;
@@ -307,25 +352,31 @@ if (invocation) {
     }
     env.VP_SCRIPT_TSCONFIG = file;
   }
-  if (invocation.watch) {
-    process.argv = [...process.argv.slice(0, 2), ...invocation.nodeArgs];
-    await import(new URL('./script-watch.js', import.meta.url).href);
+  if (watch) {
+    module.enableCompileCache?.();
+    process.argv = [...process.argv.slice(0, 2), ...nodeArgs];
+    running = import(new URL('./script-watch.js', import.meta.url).href);
   } else {
     // The preload registers the hooks before any user `--require`; the `--import`
     // registers the off-thread hooks on older Node.js and routes the entry point
     // through the ESM loader.
-    runAndExit(
-      process.execPath,
-      [
-        '--require',
-        fileURLToPath(new URL('./script-preload.cjs', import.meta.url)),
-        '--import',
-        new URL('./script-register.js', import.meta.url).href,
-        ...invocation.nodeArgs,
-      ],
-      env,
-      { relayIpc: true },
-    );
+    const preload = fileURLToPath(new URL('./script-preload.cjs', import.meta.url));
+    const register = new URL('./script-register.js', import.meta.url);
+    const execArgv = ['--require', preload, '--import', register.href];
+    if (inProcess) {
+      running = runMain(nodeArgs, {
+        execArgv,
+        entry: fileURLToPath(register),
+        workerEnv: fileURLToPath(new URL('./worker-env.cjs', import.meta.url)),
+        async load() {
+          // Before the preload, which has its own `module.register()` on top of this one.
+          preloadHooksThread(preload);
+          module.createRequire(import.meta.url)(preload);
+        },
+      });
+    } else {
+      running = runAndExit(process.execPath, [...execArgv, ...nodeArgs], env, { relayIpc: true });
+    }
   }
 } else {
   if (flags.tsconfig !== undefined) {
@@ -338,12 +389,13 @@ if (invocation) {
   if (result.command === 'run') {
     // As the global CLI runs a local binary: the file itself, with every
     // `node_modules/.bin` from the cwd up first on PATH.
-    runAndExit(result.file, result.args, childEnv(cwd));
+    running = runAndExit(result.file, result.args, childEnv(cwd));
   } else {
     // Hand off to this package's `vp dlx` in this process. A computed specifier
     // keeps the CLI bundle and the native binding out of this entry.
+    module.enableCompileCache?.();
     process.argv = [...process.argv.slice(0, 2), 'dlx', ...result.args];
     const cliEntry = new URL('./bin.js', import.meta.url).href;
-    await import(cliEntry);
+    running = import(cliEntry);
   }
 }

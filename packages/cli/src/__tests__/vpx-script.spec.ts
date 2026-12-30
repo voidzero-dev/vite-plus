@@ -145,6 +145,14 @@ describe('detectScript', () => {
     );
   });
 
+  it('accepts more script arguments than fit on the stack', () => {
+    const cwd = project({ 'a.ts': '' });
+    const args = Array.from({ length: 200_000 }, (_, index) => String(index));
+    const nodeArgs = ['--no-warnings', './a.ts', ...args];
+    // A plain comparison: `toEqual` takes seconds for such an array.
+    expect(detectScript(nodeArgs, cwd)?.nodeArgs.join() === nodeArgs.join()).toBe(true);
+  });
+
   it('declares the lists the global CLI declares', () => {
     // vpx_script_cases.json holds the lists; vpx_script.rs checks its own against it too.
     expect(SCRIPT_EXTENSIONS).toEqual(detectionTable.scriptExtensions);

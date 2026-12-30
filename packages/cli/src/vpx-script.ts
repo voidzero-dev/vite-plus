@@ -308,10 +308,11 @@ export function detectScript(positional: Array<string>, cwd: string): ScriptInvo
       options.push([arg]);
     }
   }
-  const nodeArgs = options.flatMap((option) =>
+  const nodeOptions = options.flatMap((option) =>
     watch && option.length === 2 ? (joinValue(option[0], option[1]) ?? option) : option,
   );
-  nodeArgs.push(...scriptArgs);
+  // Not `push(...scriptArgs)`: a call with thousands of arguments can overflow the stack.
+  const nodeArgs = [...nodeOptions, ...scriptArgs];
   return watch ? { nodeArgs, tsconfig, watch } : { nodeArgs, tsconfig };
 }
 

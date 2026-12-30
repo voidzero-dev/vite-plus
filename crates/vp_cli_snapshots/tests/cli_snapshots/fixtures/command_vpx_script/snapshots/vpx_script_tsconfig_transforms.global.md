@@ -192,13 +192,13 @@ An instance field with a quoted name fails, because Oxc 0.164 loses the name
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:2069
+<repo>/packages/cli/dist/script-preload.cjs:2071
         if (typeof source === "string" && source.includes(`${OXC_NODE_HELPERS}decorateElement`) && LOST_FIELD_NAME.test(source)) throw new Error(lostFieldNameMessage(file));
                                                                                                                                        ^
 
 Error: Failed to transform file://<workspace>/plain/quoted-field.ts: vpx does not support a standard decorator on an instance field with a quoted name, such as `@column 'first-name'`. Write the name in brackets: `@column ['first-name']`.
-    at rejectLostFieldName (<repo>/packages/cli/dist/script-preload.cjs:2069:129)
-    at loadModule (<repo>/packages/cli/dist/script-preload.cjs:2163:5)
+    at rejectLostFieldName (<repo>/packages/cli/dist/script-preload.cjs:2071:129)
+    at loadModule (<repo>/packages/cli/dist/script-preload.cjs:2165:5)
     at load (<repo>/packages/cli/dist/script-preload.cjs:1608:19)
     at <repo>/packages/cli/dist/script-preload.cjs:1252:18
     at nextStep (node:internal/modules/customization_hooks:189:26)
@@ -237,7 +237,7 @@ A parameter decorator without experimentalDecorators fails with an error that na
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:2162
+<repo>/packages/cli/dist/script-preload.cjs:2164
                                 const source = oxcNode.loadModule(url, helperModuleName);
                                                        ^
 
@@ -251,7 +251,7 @@ Error: Failed to transform file://<workspace>/plain/parameter-decorator.ts:
  5 | }
    `----
   help: Parameter decorators require `experimentalDecorators` (legacy decorators).
-    at loadModule (<repo>/packages/cli/dist/script-preload.cjs:2162:28)
+    at loadModule (<repo>/packages/cli/dist/script-preload.cjs:2164:28)
     at load (<repo>/packages/cli/dist/script-preload.cjs:1608:19)
     at <repo>/packages/cli/dist/script-preload.cjs:1252:18
     at nextStep (node:internal/modules/customization_hooks:189:26)

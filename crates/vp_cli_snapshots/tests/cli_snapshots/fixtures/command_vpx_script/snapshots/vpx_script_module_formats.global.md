@@ -9,12 +9,12 @@ A .cts that uses export is CommonJS with ES module syntax; it fails with a clear
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:2158
+<repo>/packages/cli/dist/script-preload.cjs:2160
                                 const result = oxcNode.load(url, context, nextLoad, helperModuleName);
                                                        ^
 
 Error: Failed to transform <workspace>/src/both.cts: a `.cts` file is CommonJS, but this one uses ES module syntax (`import`, `export` or `import.meta`), which oxc-node does not compile to CommonJS. Rename it to `.mts` to run it as an ES module, or write it as CommonJS with `import x = require("...")` and `export =`.
-    at load (<repo>/packages/cli/dist/script-preload.cjs:2158:28)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:2160:28)
     at <repo>/packages/cli/dist/script-preload.cjs:1618:50
     at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1554:10)
     at load (<repo>/packages/cli/dist/script-preload.cjs:1618:18)
@@ -37,12 +37,12 @@ Importing it reports the same error
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:2158
+<repo>/packages/cli/dist/script-preload.cjs:2160
                                 const result = oxcNode.load(url, context, nextLoad, helperModuleName);
                                                        ^
 
 Error: Failed to transform <workspace>/src/both.cts: a `.cts` file is CommonJS, but this one uses ES module syntax (`import`, `export` or `import.meta`), which oxc-node does not compile to CommonJS. Rename it to `.mts` to run it as an ES module, or write it as CommonJS with `import x = require("...")` and `export =`.
-    at load (<repo>/packages/cli/dist/script-preload.cjs:2158:28)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:2160:28)
     at <repo>/packages/cli/dist/script-preload.cjs:1618:50
     at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1554:10)
     at load (<repo>/packages/cli/dist/script-preload.cjs:1618:18)
@@ -73,6 +73,7 @@ fork() and Worker inherit the loader
 ```
 fork: enum from child.ts
 worker: enum from worker.ts
+worker after NODE_OPTIONS changed: enum from worker.ts
 ```
 
 ## `vpx --test --test-reporter=dot ./tests/enum.test.ts`

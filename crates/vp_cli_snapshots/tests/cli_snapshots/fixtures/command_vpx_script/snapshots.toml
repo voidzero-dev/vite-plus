@@ -48,6 +48,18 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_script_unhandled_rejections"
+vp = ["local", "global"]
+comment = "An error that ends the start or the script is not an unhandled rejection, so --unhandled-rejections does not hide it."
+env = { NODE_OPTIONS = "--unhandled-rejections=none" }
+steps = [
+  { argv = ["vpx", "./src/throws.ts"], comment = "Exit code 1, on Node.js 22.23.4", continue-on-failure = true },
+  { argv = ["vpx", "./src/throws.ts"], envs = [["VP_NODE_VERSION", "24.22.1"]], continue-on-failure = true },
+  { argv = ["vpx", "./src/throws.ts"], envs = [["VP_NODE_VERSION", "26.12.1"]], continue-on-failure = true },
+  { argv = ["vpx", "./src/missing-binding.ts"], comment = "vpx cannot load its native binding" },
+]
+
+[[case]]
 name = "vpx_script_module_formats"
 vp = ["local", "global"]
 comment = "CommonJS and ESM interop, preloads, child processes, and node:test."
@@ -146,6 +158,10 @@ steps = [
   { argv = ["vpx", "--no-warnings", "../commonjs/register.mts"], envs = [["VP_NODE_VERSION", "26.12.1"]] },
   { argv = ["vpx", "--no-warnings", "--require", "./setup.ts", "./register.ts"], envs = [["VP_NODE_VERSION", "24.22.1"]], comment = "Node.js runs a preload again on the thread of the hooks, where its import of ./setup-dependency.js also finds the .ts file" },
   { argv = ["vpx", "--no-warnings", "--require", "./setup.ts", "./register.ts"], envs = [["VP_NODE_VERSION", "26.12.1"]] },
+  { argv = ["vpx", "./register-commonjs.ts"], envs = [["NODE_OPTIONS", "--no-warnings"]], comment = "On the thread of the hooks, require() compiles TypeScript too, also when the local vpx runs the script without a second process" },
+  { argv = ["vpx", "./register-commonjs.ts"], envs = [["NODE_OPTIONS", "--no-warnings"], ["VP_NODE_VERSION", "24.11.0"]] },
+  { argv = ["vpx", "./register-commonjs.ts"], envs = [["NODE_OPTIONS", "--no-warnings"], ["VP_NODE_VERSION", "24.22.1"]] },
+  { argv = ["vpx", "./register-commonjs.ts"], envs = [["NODE_OPTIONS", "--no-warnings"], ["VP_NODE_VERSION", "26.12.1"]] },
 ]
 
 [[case]]

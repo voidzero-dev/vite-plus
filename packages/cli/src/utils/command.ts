@@ -1,7 +1,8 @@
-import { constants } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { spawn } from 'cross-spawn';
+
+import { exitCodeFromClose } from './exit-code.ts';
 
 export interface RunCommandOptions {
   command: string;
@@ -57,14 +58,6 @@ export function getLocalVpCommand(
     command: process.execPath,
     args: [fileURLToPath(import.meta.resolve('vite-plus/bin')), ...args],
   };
-}
-
-export function exitCodeFromClose(code: number | null, signal: NodeJS.Signals | null) {
-  if (code !== null) {
-    return code;
-  }
-  const signalNumber = signal && constants.signals[signal];
-  return signalNumber ? 128 + signalNumber : 1;
 }
 
 export async function runCommandSilently(options: RunCommandOptions): Promise<RunCommandResult> {
