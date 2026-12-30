@@ -37,6 +37,7 @@ use crate::{
 };
 
 mod reuse;
+pub(crate) use reuse::is_executable_file;
 
 struct Package<'a> {
     target: &'a InstallTarget,
@@ -185,6 +186,14 @@ pub async fn install(
                 &package_name,
                 Error::Other("'vp install -g corepack' is no longer supported.".into()),
             ));
+        }
+        // An update of all packages finds a copy that an older `vp install -g vite-plus` recorded.
+        if package_name == "vite-plus" {
+            output::warn(
+                "Skipped vite-plus, because `vp update -g` cannot update the global CLI. \
+                 Run `vp remove -g vite-plus` to remove this copy.",
+            );
+            continue;
         }
         if LEGACY_PACKAGE_MANAGER_PACKAGES.contains(&package_name.as_str()) {
             output::warn(&format!("Vite+ already includes '{package_name}'; skipping."));
@@ -1252,12 +1261,12 @@ async fn uninstall_locked(package_name: &str, dry_run: bool) -> Result<(), Error
         validate_bin_name(bin_name)?;
     }
 
+    let bin_dir = get_bin_dir()?;
+    let package_dir = match &metadata {
+        Some(metadata) => metadata.installation_dir()?,
+        None => PackageMetadata::installation_dir_for(&package_name, "")?,
+    };
     if dry_run {
-        let bin_dir = get_bin_dir()?;
-        let package_dir = match &metadata {
-            Some(metadata) => metadata.installation_dir()?,
-            None => PackageMetadata::installation_dir_for(&package_name, "")?,
-        };
         let metadata_path = PackageMetadata::metadata_path(&package_name)?;
 
         output::raw(&format!("Would uninstall {}:", package_name));
@@ -1277,20 +1286,32 @@ async fn uninstall_locked(package_name: &str, dry_run: bool) -> Result<(), Error
         return Ok(());
     }
 
+    let legacy = metadata.as_ref().is_none_or(|metadata| metadata.install_id.is_empty());
+    #[cfg(windows)]
+    {
+        // Preserve the active shims and ownership records if the package is still running.
+        use crate::commands::windows_uninstall;
+        windows_uninstall::check_tree(package_dir.as_path(), |name| {
+            legacy && is_nested_install_id(name)
+        })?;
+        for bin_name in &bins {
+            if !is_protected_shim(bin_name, false) {
+                windows_uninstall::check_executable(
+                    bin_dir.join(format!("{bin_name}.exe")).as_path(),
+                )?;
+            }
+        }
+    }
+
     // Remove shims and bin configs
-    let bin_dir = get_bin_dir()?;
     for bin_name in &bins {
         remove_package_shim(&bin_dir, bin_name).await?;
         BinConfig::delete(bin_name).await?;
     }
 
     // Remove package directory
-    let package_dir = match &metadata {
-        Some(metadata) => metadata.installation_dir()?,
-        None => PackageMetadata::installation_dir_for(&package_name, "")?,
-    };
     if tokio::fs::try_exists(&package_dir).await.unwrap_or(false) {
-        if metadata.as_ref().is_none_or(|metadata| metadata.install_id.is_empty()) {
+        if legacy {
             remove_legacy_installation_contents(&package_dir).await?;
         } else {
             tokio::fs::remove_dir_all(&package_dir).await?;
@@ -1371,9 +1392,16 @@ pub(crate) fn extract_binaries(
 ///
 /// Reads only the first 256 bytes, tolerating genuinely missing targets.
 fn is_javascript_binary(path: &AbsolutePath) -> std::io::Result<bool> {
+    inspect_binary(path, &mut [0; 256]).map(|(is_js, _)| is_js)
+}
+
+/// Also return the shebang for npm launcher repair, including for .js files.
+pub(crate) fn inspect_binary<'a>(
+    path: &AbsolutePath,
+    buffer: &'a mut [u8],
+) -> std::io::Result<(bool, &'a str)> {
     // Probe even known extensions so directories and unreadable files fail installation.
-    let mut buffer = [0u8; 256];
-    let n = match std::fs::File::open(path.as_path()).and_then(|mut file| file.read(&mut buffer)) {
+    let n = match std::fs::File::open(path.as_path()).and_then(|mut file| file.read(buffer)) {
         Ok(n) => n,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             // Windows can report NotFound when opening an existing directory with a trailing separator.
@@ -1390,21 +1418,19 @@ fn is_javascript_binary(path: &AbsolutePath) -> std::io::Result<bool> {
     };
 
     // Keep extension-based classification for targets not yet created by lifecycle scripts.
-    if let Some(ext) = path.as_path().extension() {
-        let ext = ext.to_string_lossy().to_lowercase();
-        if ext == "js" || ext == "mjs" || ext == "cjs" {
-            return Ok(true);
-        }
+    let js_extension = path
+        .as_path()
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ["js", "mjs", "cjs"].iter().any(|js| ext.eq_ignore_ascii_case(js)));
+    if !buffer[..n].starts_with(b"#!") {
+        return Ok((js_extension, ""));
     }
-
-    if buffer[..n].starts_with(b"#!") {
-        let end = buffer[..n].iter().position(|&b| b == b'\n').unwrap_or(n);
-        if let Ok(shebang) = std::str::from_utf8(&buffer[..end]) {
-            return Ok(shebang.contains("node"));
-        }
-    }
-
-    Ok(false)
+    let end = buffer[..n].iter().position(|&b| b == b'\n').unwrap_or(n);
+    let shebang = std::str::from_utf8(&buffer[..end]).unwrap_or_default().trim_end_matches('\r');
+    let is_js = js_extension || shebang.contains("node");
+    // A partial first line can identify Node but must not supply truncated arguments.
+    Ok((is_js, if end == buffer.len() { "" } else { shebang }))
 }
 
 /// Add missing executable bits to a binary target inside the package, like pnpm.
@@ -1604,7 +1630,11 @@ mod tests {
         use tokio::process::Command;
 
         let temp = tempfile::tempdir().unwrap();
-        let vars = [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)];
+        let vars = [
+            (env_vars::VP_HOME, Some(temp.path())),
+            (env_vars::VP_NPM_VERSION, None),
+            (env_vars::VP_ENV_FORBIDDEN, None),
+        ];
         vp_shared::EnvConfig::with_vars_async(vars, |env| async move {
             // A local npm stand-in exercises activation without downloads or lifecycle scripts.
             let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
@@ -1674,7 +1704,11 @@ touch "$npm_config_prefix/prepared"
 
         let temp = tempfile::tempdir().unwrap();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)],
+            [
+                (env_vars::VP_HOME, Some(temp.path())),
+                (env_vars::VP_NPM_VERSION, None),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
             |env| async move {
                 // A local npm stand-in installs `pkg-a` with `shared`, and `pkg-b` with `shared` and `foreign`.
                 let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
@@ -2238,6 +2272,83 @@ printf '#!/bin/sh\n' > "$package/cli"
         .await;
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn uninstall_preserves_a_running_global_package_and_its_shim() {
+        let temp = tempfile::tempdir().unwrap();
+        vp_shared::EnvConfig::with_vars_async(
+            [(env_vars::VP_HOME, temp.path())],
+            |env| async move {
+                let mut metadata = PackageMetadata::new(
+                    "test-package".into(),
+                    "1.0.0".into(),
+                    "22.18.0".into(),
+                    None,
+                    vec!["tool".into()],
+                    HashSet::new(),
+                    "npm".into(),
+                );
+                metadata.install_id = Uuid::new_v4().to_string();
+                metadata.save().await.unwrap();
+                metadata.bin_config("tool".into()).save().await.unwrap();
+                let dir = metadata.installation_dir().unwrap();
+                let package = get_node_modules_dir(&dir, "test-package");
+                let shim = env.dirs.bin.join("tool.exe");
+                let marker = dir.join("a.txt");
+                std::fs::create_dir_all(&env.dirs.bin).unwrap();
+                std::fs::create_dir_all(&package).unwrap();
+                std::fs::write(&shim, "shim").unwrap();
+                std::fs::write(&marker, "keep").unwrap();
+                let exe = package.join("native.exe");
+                let mut child = crate::commands::windows_uninstall::run_executable(exe.as_path());
+
+                uninstall("test-package", true).await.unwrap();
+                let error = uninstall("test-package", false).await.unwrap_err();
+                assert!(error.to_string().contains("native.exe is in use"));
+                assert!(child.try_wait().unwrap().is_none());
+                assert!(marker.as_path().exists());
+                assert!(shim.as_path().exists());
+                assert!(BinConfig::load_sync("tool").unwrap().is_some());
+                assert!(PackageMetadata::load("test-package").await.unwrap().is_some());
+
+                child.wait().unwrap();
+                let mut launcher =
+                    crate::commands::windows_uninstall::run_executable(shim.as_path());
+                let error = uninstall("test-package", false).await.unwrap_err();
+                assert!(error.to_string().contains("tool.exe is in use"));
+                assert!(exe.as_path().exists());
+                assert!(BinConfig::load_sync("tool").unwrap().is_some());
+                launcher.wait().unwrap();
+
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+                let addon = package.join("binding.node");
+                std::fs::write(&addon, "addon").unwrap();
+                // Both an exclusive handle and one sharing reads and writes block deletion.
+                for share in [0, FILE_SHARE_READ | FILE_SHARE_WRITE] {
+                    let _handle = std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(share)
+                        .open(&addon)
+                        .unwrap();
+                    let error = uninstall("test-package", false).await.unwrap_err();
+                    assert!(error.to_string().contains("binding.node is in use"), "{error}");
+                    assert!(marker.as_path().exists());
+                    assert!(shim.as_path().exists());
+                    assert!(BinConfig::load_sync("tool").unwrap().is_some());
+                    assert!(PackageMetadata::load("test-package").await.unwrap().is_some());
+                }
+
+                uninstall("test-package", false).await.unwrap();
+                assert!(!dir.as_path().exists());
+                assert!(!shim.as_path().exists());
+                assert!(BinConfig::load_sync("tool").unwrap().is_none());
+                assert!(PackageMetadata::load("test-package").await.unwrap().is_none());
+            },
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn test_uninstall_legacy_install_preserves_in_progress_nested_install() {
         use tempfile::TempDir;
@@ -2275,7 +2386,14 @@ printf '#!/bin/sh\n' > "$package/cli"
             tokio::fs::create_dir_all(replacement_package_json.parent().unwrap()).await.unwrap();
             tokio::fs::write(&replacement_package_json, "{}").await.unwrap();
 
+            // The replacement is outside the legacy uninstall, even if it is in use.
+            #[cfg(windows)]
+            let mut replacement = crate::commands::windows_uninstall::run_executable(
+                replacement_dir.join("replacement.exe").as_path(),
+            );
             uninstall(package_name, false).await.unwrap();
+            #[cfg(windows)]
+            replacement.wait().unwrap();
 
             assert!(!legacy_package_json.as_path().exists());
             assert!(replacement_package_json.as_path().exists());
@@ -2641,6 +2759,30 @@ printf '#!/bin/sh\n' > "$package/cli"
         assert!(is_local_package_spec("./pkg"));
         assert!(is_local_package_spec("../pkg"));
         assert!(is_local_package_spec("file:../pkg"));
+    }
+
+    #[test]
+    fn test_is_local_package_spec_absolute_paths() {
+        assert!(is_local_package_spec("/usr/local/pkg"));
+        if cfg!(windows) {
+            assert!(is_local_package_spec("C:\\pkg"));
+            assert!(is_local_package_spec("D:/projects/my-pkg"));
+            assert!(!is_local_package_spec("C"));
+        }
+    }
+
+    #[test]
+    fn test_is_local_package_spec_tarballs() {
+        assert!(is_local_package_spec("pkg-1.0.0.tgz"));
+        assert!(is_local_package_spec("dist/packages/pkg.tar.gz"));
+        assert!(is_local_package_spec("dist/pkg@1.0.0.tgz"));
+        assert!(is_local_package_spec("dist/pkg@1.0.0/pkg-1.0.0.tgz"));
+        // A GitHub repository, URLs, and a package with a name
+        assert!(!is_local_package_spec("owner/repo.tgz"));
+        assert!(!is_local_package_spec("https://example.org/pkg.tgz"));
+        assert!(!is_local_package_spec("git@example.org:repo.tar"));
+        assert!(!is_local_package_spec("pkg@pkg-1.0.0.tgz"));
+        assert!(!is_local_package_spec("@scope/pkg@a/b/pkg.tgz"));
     }
 
     #[test]

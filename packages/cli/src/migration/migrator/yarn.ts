@@ -3,8 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { coerce } from 'verkit';
-import { isSeq, isScalar } from 'yaml';
-import { YAMLSeq } from 'yaml';
+import { isScalar, isSeq, YAMLSeq } from 'yaml';
 
 import type { WorkspacePackage } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';

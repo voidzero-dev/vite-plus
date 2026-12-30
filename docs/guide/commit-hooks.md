@@ -134,6 +134,14 @@ vp staged
 
 In a workspace where only `web/` defines `staged`, use `vp staged --cwd web` instead.
 
+`vp staged` fails if the config has no `staged` rules, and then Git stops the commit. If your config sets `staged` only under a condition, such as `process.env.CHECK_STAGED ? { ... } : undefined`, check the same condition in the hook:
+
+```sh [.vite-hooks/pre-commit]
+if [ -n "$CHECK_STAGED" ]; then
+  vp staged
+fi
+```
+
 #### Testing hooks without committing
 
 ```bash
@@ -157,6 +165,8 @@ export default defineConfig({
 ```
 
 When you opt into hooks during `vp create`, Vite+ scaffolds this configuration and the corresponding pre-commit hook. `vp migrate` adds the default only when the project has no existing hook policy.
+
+This rule checks only the staged files. To check the other files too after a change to `vite.config.ts` or a lockfile, see [Check the whole project after a config change](/config/staged#check-the-whole-project-after-a-config-change).
 
 If you [migrate from Husky](./migrate.md#git-hook-tools), copy your `lint-staged` rules into `staged` and switch the pre-commit hook to `vp staged`. Verify that `vp hooks status` reports the new hooks directory and that `git hook run pre-commit` and any other migrated hooks pass. Then remove `.husky/`, the `lint-staged` dependency, and its old configuration (`.lintstagedrc*`, `lint-staged.config.*`, or the `lint-staged` field in `package.json`).
 

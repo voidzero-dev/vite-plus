@@ -26,15 +26,15 @@ mod vite_config;
 pub use create_template::append_create_template;
 pub use file_walker::{GitignoreMatcher, WalkResult, find_ts_files, is_directory_gitignored};
 pub use import_rewriter::{
-    BatchRewriteResult, RetainedOxcPackages, RewriteImportsOptions, find_retained_oxc_packages,
-    find_retained_vitest_packages, rewrite_imports_in_directory,
-    rewrite_imports_in_directory_with_options,
+    BatchRewriteResult, RetainedOxcPackages, RewriteImportsOptions, VitestTypeFile,
+    find_retained_oxc_packages, find_retained_vitest_packages, find_vitest_type_files,
+    rewrite_imports_in_directory, rewrite_imports_in_directory_with_options,
 };
 pub use import_rule::ImportRuleConfig;
 pub use pack_config::{
     classify_native_preview_pack_config, rewrite_native_preview_pack_config_to_tsc,
 };
-pub use package::{rewrite_eslint, rewrite_prettier, rewrite_scripts};
+pub use package::{rewrite_eslint, rewrite_package_scripts, rewrite_prettier, rewrite_scripts};
 pub use prettier::keeps_prettier;
 pub use shell_command::{LiteralCommandToken, list_shell_commands, parse_literal_commands};
 pub use source_analysis::analyze_migration_source;

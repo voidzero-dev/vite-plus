@@ -1,0 +1,9 @@
+{
+  "vite-plus": {
+    "name": "vite-plus",
+    "dist-tags": { "latest": "999.0.0" },
+    "versions": {
+      "999.0.0": { "name": "vite-plus", "version": "999.0.0" }
+    }
+  }
+}

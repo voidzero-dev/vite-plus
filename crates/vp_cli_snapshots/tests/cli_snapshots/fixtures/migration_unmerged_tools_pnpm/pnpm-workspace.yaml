@@ -1,0 +1,3 @@
+packages:
+  - packages/web
+  - packages/web/examples/demo

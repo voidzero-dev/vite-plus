@@ -8,8 +8,12 @@ import { isPrerelease } from 'verkit';
 import { isSeq, Scalar, YAMLSeq } from 'yaml';
 
 import { detectWorkspace as detectWorkspaceBinding } from '../../binding/index.js';
-import type { DependencyType } from '../types/index.ts';
-import type { WorkspaceInfo, WorkspaceInfoOptional, WorkspacePackage } from '../types/index.ts';
+import type {
+  DependencyType,
+  WorkspaceInfo,
+  WorkspaceInfoOptional,
+  WorkspacePackage,
+} from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
 import { isPackageManager } from '../types/package.ts';
 import { versionAtLeast } from './catalog.ts';
@@ -93,7 +97,7 @@ export async function detectWorkspace(rootDir: string): Promise<WorkspaceInfoOpt
     const dirs = new Set<string>();
     for (const pattern of result.workspacePatterns) {
       // Extract directory from patterns like "apps/*", "packages/*", "foo/bar/*", "website", etc
-      if (!pattern.endsWith('*')) {
+      if (pattern.startsWith('!') || !pattern.endsWith('*')) {
         continue;
       }
       // Extract the directory name, ignore the wildcard

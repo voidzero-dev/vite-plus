@@ -36,9 +36,15 @@ export interface MigrationReport {
   preservedUpstreamVitestImportFileCount: number;
   rewrittenImportErrors: Array<{ path: string; message: string }>;
   eslintMigrated: boolean;
+  /** The Oxlint config that the ESLint migration created. The project had none before. */
+  generatedOxlintConfig?: string;
+  /** The ESLint config that the migration converted but kept. */
+  keptEslintConfig?: string;
   /** ESLint packages that stay because Oxlint JS plugins need them as peers. */
   eslintPeers: Array<EslintPeer>;
   prettierMigrated: boolean;
+  /** The root Prettier config was not converted, so Oxfmt does not have its options. */
+  prettierConfigKept: boolean;
   tsupMigrated: boolean;
   tsxMigrated: boolean;
   oxnodeMigrated: boolean;
@@ -83,6 +89,7 @@ export function createMigrationReport(): MigrationReport {
     oxnodeMigrated: false,
     tsNodeMigrated: false,
     prettierMigrated: false,
+    prettierConfigKept: false,
     nodeVersionFileMigrated: false,
     setupVpVersionUpdatedFileCount: 0,
     gitHooksConfigured: false,

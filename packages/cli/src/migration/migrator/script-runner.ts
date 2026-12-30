@@ -6,22 +6,26 @@ import { parse as parseJsonc } from 'jsonc-parser';
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import { parseLiteralCommands } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
-import type { JsonObject, JsonValue } from '../../utils/json.ts';
-import { editJsonFile, isJsonFile, readJsonValue, writeJsonFile } from '../../utils/json.ts';
+import type { JsonObject } from '../../utils/json.ts';
+import { editJsonFile, readJsonValue, writeJsonFile } from '../../utils/json.ts';
 import { readNearestPackageJson } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { NODE_OPTIONS_WITH_VALUE, SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
-import { sourceTreeMatches } from '../migrator.ts';
+import { collectHookUses, findGitHookFiles, sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
   CODE_EXTENSIONS,
   COMMAND_LAUNCHERS,
   declaresRuntimeDependency,
+  findDeclaredSpec,
   getCommandStartIndex,
   isPlainRecord,
   LINT_STAGED_JSON_CONFIG_FILES,
+  lintStagedJsonFiles,
+  readCommandRecords,
   readPackageJsonIfExists,
+  recordCommands,
   RETENTION_SCAN_SKIP_DIRS,
   SHELL_STATE_COMMANDS,
   warnMigration,
@@ -113,11 +117,11 @@ export interface ScriptRunnerMigration {
 }
 
 // How a command runs a program in another package: from another directory, or with a package
-// manager that selects a package or directory.
+// manager that selects a package or directory. `vp -C .` stays in the directory.
 const RUNS_ELSEWHERE = new RegExp(
   [
     /(?:^|[\s;&|("'`])(?:cd|chdir|pushd|lerna)\s/.source,
-    /(?:^|[\s;&|("'`/\\])(?:pnpm|npm|npx|yarn|bun|bunx|vp|env)(?:\.\w+)?\s(?:[^;&|]*\s)?(?:-[CFrw]\S*|--(?:chdir|cwd|dir|filter|filter-prod|prefix|recursive|workspaces?)(?=[\s=])|recursive\s|workspaces?\s)/
+    /(?:^|[\s;&|("'`/\\])(?:pnpm|npm|npx|yarn|bun|bunx|vp|env)(?:\.\w+)?\s(?:[^;&|]*\s)?(?:-(?:C(?!\s*\.\s)|[Frw])\S*|--(?:chdir|cwd|dir|filter|filter-prod|prefix|recursive|workspaces?)(?=[\s=])|recursive\s|workspaces?\s)/
       .source,
   ].join('|'),
 );
@@ -824,7 +828,8 @@ function prepareRun(
   return { tokens: normalized, edits, keepReason: prepared?.keepReason };
 }
 
-function quoteArgument(value: string): string | undefined {
+/** Return `undefined` if a shell can read the quoted `value` differently. */
+export function quoteArgument(value: string): string | undefined {
   if (/^[\w./:=@+-]+$/.test(value)) {
     return value;
   }
@@ -1039,25 +1044,9 @@ function rewriteQuotedCommand(
   return token.value.trim() !== '';
 }
 
-/** The commands in a scripts or lint-staged record. */
-function recordCommands(record: JsonValue | undefined): Array<string> {
-  if (!isPlainRecord(record)) {
-    return [];
-  }
-  return Object.values(record)
-    .flatMap((value) => (Array.isArray(value) ? value : [value]))
-    .filter((command): command is string => typeof command === 'string');
-}
-
 /** The commands a package.json runs: its scripts and lint-staged tasks. */
 function packageCommands(pkg: JsonObject): Array<string> {
   return [...recordCommands(pkg.scripts), ...recordCommands(pkg['lint-staged'])];
-}
-
-function lintStagedJsonFiles(dir: string): Array<string> {
-  return LINT_STAGED_JSON_CONFIG_FILES.map((name) => path.join(dir, name)).filter(
-    (file) => fs.existsSync(file) && isJsonFile(file),
-  );
 }
 
 // `vpx` comes from the vite-plus devDependency, so it cannot replace a runner the package needs at runtime.
@@ -1067,6 +1056,11 @@ function ownsRunnerAtRuntime(runner: ScriptRunnerMigration, pkg: DependencyBag):
 
 function packageDirs(rootDir: string, packages?: ReadonlyArray<WorkspacePackage>): Array<string> {
   return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
+}
+
+export interface ScriptRunnerMigrationOptions {
+  /** Whether Git keeps running the current hooks, which the source scan does not reach in `.git`. */
+  keepsHooks?: boolean;
 }
 
 export interface ScriptRunnerDetectionOptions {
@@ -1102,10 +1096,7 @@ export function detectScriptRunnerProject(
     if (!pkg || (!countAllUses && ownsRunnerAtRuntime(runner, pkg))) {
       return false;
     }
-    const commands = [
-      ...packageCommands(pkg),
-      ...lintStagedJsonFiles(dir).flatMap((file) => recordCommands(readJsonValue(file))),
-    ];
+    const commands = readCommandRecords(dir).flatMap(({ record }) => recordCommands(record));
     return (
       commands.some((command) => {
         if (countAllUses) {
@@ -1487,20 +1478,11 @@ function findCommandFromElsewhere(
 ): string | undefined {
   const pattern = new RegExp(runner.commandPattern, `${runner.commandPattern.flags}g`);
   for (const other of dirs) {
-    const packageJsonPath = path.join(other, 'package.json');
-    const pkg = other === dir ? undefined : readPackageJsonIfExists(packageJsonPath);
-    if (!pkg) {
+    if (other === dir) {
       continue;
     }
-    const sources: Array<[string, Array<string>]> = [
-      [packageJsonPath, packageCommands(pkg)],
-      ...lintStagedJsonFiles(other).map((file): [string, Array<string>] => [
-        file,
-        recordCommands(readJsonValue(file)),
-      ]),
-    ];
-    for (const [file, commands] of sources) {
-      const command = commands.find((text) => {
+    for (const { file, record } of readCommandRecords(other)) {
+      const command = recordCommands(record).find((text) => {
         const last = [...text.matchAll(pattern)].at(-1);
         // The arguments after the runner do not select a package.
         return last !== undefined && RUNS_ELSEWHERE.test(text.slice(0, last.index + 1));
@@ -1513,12 +1495,60 @@ function findCommandFromElsewhere(
   return undefined;
 }
 
-/** Rewrite known command surfaces, then remove dependencies with no remaining uses. */
+/** The packages whose runner a Git hook can start, with the file that starts it. */
+function findHookUses(
+  runner: ScriptRunnerMigration,
+  dirs: ReadonlyArray<string>,
+): ReadonlyMap<string, string> {
+  const declaring = dirs.filter((dir) => {
+    const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+    return pkg && runner.dependencies.some((name) => findDeclaredSpec(pkg, name) !== undefined);
+  });
+  const names = new Set([runner.name, ...(runner.aliases ?? [])]);
+  const hooks = collectHookUses(dirs);
+  const runs = hooks.runs.filter(({ tool }) => names.has(tool));
+  const files = new Set([...findGitHookFiles(dirs[0]).map(({ file }) => file), ...hooks.loaded]);
+  // Forms such as `node --import tsx` and a shebang do not tell which package has the runner.
+  const others = [...files].filter((file) => {
+    try {
+      return (
+        !runs.some((run) => run.file === file) &&
+        fileUsesRunner(runner, fs.readFileSync(file, 'utf8'), file)
+      );
+    } catch {
+      // A hook that is not valid runs nothing.
+      return false;
+    }
+  });
+  const uses = new Map<string, string>();
+  const add = (file: string, users: ReadonlyArray<string>) => {
+    for (const dir of users) {
+      uses.set(dir, `${displayRelative(file)} still uses ${runner.name}`);
+    }
+  };
+  for (const file of others) {
+    add(file, declaring);
+  }
+  for (const { file, packages } of runs) {
+    if (packages.length > 0) {
+      const owners = declaring.filter((dir) => packages.includes(dir));
+      // The `PATH` can lead to another package, and npm links the programs of each one in the root.
+      add(file, owners.length > 0 ? owners : declaring);
+    }
+  }
+  return uses;
+}
+
+/**
+ * Rewrite known command surfaces, then remove dependencies with no remaining uses. `keepsHooks` is
+ * `false` when Vite+ hooks replace the current Git hooks.
+ */
 export function migrateScriptRunnerToVpx(
   runner: ScriptRunnerMigration,
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
   report?: MigrationReport,
+  { keepsHooks = true }: ScriptRunnerMigrationOptions = {},
 ) {
   let changed = false;
   const migrated: Array<string> = [];
@@ -1577,13 +1607,18 @@ export function migrateScriptRunnerToVpx(
   // Remove dependencies after every package is rewritten: the root can serve
   // any package, so its scan covers the whole workspace.
   let dependencyRemoved = false;
+  let hookUses: ReadonlyMap<string, string> | undefined;
   for (const dir of migrated) {
     const packageJsonPath = path.join(dir, 'package.json');
     const devDependencies = readPackageJsonIfExists(packageJsonPath)?.devDependencies;
     if (!runner.dependencies.some((dependency) => devDependencies?.[dependency] !== undefined)) {
       continue;
     }
-    const use = findRunnerUse(runner, dir) ?? findCommandFromElsewhere(runner, dirs, dir);
+    let use = findRunnerUse(runner, dir) ?? findCommandFromElsewhere(runner, dirs, dir);
+    if (!use && keepsHooks) {
+      hookUses ??= findHookUses(runner, dirs);
+      use = hookUses.get(dir);
+    }
     if (use) {
       warnMigration(
         `Kept the ${runner.dependencies.join(' / ')} devDependency in ${displayRelative(packageJsonPath)}: ${use}.`,

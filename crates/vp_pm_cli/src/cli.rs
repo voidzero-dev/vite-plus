@@ -25,11 +25,26 @@ use crate::{
 /// `pnpm-lock.yaml`. A locked version is never lower.
 const PNPM_ENV_LOCKFILE_VERSION: &str = "11.0.0";
 
+// Nested `pm` commands with top-level equivalents also use this hint.
+const PACKAGE_MANAGER_HELP: &str = "\
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)";
+
+fn with_package_manager_help(command: clap::Command) -> clap::Command {
+    // Flattening also passes us commands already added by the parent CLI.
+    if PackageManagerCommand::has_subcommand(command.get_name()) {
+        command.after_help(PACKAGE_MANAGER_HELP)
+    } else {
+        command
+    }
+}
+
 /// A parsed package-manager command.
 ///
 /// The variants intentionally hold the production resolver argument types
 /// directly. Aliases match the existing public `vp` command surface.
 #[derive(Subcommand, Clone, Debug, PartialEq, Eq)]
+#[command(mut_subcommands = with_package_manager_help)]
 pub enum PackageManagerCommand {
     /// Install all dependencies, or add packages if package names are provided
     #[command(visible_alias = "i")]
@@ -99,7 +114,7 @@ pub enum PmCommand {
     Pack(PackArgs),
 
     /// List installed packages
-    #[command(visible_alias = "ls")]
+    #[command(visible_alias = "ls", after_help = PACKAGE_MANAGER_HELP)]
     List(ListArgs),
 
     /// Inspect licenses of installed dependencies
@@ -107,7 +122,7 @@ pub enum PmCommand {
     Licenses(LicensesCommand),
 
     /// View package information from the registry
-    #[command(visible_alias = "info", visible_alias = "show")]
+    #[command(visible_alias = "info", visible_alias = "show", after_help = PACKAGE_MANAGER_HELP)]
     View(ViewArgs),
 
     /// Forward the native package version command
@@ -167,7 +182,7 @@ pub enum PmCommand {
     Search(SearchArgs),
 
     /// Rebuild native modules
-    #[command(visible_alias = "rb")]
+    #[command(visible_alias = "rb", after_help = PACKAGE_MANAGER_HELP)]
     Rebuild(RebuildArgs),
 
     /// Show funding information for installed packages
@@ -863,6 +878,30 @@ mod tests {
 
             assert_eq!(install.args, install_args);
             assert_eq!(add.args, add_args);
+        }
+    }
+
+    #[test]
+    fn npm_workspace_scopes_pass_the_workspace_prefix() {
+        let manager = package_manager(PackageManagerType::Npm, "11.19.0");
+        for (args, expected) in [
+            (vec!["remove", "react"], false),
+            (vec!["remove", "-w", "react"], true),
+            (vec!["remove", "-r", "react"], true),
+            (vec!["remove", "-w", "--filter", "app", "react"], false),
+            (vec!["add", "react"], false),
+            (vec!["add", "-w", "react"], true),
+            (vec!["add", "-w", "--filter", "app", "react"], false),
+            (vec!["install", "-w", "react"], true),
+            (vec!["install", "-w"], false),
+            (vec!["update", "-w"], false),
+            (vec!["update", "-r"], true),
+            (vec!["update", "-r", "--filter", "app"], false),
+            (vec!["unlink", "-r", "react"], true),
+        ] {
+            let resolution = parse(&args).unwrap().resolve_for_manager(&manager).unwrap();
+            let command = expect_run(resolution.outcome);
+            assert_eq!(command.npm_workspace_prefix, expected, "{args:?}");
         }
     }
 

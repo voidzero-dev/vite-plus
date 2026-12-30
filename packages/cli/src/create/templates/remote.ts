@@ -362,11 +362,7 @@ export function autoFixRemoteTemplateCommand(
   workspaceInfo: WorkspaceInfo,
 ) {
   // @tanstack/cli@latest, create-vite@latest
-  let packageName = templateInfo.command;
-  const indexOfAt = packageName.indexOf('@', 2);
-  if (indexOfAt !== -1) {
-    packageName = packageName.slice(0, indexOfAt);
-  }
+  const { name: packageName } = splitPackageSpecifier(templateInfo.command);
   if (packageName === 'create-vite') {
     // don't run dev server after installation
     // https://github.com/vitejs/vite/blob/main/packages/create-vite/src/index.ts#L46

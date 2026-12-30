@@ -27,6 +27,9 @@ import { createMigrationReport } from '../report.ts';
 
 const mockRunCommandSilently = vi.mocked(runCommandSilently);
 
+const newlyFormattedNote = (globs: string) =>
+  `  - Oxfmt also formats ${globs} by default, add them to "ignorePatterns" to skip`;
+
 describe('Prettier migration', () => {
   let projectPath: string;
   const packageJson = {
@@ -671,6 +674,34 @@ describe('Prettier migration', () => {
     expect(report.removedConfigCount).toBe(0);
   });
 
+  it('keeps Prettier when its options cannot be added to the Vite config', async () => {
+    const config = '{"semi":false}';
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), config);
+    mockRunCommandSilently.mockImplementation(() => {
+      fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), config);
+      return Promise.resolve({
+        exitCode: 1,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.from('Error: Failed to merge .oxfmtrc.json into vite.config.ts'),
+      });
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('skipped');
+
+    expect(fs.readFileSync(path.join(projectPath, '.prettierrc.json'), 'utf8')).toBe(config);
+    expect(fs.readFileSync(path.join(projectPath, '.oxfmtrc.json'), 'utf8')).toBe(config);
+    expect(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8')).toBe(
+      JSON.stringify(packageJson),
+    );
+    expect(report.prettierMigrated).toBe(false);
+  });
+
   it('still fails on other Oxfmt errors and keeps Prettier', async () => {
     const config = '{ invalid json }';
     fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), config);
@@ -723,9 +754,335 @@ describe('Prettier migration', () => {
       name: 'fixture',
       scripts: { format: 'vp fmt .' },
       devDependencies: {},
-      'lint-staged': { '*.ts': 'vp fmt' },
+      'lint-staged': { '*.ts': 'vp fmt --no-error-on-unmatched-pattern' },
     });
     expect(report.prettierMigrated).toBe(true);
+  });
+
+  it.each([
+    ['rewrites the rules', 'prettier --write', 'vp fmt --no-error-on-unmatched-pattern', []],
+    [
+      'keeps Prettier for the rules',
+      'prettier --write --check-ignore-pragma',
+      'prettier --write --check-ignore-pragma',
+      [
+        'Kept prettier and its config for packages/app/.lintstagedrc.json "*.ts", because vp fmt has no --check-ignore-pragma and would format files marked @noformat or @noprettier.',
+      ],
+    ],
+  ])('%s in a lint-staged file of a workspace package', async (_, command, expected, warnings) => {
+    writeProjectFile('.prettierrc.json', { semi: false });
+    writeProjectFile('packages/app/package.json', { name: 'app' });
+    writeProjectFile('packages/app/.lintstagedrc.json', { '*.ts': command });
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    });
+    const report = createMigrationReport();
+
+    await migratePrettierToOxfmt(
+      projectPath,
+      false,
+      '.prettierrc.json',
+      [{ name: 'app', path: 'packages/app' }],
+      { silent: true, report },
+    );
+
+    expect(readJsonFile(path.join(projectPath, 'packages/app/.lintstagedrc.json'))).toEqual({
+      '*.ts': expected,
+    });
+    expect(readDevDependencies().includes('prettier')).toBe(expected === command);
+    expect(report.warnings).toEqual(warnings);
+  });
+
+  async function migrateCommand(command: string, fmt: object, pattern = '*.ts') {
+    const rootPackage = { name: 'fixture', devDependencies: { prettier: '^3.0.0' } };
+    writeProjectFile('package.json', rootPackage);
+    writeProjectFile('.prettierrc.json', fmt);
+    writeProjectFile('packages/app/package.json', {
+      name: 'app',
+      scripts: { format: command },
+      'lint-staged': { [pattern]: ['eslint', command] },
+    });
+    writeProjectFile('packages/app/.lintstagedrc.json', { [pattern]: command });
+    mockRunCommandSilently.mockImplementation(async () => {
+      writeProjectFile('vite.config.ts', `export default ${JSON.stringify({ fmt })};`);
+      return { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    });
+    const report = createMigrationReport();
+    await migratePrettierToOxfmt(
+      projectPath,
+      false,
+      '.prettierrc.json',
+      [{ name: 'app', path: 'packages/app' }],
+      { silent: true, report },
+    );
+    const { scripts, 'lint-staged': staged } = readJsonFile(
+      path.join(projectPath, 'packages/app/package.json'),
+    );
+    const rules = readJsonFile(path.join(projectPath, 'packages/app/.lintstagedrc.json'));
+    return { commands: [scripts, staged, rules], report };
+  }
+
+  it.each([
+    ['pnpm exec prettier --write .', 'pnpm exec prettier --write .'],
+    ['npx prettier --check .', 'npx prettier --check .'],
+    [
+      'prettier --check src && npx prettier --check .',
+      'vp fmt --check src && npx prettier --check .',
+    ],
+  ])('keeps prettier and its config for %j', async (command, script) => {
+    const { commands, report } = await migrateCommand(command, {});
+
+    expect(commands[0]).toEqual({ format: script });
+    expect(readDevDependencies()).toEqual(['prettier']);
+    expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+    expect(report.warnings).toEqual(
+      [
+        'packages/app/package.json scripts "format"',
+        'packages/app/package.json lint-staged "*.ts"',
+        'packages/app/.lintstagedrc.json "*.ts"',
+      ].map(
+        (name) =>
+          `Kept prettier and its config for ${name}, because vp fmt does not automatically replace prettier in this command.`,
+      ),
+    );
+  });
+
+  it('removes prettier when a command runs a script with that name', async () => {
+    writeProjectFile('package.json', {
+      scripts: { format: 'pnpm prettier', prettier: 'prettier --write .' },
+      devDependencies: { prettier: '^3.0.0' },
+    });
+
+    await migratePrettierToOxfmt(projectPath, false, undefined, undefined, { silent: true });
+
+    expect(readDevDependencies()).toEqual([]);
+  });
+
+  describe('with format options in a command', () => {
+    it.each([
+      ['--no-semi', { semi: false }],
+      ['--single-quote=false --tab-width 4', { tabWidth: 4 }],
+      ['--no-semi', { semi: false, overrides: [{ files: ['*.md'], options: { tabWidth: 4 } }] }],
+      ['--config ../../.prettierrc.json', { semi: false }],
+    ])('rewrites a command with %s for the settings %o', async (options, fmt) => {
+      const { commands, report } = await migrateCommand(`prettier --write ${options} src`, fmt);
+
+      expect(commands).toEqual([
+        { format: 'vp fmt src' },
+        { '*.ts': ['eslint', 'vp fmt --no-error-on-unmatched-pattern src'] },
+        { '*.ts': 'vp fmt --no-error-on-unmatched-pattern src' },
+      ]);
+      expect(readDevDependencies()).toEqual([]);
+      expect(report.warnings).toEqual([]);
+    });
+
+    it.each([
+      ['--no-semi', { semi: true }, 'has no --no-semi, and the fmt settings differ from it'],
+      ['--no-semi', {}, 'has no --no-semi, and the fmt settings differ from it'],
+      [
+        '--log-level warn --tab-width=2',
+        { tabWidth: 4 },
+        'has no --tab-width, and the fmt settings differ from it',
+      ],
+      [
+        '--no-semi',
+        { semi: false, overrides: [{ files: ['*.ts'], options: { semi: true } }] },
+        'has no --no-semi, and the fmt settings differ from it',
+      ],
+      ['--config other.json', {}, 'does not read other.json'],
+      ['--no-config', {}, 'has no --no-config'],
+    ])('keeps a command with %s for the settings %o', async (options, fmt, reason) => {
+      const command = `prettier --write ${options} src`;
+      const { commands, report } = await migrateCommand(command, fmt);
+
+      expect(commands).toEqual([
+        { format: command },
+        { '*.ts': ['eslint', command] },
+        { '*.ts': command },
+      ]);
+      expect(readDevDependencies()).toEqual(['prettier']);
+      expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+      expect(report.warnings).toEqual(
+        [
+          'packages/app/package.json scripts "format"',
+          'packages/app/package.json lint-staged "*.ts"',
+          'packages/app/.lintstagedrc.json "*.ts"',
+        ].map((name) => `Kept prettier and its config for ${name}, because vp fmt ${reason}.`),
+      );
+    });
+
+    it.each([
+      ['--ignore-unknown', 'vp fmt --no-error-on-unmatched-pattern'],
+      ['--check -u', 'vp fmt --check --no-error-on-unmatched-pattern'],
+    ])('lets a command with %s skip unknown files', async (options, expected) => {
+      const { commands, report } = await migrateCommand(`prettier ${options}`, {}, '*');
+
+      expect(commands).toEqual([
+        { format: expected },
+        { '*': ['eslint', expected] },
+        { '*': expected },
+      ]);
+      expect(report.warnings).toEqual([]);
+    });
+
+    it.each([
+      ['json', 'tsconfig*.json', 'data.json "config/**/*.config.json" "!dist/**"'],
+      ['typescript', '*.{ts,tsx}', '--log-level warn "src/**/*.{ts,mts}"'],
+      ['babel', '!(*.min).js', "'src/**/*.js'"],
+    ])('rewrites a command with --parser %s for %s and %s', async (parser, pattern, files) => {
+      const command = `prettier --write --parser ${parser} ${files}`;
+      const { commands, report } = await migrateCommand(command, {}, pattern);
+
+      const expectedFiles = files.replace('--log-level warn ', '');
+      const staged = `vp fmt --no-error-on-unmatched-pattern ${expectedFiles}`;
+      expect(commands).toEqual([
+        { format: `vp fmt ${expectedFiles}` },
+        { [pattern]: ['eslint', staged] },
+        { [pattern]: staged },
+      ]);
+      expect(readDevDependencies()).toEqual([]);
+      expect(report.warnings).toEqual([]);
+    });
+
+    it.each([
+      ['json', '.firebaserc', '.firebaserc'],
+      // Oxfmt formats package.json with another parser.
+      ['json', '*.json', '"**/*.json"'],
+      ['typescript', '*.{ts,js}', '"src/**/*.{ts,js}"'],
+      ['typescript', '*.ts', 'src'],
+      ['flow', '*.js', '"src/**/*.js"'],
+    ])('keeps a command with --parser %s for %s and %s', async (parser, pattern, files) => {
+      const command = `prettier --write --parser=${parser} ${files}`;
+      const { commands, report } = await migrateCommand(command, {}, pattern);
+      expect(commands).toEqual([
+        { format: command },
+        { [pattern]: ['eslint', command] },
+        { [pattern]: command },
+      ]);
+      expect(readDevDependencies()).toEqual(['prettier']);
+      expect(report.warnings).toEqual(
+        [
+          'packages/app/package.json scripts "format"',
+          `packages/app/package.json lint-staged "${pattern}"`,
+          `packages/app/.lintstagedrc.json "${pattern}"`,
+        ].map(
+          (name) =>
+            `Kept prettier and its config for ${name}, because vp fmt has no --parser, and may not use the ${parser} parser for these files.`,
+        ),
+      );
+    });
+
+    it.each([
+      ['*.wxs', '*.wxs'],
+      ['src/**/*.{js, wxml, wxs}', '*.wxml, *.wxs'],
+      ['*.@(ts|wxs)', '*.wxs'],
+      ['*.@([jt]s?(x)|wx[ms])', '*.wxm, *.wxs'],
+      ['resources/**/*.blade.php', '*.blade.php'],
+      ['.firebaserc', '.firebaserc'],
+    ])('keeps a rule for %s, because Oxfmt does not support %s', async (pattern, types) => {
+      const { commands, report } = await migrateCommand('prettier --write src', {}, pattern);
+
+      expect(commands).toEqual([
+        { format: 'vp fmt src' },
+        { [pattern]: ['eslint', 'prettier --write src'] },
+        { [pattern]: 'prettier --write src' },
+      ]);
+      expect(readDevDependencies()).toEqual(['prettier']);
+      expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+      expect(report.warnings).toEqual(
+        ['package.json lint-staged', '.lintstagedrc.json'].map(
+          (name) =>
+            `Kept prettier and its config for packages/app/${name} "${pattern}", because vp fmt does not support ${types} files.`,
+        ),
+      );
+    });
+
+    it.each(['*', '*.*', 'src/**', '!*.wxs', '!(*.wxs)', '*.?([cm])[jt]s?(x)', '*.component.html'])(
+      'rewrites a rule for %s, which names no unsupported type',
+      async (pattern) => {
+        const { commands, report } = await migrateCommand('prettier --write', {}, pattern);
+
+        const expected = 'vp fmt --no-error-on-unmatched-pattern';
+        expect(commands.slice(1)).toEqual([
+          { [pattern]: ['eslint', expected] },
+          { [pattern]: expected },
+        ]);
+        expect(report.warnings).toEqual([
+          expect.stringContaining('packages/app/package.json scripts "format"'),
+        ]);
+      },
+    );
+
+    it('keeps a script with --parser and no files', async () => {
+      const { commands } = await migrateCommand('prettier --write --parser typescript', {});
+      expect(commands).toEqual([
+        { format: 'prettier --write --parser typescript' },
+        { '*.ts': ['eslint', 'vp fmt --no-error-on-unmatched-pattern'] },
+        { '*.ts': 'vp fmt --no-error-on-unmatched-pattern' },
+      ]);
+    });
+
+    it('keeps a script that writes and can get no files', async () => {
+      const { commands, report } = await migrateCommand('prettier --write --list-different', {});
+
+      // lint-staged always adds the files.
+      expect(commands).toEqual([
+        { format: 'prettier --write --list-different' },
+        { '*.ts': ['eslint', 'vp fmt --no-error-on-unmatched-pattern'] },
+        { '*.ts': 'vp fmt --no-error-on-unmatched-pattern' },
+      ]);
+      expect(readDevDependencies()).toEqual(['prettier']);
+      expect(report.warnings).toEqual([
+        'Kept prettier and its config for packages/app/package.json scripts "format", because vp fmt would format the whole project if it gets no files.',
+      ]);
+    });
+
+    it('keeps a lint-staged file of a package with its own Prettier config', async () => {
+      writeProjectFile('packages/app/.prettierrc', { semi: false });
+      const { commands, report } = await migrateCommand('prettier --write src', { semi: true });
+
+      expect(commands).toEqual([
+        { format: 'vp fmt src' },
+        { '*.ts': ['eslint', 'vp fmt --no-error-on-unmatched-pattern src'] },
+        { '*.ts': 'prettier --write src' },
+      ]);
+      expect(readDevDependencies()).toEqual(['prettier']);
+      expect(report.warnings).toEqual([
+        'Kept prettier and its config for packages/app/.lintstagedrc.json "*.ts", because vp fmt does not read packages/app/.prettierrc.',
+      ]);
+    });
+  });
+
+  it.each([
+    ['.lintstagedrc.json', '{ "*.ts": "prettier --write" } // invalid'],
+    ['.lintstagedrc.json', '["prettier --write"]'],
+    ['.lintstagedrc', "'*.md': markdownlint --fix\n"],
+    ['lint-staged.config.js', "export default { '*.md': 'markdownlint --fix' };"],
+  ])('leaves %s of a workspace package alone: %s', async (file, content) => {
+    writeProjectFile('.prettierrc.json', { semi: false });
+    writeProjectFile('packages/app/package.json', { name: 'app' });
+    writeProjectFile(`packages/app/${file}`, content);
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(
+        projectPath,
+        false,
+        '.prettierrc.json',
+        [{ name: 'app', path: 'packages/app' }],
+        { silent: true, report },
+      ),
+    ).resolves.toBe('migrated');
+
+    expect(fs.readFileSync(path.join(projectPath, 'packages/app', file), 'utf8')).toBe(content);
+    expect(report.warnings).toEqual([]);
   });
 
   it('keeps Prettier and its config for commands that check ignore pragmas', async () => {
@@ -758,7 +1115,7 @@ describe('Prettier migration', () => {
         format: 'prettier --write --check-ignore-pragma src/',
         'format:check': 'vp fmt --check .',
       },
-      'lint-staged': { '*.ts': 'vp fmt' },
+      'lint-staged': { '*.ts': 'vp fmt --no-error-on-unmatched-pattern' },
     });
     expect(report.warnings).toEqual([
       'Kept prettier and its config for package.json scripts "format", because vp fmt has no --check-ignore-pragma and would format files marked @noformat or @noprettier.',
@@ -826,6 +1183,22 @@ describe('Prettier migration', () => {
       expect(report.eslintPeers).toEqual([
         { dir: projectPath, name: 'eslint', plugins: ['eslint-plugin-security'] },
       ]);
+    });
+
+    it('does not warn about the plugin when a command keeps the Prettier config', async () => {
+      writeProjectFile('package.json', {
+        scripts: { format: 'pnpm exec prettier --write .' },
+        devDependencies: prettierPlugin,
+      });
+      const report = createMigrationReport();
+
+      await migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      });
+
+      expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+      expect(report.warnings).not.toContain(stillInstalled);
     });
 
     it('removes the plugin and its rule from the generated lint config', async () => {
@@ -953,6 +1326,34 @@ describe('Prettier migration', () => {
       });
       expect(fs.readFileSync(path.join(projectPath, file), 'utf8')).toBe(content);
       expect(report.warnings).toEqual([stillInstalled]);
+    });
+
+    it.each([
+      ['*.json', 'eslint --fix', 'does not support *.json files'],
+      ['*.ts', 'npx eslint --fix', 'does not automatically replace eslint in this command'],
+    ])('keeps Prettier for the ESLint of the rule %j: %j', async (pattern, command, reason) => {
+      const pkg = {
+        devDependencies: { ...prettierPlugin, eslint: '^9.0.0' },
+        'lint-staged': { [pattern]: command },
+      };
+      writeProjectFile('package.json', pkg);
+      writeProjectFile('.oxlintrc.json', {
+        jsPlugins: ['eslint-plugin-prettier'],
+        rules: { 'prettier/prettier': 'error' },
+      });
+      const report = createMigrationReport();
+      const options = { silent: true, report };
+
+      await migrateEslintToOxlint(projectPath, false, undefined, undefined, options);
+      await migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, options);
+
+      expect(readJsonFile(path.join(projectPath, 'package.json'))).toEqual(pkg);
+      expect(readJsonFile(path.join(projectPath, '.oxlintrc.json'))).toEqual({ rules: {} });
+      expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+      expect(report.warnings).toEqual([
+        `Kept eslint and its config for package.json lint-staged "${pattern}", because vp lint ${reason}.`,
+        expect.stringContaining('Kept prettier and its config because ESLint still uses them'),
+      ]);
     });
 
     it('keeps the plugin when an override uses it under another name', async () => {
@@ -1293,6 +1694,81 @@ describe('Prettier migration', () => {
     expect(report.warnings).toEqual([]);
   });
 
+  it.each([
+    { name: 'no such files', files: {} },
+    {
+      name: 'a directory in .gitignore',
+      files: { '.gitignore': 'generated\n', 'generated/a.toml': '' },
+    },
+    {
+      name: 'a file in .gitignore',
+      files: { '.gitignore': 'local.toml\n', 'local.toml': '' },
+    },
+    {
+      name: 'a pattern in .prettierignore',
+      files: { '.prettierignore': '**/*.toml\n', 'config.toml': '' },
+    },
+    {
+      name: 'some files in ignore files',
+      files: {
+        '.gitignore': 'local.toml\n',
+        '.prettierignore': '**/*.astro\n',
+        'local.toml': '',
+        'config.toml': '',
+        'src/Page.astro': '',
+      },
+      globs: '"**/*.toml"',
+    },
+    {
+      name: 'files in the root and in a package',
+      files: {
+        'netlify.toml': '',
+        'packages/app/package.json': '{}',
+        'packages/app/src/App.svelte': '',
+      },
+      globs: '"**/*.svelte", "**/*.toml"',
+    },
+    {
+      name: 'a file with a syntax error',
+      files: { 'config.toml': 'a = = 1' },
+      globs: '"**/*.toml"',
+    },
+  ])('lists the file types that Prettier skipped for $name', async ({ files, globs }) => {
+    writeProjectFile('.prettierrc.json', { semi: false });
+    for (const [file, content] of Object.entries(files)) {
+      writeProjectFile(file, content);
+    }
+    const actual = await vi.importActual<{ runCommandSilently: typeof runCommandSilently }>(
+      '../../utils/command.ts',
+    );
+    mockRunCommandSilently.mockImplementation(async (command) =>
+      command.args.includes('--check')
+        ? await actual.runCommandSilently(command)
+        : {
+            exitCode: 0,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.from(
+              `\nPlease review:\n${printWidthNote}\n${newlyFormattedNote('"**/*.svelte", "**/*.astro", "**/*.toml"')}\n`,
+            ),
+          },
+    );
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+
+    const warnings = report.warnings.filter(
+      (warning) => !warning.includes('.prettierignore found'),
+    );
+    expect(warnings).toEqual(
+      globs ? [`Review the migrated Prettier configuration:\n  ${newlyFormattedNote(globs)}`] : [],
+    );
+  });
+
   // `vp fmt --migrate` converts nothing while the config declares `fmt`, and the
   // first `vp migrate` injects formatter defaults even when Prettier stays.
   it.each([
@@ -1379,15 +1855,19 @@ export default defineConfig({
   it.each([
     ['has user settings', 'fmt: { singleQuote: true },'],
     ['has a custom route glob', 'fmt: { ignorePatterns: ["**/src/routeTree.gen.ts"] },'],
-    // Vite+ prepends its empty block. One after a spread overrides the spread,
-    // and the converted options would land before it and lose to it.
+    // Vite+ prepends its empty block. One after a spread overrides the spread.
     ['follows a spread', '...{ fmt: { semi: true } },\n  fmt: {},'],
-  ])('keeps Prettier when the fmt block %s', async (_name, properties) => {
+    [
+      'is in a returned variable',
+      'const config = { fmt: { singleQuote: true } };\n  return config;',
+      '() => ',
+    ],
+  ])('keeps Prettier when the fmt block %s', async (_name, properties, callback = '') => {
     fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
     const viteConfigPath = path.join(projectPath, 'vite.config.ts');
     const viteConfig = `import { defineConfig } from 'vite-plus';
 
-export default defineConfig({
+export default defineConfig(${callback}{
   ${properties}
 });
 `;
@@ -1413,6 +1893,30 @@ export default defineConfig({
     expect(report.prettierMigrated).toBe(false);
     expect(report.warnings).toEqual([
       'Kept Prettier because vite.config.ts already has a fmt config. Move the Prettier options into it manually, then remove Prettier.',
+    ]);
+  });
+
+  it('asks for a check of the options that follow a spread', async () => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, 'export default { ...shared };\n');
+    mockRunCommandSilently.mockImplementation(async () => {
+      fs.writeFileSync(viteConfigPath, 'export default { ...shared, fmt: { semi: false } };\n');
+      fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), '{"semi":false}');
+      return { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+    expect(report.warnings).toEqual([
+      expect.stringMatching(
+        /^A spread in \S*vite\.config\.ts can also set `fmt`\. .* then delete \S*\.oxfmtrc\.json if nothing else uses it\.$/,
+      ),
     ]);
   });
 

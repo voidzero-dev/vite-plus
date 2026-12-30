@@ -21,7 +21,6 @@ import type { OxlintConfig } from 'oxlint';
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
-  hasConfigKey,
   mergeJsonConfig,
   mergeTsdownConfig,
   migrateTaskCacheConfig,
@@ -64,22 +63,39 @@ import {
   parseSource,
   propertyName,
   sameStaticValue,
+  unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
+import {
+  followsSpread,
+  hasConfigBlock,
+  placeMergedBlock,
+  returnsBlock,
+  spreadNote,
+} from '../config-spread.ts';
 import type { ConfigFiles } from '../detector.ts';
 import { detectConfigs, detectOxlintConfig } from '../detector.ts';
 import {
+  MAX_STATIC_STRING_LENGTH,
   cleanUpMergedOxcConfigs,
   collectInstalledPackageCounts,
+  collectStaticAstBindings,
+  getStaticPropertyKeyName,
+  getStaticStringValue,
+  getTemplateQuasiText,
   hasDirectVitePlusInstallEntry,
   hasMergedConfigMarker,
+  mergedConfigMarker,
   oxlintMigrationMarker,
-  prepareOxlintConfigs,
-  rewriteViteConfigArgs,
-  resolveOxlintConfigExtends,
+  planVitestDeclarations,
   prepareOxlintConfigModules,
+  prepareOxlintConfigs,
+  readViteConfigTasks,
+  resolveOxlintConfigExtends,
+  rewriteViteConfigArgs,
   sanitizeMigratedOxlintConfig,
   scriptRulesYamlForPackage,
+  unwrapStaticExpression,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { createMigrationReport } from '../report.ts';
@@ -93,20 +109,29 @@ import type {
   PreparedOxlintConfigs,
 } from './shared.ts';
 import {
-  getCommandStartIndex,
-  packageDeclaresRuntimeDependency,
-  readPackageJsonIfExists,
-  rewriteScriptMap,
-  SHELL_STATE_COMMANDS,
-} from './shared.ts';
-import {
   DISABLED_IMPORT_RULE_CONFIG,
+  getCommandStartIndex,
+  infoMigration,
   LINT_STAGED_ALL_CONFIG_FILES,
-  OXLINT_OWNER_CONFIG_KEYS,
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
-  infoMigration,
+  NON_CWD_SHELL_STATE_COMMANDS,
+  OXLINT_OWNER_CONFIG_KEYS,
+  packageDeclaresRuntimeDependency,
+  readPackageJsonIfExists,
+  resolveCdDirectory,
+  rewriteScriptMap,
+  SHELL_STATE_COMMANDS,
   warnMigration,
+  safeRealpath,
+  isExistingDirectory,
+  isDynamicShellPath,
+  isAsciiLetter,
+  isAllAsciiDigits,
+  isEnvAssignment,
+  isShellCommandFlag,
+  commandBaseName,
+  matchesCommandName,
 } from './shared.ts';
 
 const SVELTE_RUNE_GLOBALS = {
@@ -119,7 +144,8 @@ const SVELTE_RUNE_GLOBALS = {
   $host: 'readonly',
 } satisfies Record<string, 'readonly'>;
 
-function oxlintConfigLayers(config: OxlintConfig): Array<OxlintConfig> {
+/** The configs in `extends` and `config` itself. Later entries win. */
+export function oxlintConfigLayers(config: OxlintConfig): Array<OxlintConfig> {
   return [...(config.extends ?? []).flatMap(oxlintConfigLayers), config];
 }
 
@@ -138,6 +164,27 @@ export function ensureSvelteRuneGlobals(config: OxlintConfig): void {
       ...SVELTE_RUNE_GLOBALS,
       ...override.globals,
     };
+  }
+}
+
+/** Whether the `configKey` block of the project follows a spread that can also set the key. */
+export function isAfterSpread(projectPath: string, configKey: string): boolean {
+  const { viteConfig } = detectConfigs(projectPath);
+  return !!viteConfig && followsSpread(path.join(projectPath, viteConfig), configKey);
+}
+
+/** Ask for a check of a merged block that follows a spread. `source` is the file that stays. */
+export function warnSpread(
+  viteConfigPath: string,
+  configKey: string,
+  report?: MigrationReport,
+  source?: string,
+): void {
+  if (followsSpread(viteConfigPath, configKey)) {
+    warnMigration(
+      spreadNote(displayRelative(viteConfigPath), configKey, source && displayRelative(source)),
+      report,
+    );
   }
 }
 
@@ -180,7 +227,7 @@ export function rewriteLintStagedConfigFile(
     }
     const { viteConfig } = detectConfigs(projectPath);
     const viteConfigPath = viteConfig && path.join(projectPath, viteConfig);
-    if (!viteConfigPath || !hasConfigKey(viteConfigPath, 'staged')) {
+    if (!viteConfigPath || !hasConfigBlock(viteConfigPath, 'staged')) {
       let importingConfigPath: string | undefined;
       if (filename === '.lintstagedrc.json' && viteConfigPath !== undefined) {
         const source = fs.readFileSync(viteConfigPath, 'utf8');
@@ -199,12 +246,14 @@ export function rewriteLintStagedConfigFile(
         rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
       );
       const finalConfig = updated ?? config;
-      if (!mergeStagedConfigToViteConfig(projectPath, finalConfig, true, report)) {
+      if (!mergeStagedConfigToViteConfig(projectPath, finalConfig, true, report, { filename })) {
         // Merge failed — preserve the original config file so the user doesn't lose their rules
         continue;
       }
       if (!importingConfigPath) {
-        fs.unlinkSync(configPath);
+        if (!isAfterSpread(projectPath, 'staged')) {
+          fs.unlinkSync(configPath);
+        }
       } else if (report) {
         report.preservedLintStagedConfig = { configPath, viteConfigPath: importingConfigPath };
       } else if (!silent) {
@@ -292,17 +341,9 @@ export function tryConfigImports(
   }
 }
 
-function safeRealpath(targetPath: string): string {
-  try {
-    return fs.realpathSync.native(targetPath);
-  } catch {
-    return path.resolve(targetPath);
-  }
-}
-
 export interface ExistingOxcConfigReferenceContext {
   workspaceRoot?: string;
-  packages?: ReadonlyArray<WorkspacePackage>;
+  packages?: ReadonlyArray<{ path: string; name?: string }>;
   workspacePatterns?: ReadonlyArray<string>;
 }
 
@@ -447,7 +488,6 @@ function matchesJoinedConfigPath(
   return realBaseDir !== baseDir && safeRealpath(combine(realBaseDir)) === targetRealPath;
 }
 
-const MAX_STATIC_STRING_LENGTH = 8192;
 const MAX_LOCAL_IMPORT_DEPTH = 10;
 const LOCAL_MODULE_EXTENSIONS = new Set([
   '.js',
@@ -460,88 +500,6 @@ const LOCAL_MODULE_EXTENSIONS = new Set([
   '.tsx',
 ]);
 const DYNAMIC_PLACEHOLDER = '$__DYNAMIC__';
-
-function unwrapStaticExpression(node: JsonValue | undefined): JsonValue | undefined {
-  let current = node;
-  while (
-    isObjectValue(current) &&
-    (current.type === 'TSAsExpression' ||
-      current.type === 'TSSatisfiesExpression' ||
-      current.type === 'TSNonNullExpression' ||
-      current.type === 'TSTypeAssertion' ||
-      current.type === 'ParenthesizedExpression')
-  ) {
-    current = current.expression;
-  }
-  return current;
-}
-
-function getTemplateQuasiText(quasi: JsonValue | undefined): string | undefined {
-  if (!isObjectValue(quasi) || !isObjectValue(quasi.value)) {
-    return undefined;
-  }
-  if (typeof quasi.value.cooked === 'string') {
-    return quasi.value.cooked;
-  }
-  if (typeof quasi.value.raw === 'string') {
-    return quasi.value.raw;
-  }
-  return undefined;
-}
-
-function getStaticStringValue(
-  node: JsonValue | undefined,
-  stringBindings?: ReadonlyMap<string, string>,
-): string | undefined {
-  const current = unwrapStaticExpression(node);
-  if (!isObjectValue(current)) {
-    return undefined;
-  }
-  if (current.type === 'Literal' && typeof current.value === 'string') {
-    return current.value;
-  }
-  if (current.type === 'Identifier' && typeof current.name === 'string') {
-    return stringBindings?.get(current.name);
-  }
-  if (current.type === 'BinaryExpression' && current.operator === '+') {
-    const left = getStaticStringValue(current.left, stringBindings);
-    if (left === undefined) {
-      return undefined;
-    }
-    const right = getStaticStringValue(current.right, stringBindings);
-    if (right === undefined || left.length + right.length > MAX_STATIC_STRING_LENGTH) {
-      return undefined;
-    }
-    return left + right;
-  }
-  if (
-    current.type === 'TemplateLiteral' &&
-    Array.isArray(current.quasis) &&
-    Array.isArray(current.expressions) &&
-    current.quasis.length === current.expressions.length + 1
-  ) {
-    let result = '';
-    for (let i = 0; i < current.quasis.length; i++) {
-      const quasiText = getTemplateQuasiText(current.quasis[i]);
-      if (quasiText === undefined) {
-        return undefined;
-      }
-      result += quasiText;
-      if (i < current.expressions.length) {
-        const exprValue = getStaticStringValue(current.expressions[i], stringBindings);
-        if (exprValue === undefined) {
-          return undefined;
-        }
-        result += exprValue;
-      }
-      if (result.length > MAX_STATIC_STRING_LENGTH) {
-        return undefined;
-      }
-    }
-    return result;
-  }
-  return undefined;
-}
 
 function isAsciiWhitespaceChar(ch: string | undefined): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
@@ -655,212 +613,6 @@ function hasDynamicBasenameReference(
     return matchesConfigBasename(synthesized.trim(), targetBasename);
   }
   return false;
-}
-
-function collectPatternIdentifierNames(pattern: JsonValue | undefined, out: Set<string>): void {
-  if (!isObjectValue(pattern)) {
-    return;
-  }
-  switch (pattern.type) {
-    case 'Identifier': {
-      if (typeof pattern.name === 'string') {
-        out.add(pattern.name);
-      }
-      return;
-    }
-    case 'AssignmentPattern': {
-      collectPatternIdentifierNames(pattern.left, out);
-      return;
-    }
-    case 'RestElement': {
-      collectPatternIdentifierNames(pattern.argument, out);
-      return;
-    }
-    case 'ArrayPattern': {
-      if (Array.isArray(pattern.elements)) {
-        for (const element of pattern.elements) {
-          collectPatternIdentifierNames(element, out);
-        }
-      }
-      return;
-    }
-    case 'ObjectPattern': {
-      if (Array.isArray(pattern.properties)) {
-        for (const prop of pattern.properties) {
-          if (!isObjectValue(prop)) {
-            continue;
-          }
-          if (prop.type === 'RestElement') {
-            collectPatternIdentifierNames(prop.argument, out);
-          } else if (prop.type === 'Property') {
-            collectPatternIdentifierNames(prop.value, out);
-          }
-        }
-      }
-      return;
-    }
-    case 'VariableDeclaration': {
-      if (Array.isArray(pattern.declarations)) {
-        for (const declarator of pattern.declarations) {
-          if (isObjectValue(declarator)) {
-            collectPatternIdentifierNames(declarator.id, out);
-          }
-        }
-      }
-      return;
-    }
-    default:
-      return;
-  }
-}
-
-function collectStaticStringBindings(rootNode: JsonValue | undefined): Map<string, string> {
-  const candidates: Array<{ name: string; init: JsonValue }> = [];
-  const seenDeclarators = new Set<string>();
-  const disqualified = new Set<string>();
-
-  const visit = (node: JsonValue | undefined): void => {
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        visit(item);
-      }
-      return;
-    }
-    if (!isObjectValue(node)) {
-      return;
-    }
-    switch (node.type) {
-      case 'VariableDeclarator': {
-        if (
-          isObjectValue(node.id) &&
-          node.id.type === 'Identifier' &&
-          typeof node.id.name === 'string'
-        ) {
-          const name = node.id.name;
-          if (seenDeclarators.has(name)) {
-            disqualified.add(name);
-          } else {
-            seenDeclarators.add(name);
-            if (node.init !== undefined && node.init !== null) {
-              candidates.push({ name, init: node.init });
-            } else {
-              disqualified.add(name);
-            }
-          }
-        } else {
-          collectPatternIdentifierNames(node.id, disqualified);
-        }
-        visit(node.init);
-        return;
-      }
-      case 'AssignmentExpression': {
-        collectPatternIdentifierNames(node.left, disqualified);
-        visit(node.left);
-        visit(node.right);
-        return;
-      }
-      case 'UpdateExpression': {
-        collectPatternIdentifierNames(node.argument, disqualified);
-        visit(node.argument);
-        return;
-      }
-      case 'ForInStatement':
-      case 'ForOfStatement': {
-        collectPatternIdentifierNames(node.left, disqualified);
-        visit(node.left);
-        visit(node.right);
-        visit(node.body);
-        return;
-      }
-      case 'FunctionDeclaration':
-      case 'FunctionExpression':
-      case 'ArrowFunctionExpression': {
-        if (
-          isObjectValue(node.id) &&
-          node.id.type === 'Identifier' &&
-          typeof node.id.name === 'string'
-        ) {
-          disqualified.add(node.id.name);
-        }
-        if (Array.isArray(node.params)) {
-          for (const param of node.params) {
-            collectPatternIdentifierNames(param, disqualified);
-            visit(param);
-          }
-        }
-        visit(node.body);
-        return;
-      }
-      case 'CatchClause': {
-        collectPatternIdentifierNames(node.param, disqualified);
-        visit(node.body);
-        return;
-      }
-      case 'ImportDefaultSpecifier':
-      case 'ImportSpecifier':
-      case 'ImportNamespaceSpecifier': {
-        if (
-          isObjectValue(node.local) &&
-          node.local.type === 'Identifier' &&
-          typeof node.local.name === 'string'
-        ) {
-          disqualified.add(node.local.name);
-        }
-        return;
-      }
-      default: {
-        for (const [key, value] of Object.entries(node)) {
-          if (
-            key === 'type' ||
-            key === 'start' ||
-            key === 'end' ||
-            key === 'loc' ||
-            key === 'raw'
-          ) {
-            continue;
-          }
-          visit(value);
-        }
-      }
-    }
-  };
-
-  visit(rootNode);
-
-  const bindings = new Map<string, string>();
-  let changed = true;
-  let passes = 0;
-  while (changed && passes < 8) {
-    changed = false;
-    passes++;
-    for (const candidate of candidates) {
-      if (disqualified.has(candidate.name) || bindings.has(candidate.name)) {
-        continue;
-      }
-      const value = getStaticStringValue(candidate.init, bindings);
-      if (value !== undefined) {
-        bindings.set(candidate.name, value);
-        changed = true;
-      }
-    }
-  }
-  return bindings;
-}
-
-function getStaticPropertyKeyName(prop: JsonObject): string | undefined {
-  if (prop.computed === true) {
-    return undefined;
-  }
-  if (!isObjectValue(prop.key)) {
-    return undefined;
-  }
-  if (prop.key.type === 'Identifier' && typeof prop.key.name === 'string') {
-    return prop.key.name;
-  }
-  if (prop.key.type === 'Literal' && typeof prop.key.value === 'string') {
-    return prop.key.value;
-  }
-  return undefined;
 }
 
 function isTypeOnlyImport(node: JsonObject): boolean {
@@ -990,7 +742,7 @@ function matchesConfigBasename(specifier: string, targetBaseName: string): boole
 
 interface WorkspaceTaskInfo {
   command: string;
-  cwd?: string;
+  cwd: string | undefined;
 }
 
 interface SpecifierResolvers {
@@ -1509,14 +1261,6 @@ const PACKAGE_DEPENDENCY_FIELDS = [
 function isExistingFile(filePath: string): boolean {
   try {
     return fs.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function isExistingDirectory(dirPath: string): boolean {
-  try {
-    return fs.statSync(dirPath).isDirectory();
   } catch {
     return false;
   }
@@ -2104,7 +1848,7 @@ function moduleReferencesJsonFile(
     return source.includes(targetBasename);
   }
   const fileDir = path.dirname(filePath);
-  const stringBindings = collectStaticStringBindings(astNode);
+  const stringBindings = collectStaticAstBindings(astNode).stringBindings;
   const localSpecifiers: Array<string> = [];
   const scanCtx: ModuleScanContext = {
     fileDir,
@@ -2197,60 +1941,6 @@ function viteConfigReferencesJsonFile(
   );
 }
 
-function isAsciiLetter(code: number): boolean {
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
-function isAsciiDigit(code: number): boolean {
-  return code >= 48 && code <= 57;
-}
-
-function isEnvAssignment(token: string): boolean {
-  const eqIndex = token.indexOf('=');
-  if (eqIndex <= 0) {
-    return false;
-  }
-  const first = token.charCodeAt(0);
-  if (!isAsciiLetter(first) && first !== 95) {
-    return false;
-  }
-  for (let i = 1; i < eqIndex; i++) {
-    const code = token.charCodeAt(i);
-    if (!isAsciiLetter(code) && !isAsciiDigit(code) && code !== 95) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function isShellCommandFlag(arg: string): boolean {
-  if (arg.length < 2 || arg[0] !== '-' || !arg.endsWith('c')) {
-    return false;
-  }
-  for (let i = 1; i < arg.length; i++) {
-    const code = arg.charCodeAt(i);
-    if (code < 97 || code > 122) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function commandBaseName(command: string): string {
-  const normalized = command.replaceAll('\\', '/');
-  const slashIndex = normalized.lastIndexOf('/');
-  return slashIndex === -1 ? normalized : normalized.slice(slashIndex + 1);
-}
-
-function matchesCommandName(token: string, name: string): boolean {
-  const base = commandBaseName(token);
-  return base === name || base === `${name}.cmd` || base === `${name}.exe`;
-}
-
-function isDynamicShellPath(value: string): boolean {
-  return value.includes('$') || value.includes('%') || value.includes('`');
-}
-
 function configArgMatchesTarget(
   configArg: string,
   effectiveCwd: string | undefined,
@@ -2268,7 +1958,9 @@ function configArgMatchesTarget(
 }
 
 /** Find the config paths in the arguments, and the index of the argument that holds each path. */
-function findConfigArgs(args: ReadonlyArray<string>): Array<{ index: number; value: string }> {
+export function findConfigArgs(
+  args: ReadonlyArray<string>,
+): Array<{ index: number; value: string }> {
   const configArgs: Array<{ index: number; value: string }> = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -2308,39 +2000,6 @@ function extractConfigPaths(args: ReadonlyArray<string>): Array<string> {
   return findConfigArgs(args).map(({ value }) => value);
 }
 
-function applyCdDirectory(
-  args: ReadonlyArray<string>,
-  currentCwd: string | undefined,
-): string | undefined {
-  let i = 0;
-  while (i < args.length) {
-    const arg = args[i];
-    if (arg === '--') {
-      i++;
-      break;
-    }
-    if (arg === '-L' || arg === '-P') {
-      i++;
-      continue;
-    }
-    break;
-  }
-  const dirArg = args[i];
-  if (
-    dirArg === undefined ||
-    i + 1 < args.length ||
-    dirArg === '-' ||
-    dirArg.startsWith('~') ||
-    isDynamicShellPath(dirArg)
-  ) {
-    return undefined;
-  }
-  if (currentCwd === undefined) {
-    return undefined;
-  }
-  return path.resolve(currentCwd, dirArg.replaceAll('\\', '/'));
-}
-
 interface PackageManagerWrapperResult {
   start: number;
   cwd: string | undefined;
@@ -2361,7 +2020,6 @@ const NPM_VALUE_FLAGS = new Set([
   '--registry',
 ]);
 
-const NON_CWD_SHELL_STATE_COMMANDS = new Set(['export', 'set', 'unset']);
 const HOOK_DIRS = ['.vite-hooks', '.husky'] as const;
 
 function normalizeCommandName(token: string): string {
@@ -3095,11 +2753,10 @@ function evaluateVpRunInvocation(
   for (const { realDir, evalCwd } of targets) {
     const task = scriptContext.tasksByDir.get(realDir)?.get(taskName);
     if (task !== undefined) {
-      const taskCwd = task.cwd ?? evalCwd;
       if (
         scriptReferencesOxcConfig(
           task.command,
-          taskCwd,
+          task.cwd,
           configKey,
           targetRealPath,
           targetBasename,
@@ -3131,18 +2788,6 @@ function evaluateVpRunInvocation(
     }
   }
   return false;
-}
-
-function isAllAsciiDigits(value: string): boolean {
-  if (value.length === 0) {
-    return false;
-  }
-  for (let i = 0; i < value.length; i++) {
-    if (!isAsciiDigit(value.charCodeAt(i))) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function scanFallbackShellSegments(script: string): Array<Array<string>> {
@@ -3326,7 +2971,7 @@ function readScriptCommands(script: string, directory: string | undefined): Arra
     if (name === 'cd') {
       hasDirectoryChange = true;
       // After `||`, the command does not always run.
-      cwd = operator === '||' ? undefined : applyCdDirectory(values.slice(start + 1), cwd);
+      cwd = operator === '||' ? undefined : resolveCdDirectory(values.slice(start + 1), cwd);
     } else if (
       // `command cd a` and `builtin cd a` also change the directory.
       values.some((value) => value === 'cd' || value === 'chdir') ||
@@ -3375,6 +3020,29 @@ function readOxcCommand(
   return tool === 'oxlint' || tool === 'oxfmt' ? { tool, index: start + 1, cwd } : undefined;
 }
 
+/**
+ * Whether a script of the package at `directory` runs Oxfmt or `vp check` with formatting, also in
+ * an argument, such as in `concurrently "vp fmt"`. `vp -C docs fmt` leaves the package out.
+ */
+export function runsOxfmt(script: string, directory: string): boolean {
+  return readScriptCommands(script, undefined).some(({ values }) =>
+    values.some((value, index) => {
+      let command = readOxcCommand(values, { start: index, cwd: directory });
+      if (!command && normalizeCommandName(value) === 'vp') {
+        const { start, cwd } = skipVpOptions(values, index + 1, directory);
+        if (values[start] === 'check' && !values.includes('--no-fmt', start)) {
+          command = { tool: 'oxfmt', index: start + 1, cwd };
+        }
+      }
+      if (command?.tool === 'oxfmt') {
+        const { cwd } = command;
+        return cwd === undefined || !path.relative(cwd, directory).startsWith('..');
+      }
+      return value !== script && /\s/.test(value) && runsOxfmt(value, directory);
+    }),
+  );
+}
+
 interface SelectedOxcConfig {
   file: string;
   /** The range of the path in the script. */
@@ -3401,6 +3069,73 @@ export function findSelectedOxcConfigs(
       return { file: path.resolve(commandCwd, value.replaceAll('\\', '/')), start, end };
     });
   });
+}
+
+/**
+ * Make the `-c` and `--config` arguments of a script that name the file `from` name `to`, a file in
+ * the same directory. A command whose directory is not clear does not change.
+ */
+export function replaceConfigInScript(
+  script: string,
+  directory: string,
+  from: string,
+  to: string,
+): string {
+  const oldName = path.basename(from);
+  if (!script.includes(oldName)) {
+    return script;
+  }
+  let result = '';
+  let copied = 0;
+  for (const { values, tokens, cwd } of readScriptCommands(script, directory)) {
+    if (!tokens && script.includes('\\')) {
+      // The fallback parser does not support escaped quotes.
+      return script;
+    }
+    const commandCwd = configDirectory(values, cwd);
+    const configArgs = new Map(findConfigArgs(values).map(({ index, value }) => [index, value]));
+    for (const [index, value] of values.entries()) {
+      // The fallback parser has no ranges, but it keeps the order of the source.
+      const start = tokens?.[index].start ?? script.indexOf(value, copied);
+      if (start === -1) {
+        continue;
+      }
+      const end = tokens?.[index].end ?? start + value.length;
+      const text = script.slice(start, end);
+      const config = configArgs.get(index)?.replaceAll('\\', '/');
+      let updated = text;
+      if (commandCwd !== undefined && /\s/.test(value) && value !== script) {
+        // A quoted command, such as an argument of `concurrently`.
+        updated = text.replace(value, () => replaceConfigInScript(value, commandCwd, from, to));
+      } else if (commandCwd !== undefined && config && path.resolve(commandCwd, config) === from) {
+        const position = text.lastIndexOf(oldName);
+        if (position !== -1) {
+          updated =
+            text.slice(0, position) + path.basename(to) + text.slice(position + oldName.length);
+        }
+      }
+      result += script.slice(copied, start) + updated;
+      copied = end;
+    }
+  }
+  return result + script.slice(copied);
+}
+
+/** The directory from which a command resolves its config path, or `undefined` if it is not clear. */
+function configDirectory(
+  values: ReadonlyArray<string>,
+  cwd: string | undefined,
+): string | undefined {
+  const runner = skipCommandRunners(values, 0, cwd);
+  const name = normalizeCommandName(values[runner.start] ?? '');
+  const isVp = name === 'vp';
+  const command = isVp ? skipVpOptions(values, runner.start + 1, runner.cwd) : runner;
+  // A script runner can forward the argument to another package. Vitest resolves it from `--root`.
+  return SCRIPT_RUNNER_NAMES.some((runnerName) => runnerName === name) ||
+    (isVp && values[command.start] === 'run') ||
+    values.slice(command.start).some((value) => /^(?:--root|-r)(?:=|$)/.test(value))
+    ? undefined
+    : command.cwd;
 }
 
 const MAX_OXLINT_EXTENDS_DEPTH = 32;
@@ -4135,182 +3870,6 @@ function collectPackageCommandStrings(pkg: JsonObject): Array<string> {
   return commands;
 }
 
-function getStaticCommandValue(
-  node: JsonValue | undefined,
-  stringBindings: ReadonlyMap<string, string>,
-): string | undefined {
-  const direct = getStaticStringValue(node, stringBindings);
-  if (direct !== undefined) {
-    return direct;
-  }
-  const unwrapped = unwrapStaticExpression(node);
-  if (
-    !isObjectValue(unwrapped) ||
-    unwrapped.type !== 'ArrayExpression' ||
-    !Array.isArray(unwrapped.elements)
-  ) {
-    return undefined;
-  }
-  const parts: Array<string> = [];
-  for (const element of unwrapped.elements) {
-    const value = getStaticStringValue(element, stringBindings);
-    if (value === undefined) {
-      return undefined;
-    }
-    parts.push(value);
-  }
-  return parts.length > 0 ? parts.join(' && ') : undefined;
-}
-
-function findObjectExpressionPropValue(obj: JsonObject, key: string): JsonValue | undefined {
-  if (!Array.isArray(obj.properties)) {
-    return undefined;
-  }
-  for (const prop of obj.properties) {
-    if (isObjectValue(prop) && prop.type === 'Property' && getStaticPropertyKeyName(prop) === key) {
-      return prop.value;
-    }
-  }
-  return undefined;
-}
-
-function extractViteConfigTasks(
-  viteConfigPath: string,
-  dir: string,
-): Map<string, WorkspaceTaskInfo> {
-  const tasks = new Map<string, WorkspaceTaskInfo>();
-  let source: string;
-  try {
-    source = fs.readFileSync(viteConfigPath, 'utf8');
-  } catch {
-    return tasks;
-  }
-  if (!source.includes('tasks')) {
-    return tasks;
-  }
-  let astNode: JsonValue | undefined;
-  try {
-    const analysis = parseJsonValue(analyzeMigrationSource(viteConfigPath, source));
-    astNode =
-      isObjectValue(analysis) && isObjectValue(analysis.ast) ? analysis.ast.node : undefined;
-  } catch {
-    return tasks;
-  }
-  const stringBindings = collectStaticStringBindings(astNode);
-  const objectBindings = new Map<string, JsonObject>();
-  const duplicateObjects = new Set<string>();
-  const collectObjectBindings = (node: JsonValue | undefined): void => {
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        collectObjectBindings(item);
-      }
-      return;
-    }
-    if (!isObjectValue(node)) {
-      return;
-    }
-    if (
-      node.type === 'VariableDeclarator' &&
-      isObjectValue(node.id) &&
-      node.id.type === 'Identifier' &&
-      typeof node.id.name === 'string'
-    ) {
-      const name = node.id.name;
-      const init = unwrapStaticExpression(node.init);
-      if (isObjectValue(init) && init.type === 'ObjectExpression') {
-        if (objectBindings.has(name) || duplicateObjects.has(name)) {
-          objectBindings.delete(name);
-          duplicateObjects.add(name);
-        } else {
-          objectBindings.set(name, init);
-        }
-      }
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'raw') {
-        continue;
-      }
-      collectObjectBindings(value);
-    }
-  };
-  collectObjectBindings(astNode);
-
-  const resolveObjectExpr = (node: JsonValue | undefined): JsonObject | undefined => {
-    const unwrapped = unwrapStaticExpression(node);
-    if (!isObjectValue(unwrapped)) {
-      return undefined;
-    }
-    if (unwrapped.type === 'ObjectExpression') {
-      return unwrapped;
-    }
-    if (unwrapped.type === 'Identifier' && typeof unwrapped.name === 'string') {
-      return objectBindings.get(unwrapped.name);
-    }
-    return undefined;
-  };
-
-  const visit = (node: JsonValue | undefined): void => {
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        visit(item);
-      }
-      return;
-    }
-    if (!isObjectValue(node)) {
-      return;
-    }
-    if (node.type === 'ObjectExpression') {
-      const runObj = resolveObjectExpr(findObjectExpressionPropValue(node, 'run'));
-      const tasksObj = runObj
-        ? resolveObjectExpr(findObjectExpressionPropValue(runObj, 'tasks'))
-        : undefined;
-      if (tasksObj && Array.isArray(tasksObj.properties)) {
-        for (const prop of tasksObj.properties) {
-          if (!isObjectValue(prop) || prop.type !== 'Property') {
-            continue;
-          }
-          const taskName = getStaticPropertyKeyName(prop);
-          if (!taskName) {
-            continue;
-          }
-          const directCommand = getStaticCommandValue(prop.value, stringBindings);
-          if (directCommand !== undefined) {
-            tasks.set(taskName, { command: directCommand });
-            continue;
-          }
-          const taskObj = resolveObjectExpr(prop.value);
-          if (!taskObj) {
-            continue;
-          }
-          const command = getStaticCommandValue(
-            findObjectExpressionPropValue(taskObj, 'command'),
-            stringBindings,
-          );
-          if (command === undefined) {
-            continue;
-          }
-          const cwdStr = getStaticStringValue(
-            findObjectExpressionPropValue(taskObj, 'cwd'),
-            stringBindings,
-          );
-          const cwd =
-            cwdStr !== undefined ? path.resolve(dir, cwdStr.replaceAll('\\', '/')) : undefined;
-          tasks.set(taskName, cwd !== undefined ? { command, cwd } : { command });
-        }
-      }
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'raw') {
-        continue;
-      }
-      visit(value);
-    }
-  };
-
-  visit(astNode);
-  return tasks;
-}
-
 function buildWorkspaceScriptContext(
   workspaceDirs: ReadonlyArray<string>,
   workspaceRootDir: string,
@@ -4332,7 +3891,7 @@ function buildWorkspaceScriptContext(
   };
 
   for (const pkg of context?.packages ?? []) {
-    if (pkg.name.length > 0) {
+    if (pkg.name) {
       registerPackageDir(pkg.name, safeRealpath(path.join(workspaceRootDir, pkg.path)));
     }
   }
@@ -4362,7 +3921,11 @@ function buildWorkspaceScriptContext(
       if (!fs.existsSync(configPath)) {
         continue;
       }
-      const extracted = extractViteConfigTasks(configPath, dir);
+      const extracted = new Map(
+        readViteConfigTasks(configPath, dir).flatMap(({ name, ...task }) =>
+          name ? [[name, task] as const] : [],
+        ),
+      );
       if (extracted.size > 0) {
         const existing = tasksByDir.get(realDir);
         if (existing) {
@@ -4736,7 +4299,7 @@ function inspectExistingOxcConfigPreserve(
 ): ExistingOxcConfigPreserveDetails | undefined {
   // Check live imports, require(), `new URL()`, workspace Vite configs,
   // package scripts, lint-staged configs, and git hooks passing `-c`/`--config`
-  // before `hasConfigKey` so standalone configs are never deleted while still
+  // before `hasConfigBlock` so standalone configs are never deleted while still
   // actively referenced.
   const fullJsonConfigPath = path.join(projectPath, jsonConfig);
   const targetRealPath = safeRealpath(fullJsonConfigPath);
@@ -4843,7 +4406,7 @@ function inspectExistingOxcConfigPreserve(
       reference: { kind: 'hook', filePath: referencingHook },
     };
   }
-  if (!fullViteConfigPath || !hasConfigKey(fullViteConfigPath, configKey)) {
+  if (!fullViteConfigPath || !hasConfigBlock(fullViteConfigPath, configKey)) {
     return undefined;
   }
   const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
@@ -5037,6 +4600,32 @@ export function walkAstNodes(
       walkAstNodes(value, node, visit);
     }
   }
+}
+
+/**
+ * The values of the string and template literals in a JS or TS file, which can be commands.
+ * Comments, imports, and property names do not count.
+ */
+export function readStringValues(file: string, source: string): Array<string> {
+  const values: Array<string> = [];
+  let program: Node;
+  try {
+    ({ program } = parseSource(file, source));
+  } catch {
+    return values;
+  }
+  walkAstNodes(program, undefined, (node, parent) => {
+    if (node.type === 'TemplateLiteral') {
+      values.push(node.quasis.map(({ value }) => value.cooked ?? value.raw).join('${}'));
+    } else if (
+      isString(node) &&
+      !(parent && 'source' in parent && parent.source === node) &&
+      !(parent?.type === 'Property' && parent.key === node)
+    ) {
+      values.push(node.value);
+    }
+  });
+  return values;
 }
 
 function collectFunctionOwnReturnStatements(
@@ -5787,9 +5376,7 @@ export function mergeTsdownConfigFile(
       deferJsonRemoval,
       preserveExisting,
     );
-    return preserveExisting || deferJsonRemoval
-      ? merged
-      : createdViteConfig || !fs.existsSync(fullTsdownConfigPath);
+    return merged || (createdViteConfig && !preserveExisting && !deferJsonRemoval);
   }
 
   // For TS/JS files, import the config file
@@ -5797,7 +5384,7 @@ export function mergeTsdownConfigFile(
   // Do not prepend a second `pack` key when the config is already wired under
   // a different local import name. If a pack config exists but does not import
   // this tsdown config, leave both files untouched and keep the manual follow-up.
-  if (hasConfigKey(fullViteConfigPath, 'pack')) {
+  if (hasConfigBlock(fullViteConfigPath, 'pack')) {
     const viteConfigContent = fs.readFileSync(fullViteConfigPath, 'utf8');
     const runtimeImportPath = tsdownRelativePath
       .replace(/\.mts$/, '.mjs')
@@ -5818,6 +5405,7 @@ export function mergeTsdownConfigFile(
   }
 
   const result = mergeTsdownConfig(fullViteConfigPath, tsdownRelativePath);
+  const content = placeMergedBlock(fullViteConfigPath, result.content, 'pack');
   // Native `mergeTsdownConfig` prepends the import even when the config's export
   // shape is not recognized (e.g. `const options = ...; export default options;`).
   // On the preserveExisting path (which gates script/dep rewrites on this return
@@ -5825,9 +5413,10 @@ export function mergeTsdownConfigFile(
   const wiredPackConfig =
     result.updated &&
     (!preserveExisting ||
-      exportedConfigGuaranteesPack(fullViteConfigPath, result.content, 'tsdownConfig'));
+      exportedConfigGuaranteesPack(fullViteConfigPath, content, 'tsdownConfig'));
   if (wiredPackConfig) {
-    fs.writeFileSync(fullViteConfigPath, result.content);
+    fs.writeFileSync(fullViteConfigPath, content);
+    warnSpread(fullViteConfigPath, 'pack', report);
     if (report) {
       report.tsdownImportCount++;
     }
@@ -5964,6 +5553,58 @@ function pendingOxlintMigrationMarker(filename: string): string {
   return `// vp migrate: pending ${encodeURIComponent(path.basename(filename))}.`;
 }
 
+/** Whether each later run of the migration tries to merge this Oxlint config. */
+export function hasPendingOxlintMarker(viteConfigPath: string, oxlintConfig: string): boolean {
+  return fs
+    .readFileSync(viteConfigPath, 'utf8')
+    .split(/\r?\n/)
+    .includes(pendingOxlintMigrationMarker(oxlintConfig));
+}
+
+/**
+ * Whether migration can move the JSON config into the Vite config. This changes no file.
+ * `oxlintConfigs` tells which Oxlint configs other packages extend, because those become modules.
+ */
+export function canMergeOxcConfig(
+  projectPath: string,
+  configKey: 'lint' | 'fmt',
+  jsonConfig: string,
+  workspaceRoot: string,
+  oxlintConfigs: PreparedOxlintConfigs,
+): boolean {
+  const { viteConfig } = detectConfigs(projectPath);
+  const viteConfigPath = path.join(projectPath, viteConfig ?? 'vite.config.ts');
+  const jsonConfigPath = path.join(projectPath, jsonConfig);
+  try {
+    if (!parseConfigObject(`(${fs.readFileSync(jsonConfigPath, 'utf8')}\n)`)) {
+      return false;
+    }
+    if (configKey === 'lint') {
+      const migration = oxlintConfigs.configs.get(jsonConfigPath);
+      if (!migration || migration instanceof Error) {
+        return false;
+      }
+      const { file } = migration;
+      if (file.shared || file.extends.length > 0) {
+        if (viteConfig && hasConfigBlock(viteConfigPath, 'lint')) {
+          return false;
+        }
+        prepareOxlintConfigModules(file, file.config, viteConfigPath, workspaceRoot, () => {});
+      }
+    }
+    if (!viteConfig) {
+      return true;
+    }
+    const hasBlock = hasConfigBlock(viteConfigPath, configKey);
+    return (
+      (!hasBlock || !!readInjectedDefaults(viteConfigPath, configKey)) &&
+      canAddConfigBlock(viteConfigPath, configKey, hasBlock)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Resume partial migrations without applying lint setup to other existing Vite+ projects. */
 export function retryPreservedOxlintConfigs(
   workspaceRoot: string,
@@ -5984,7 +5625,7 @@ export function retryPreservedOxlintConfigs(
     const existingViteConfig = configs.viteConfig && path.join(projectPath, configs.viteConfig);
     const source = existingViteConfig ? fs.readFileSync(existingViteConfig, 'utf8') : '';
     const lines = source.split(/\r?\n/);
-    if (existingViteConfig && hasConfigKey(existingViteConfig, 'lint')) {
+    if (existingViteConfig && hasConfigBlock(existingViteConfig, 'lint')) {
       if (!(migration instanceof Error)) {
         const marker = oxlintMigrationMarker(filename, migration.file, workspaceRoot);
         migration.migrated = lines.includes(marker);
@@ -6012,14 +5653,10 @@ export function retryPreservedOxlintConfigs(
     );
     updated ||= !(migration instanceof Error) && migration.migrated === true;
   }
-  const removed = cleanUpMergedOxcConfigs(
-    workspaceRoot,
-    packages,
-    merged,
-    report,
+  const removed = cleanUpMergedOxcConfigs(workspaceRoot, packages, merged, report, {
     prepared,
     mergedBefore,
-  );
+  });
   return removed || updated;
 }
 
@@ -6102,7 +5739,7 @@ function mergeOxlintConfigFile(
     };
   }
   // Never discard an inheritance tree when a lint block already exists.
-  if (oxlintJson.extends?.length && hasConfigKey(path.join(projectPath, viteConfig), 'lint')) {
+  if (oxlintJson.extends?.length && hasConfigBlock(path.join(projectPath, viteConfig), 'lint')) {
     recordPendingMigration();
     warnMigration(
       `Preserved ${displayRelative(fullOxlintPath)} because ${viteConfig} already has a lint config. Merge its inherited rules manually.`,
@@ -6480,7 +6117,7 @@ function injectConfigDefaults(
     report,
   }: { configs?: ConfigFiles; tempFileName?: string; silent: boolean; report?: MigrationReport },
 ): string | undefined {
-  if (configs.viteConfig && hasConfigKey(path.join(projectPath, configs.viteConfig), configKey)) {
+  if (configs.viteConfig && hasConfigBlock(path.join(projectPath, configs.viteConfig), configKey)) {
     return undefined;
   }
 
@@ -6578,15 +6215,36 @@ export function readInjectedDefaults(
   viteConfigPath: string,
   configKey: string,
 ): { ignorePatterns: Array<string> } | undefined {
-  if (configKey !== 'fmt' && configKey !== 'lint') {
+  // The block of a returned variable replaces the defaults.
+  if ((configKey !== 'fmt' && configKey !== 'lint') || returnsBlock(viteConfigPath, configKey)) {
     return undefined;
   }
   const value = existingConfigValue(viteConfigPath, configKey);
-  if (!value) {
-    return undefined;
+  return value && parseInjectedDefaults(viteConfigPath, value.source, value.start, configKey);
+}
+
+/**
+ * Whether each `configKey` value has only Vite+ defaults. A config that returns different objects
+ * has one value in each.
+ */
+export function hasOnlyInjectedDefaults(viteConfigPath: string, configKey: ToolKey): boolean {
+  if (returnsBlock(viteConfigPath, configKey)) {
+    return false;
   }
+  const existing = existingConfigValues(viteConfigPath, configKey);
+  return !!existing?.values.every(({ start }) =>
+    parseInjectedDefaults(viteConfigPath, existing.source, start, configKey),
+  );
+}
+
+function parseInjectedDefaults(
+  viteConfigPath: string,
+  source: string,
+  start: number,
+  configKey: ToolKey,
+): { ignorePatterns: Array<string> } | undefined {
   try {
-    const existing = findInjectedBlock(viteConfigPath, value.source, value.start);
+    const existing = findInjectedBlock(viteConfigPath, source, start);
     if (!existing) {
       return undefined;
     }
@@ -6829,6 +6487,30 @@ export function mergeConfigExpression(
   }
 }
 
+/** Whether a block can be added to a Vite config, or replaced in it. This does not change it. */
+export function canAddConfigBlock(
+  viteConfigPath: string,
+  configKey: string,
+  replace = false,
+): boolean {
+  try {
+    const { updated, content } = mergeConfigExpression(
+      path.dirname(viteConfigPath),
+      viteConfigPath,
+      '{}',
+      configKey,
+      { replace },
+    );
+    if (updated) {
+      // The merge matches text, and its result can have a syntax error.
+      parseSource(viteConfigPath, content);
+    }
+    return updated;
+  } catch {
+    return false;
+  }
+}
+
 function mergeAndRemoveJsonConfig(
   projectPath: string,
   viteConfigPath: string,
@@ -6853,7 +6535,7 @@ function mergeAndRemoveJsonConfig(
   // create-fate's vite.config.ts + .oxfmtrc.jsonc) ends up with two of them.
   // AST-based check ignores comments, string-literal occurrences, and nested
   // keys (e.g. `plugins: [{ fmt: ... }]`).
-  const keyExists = hasConfigKey(fullViteConfigPath, configKey);
+  const keyExists = hasConfigBlock(fullViteConfigPath, configKey);
   // A block of injected defaults is not a second copy of the JSON config. The
   // first `vp migrate` writes one even when ESLint stays, so a later `--full`
   // run must replace it with the converted config instead. Prettier takes the
@@ -6861,6 +6543,13 @@ function mergeAndRemoveJsonConfig(
   const defaults = keyExists ? readInjectedDefaults(fullViteConfigPath, configKey) : undefined;
   if (keyExists && !defaults) {
     const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
+    if (
+      configKey === 'pack' &&
+      hasMergedConfigMarker(viteConfigSource, fullJsonConfigPath, projectPath)
+    ) {
+      // The caller that preserves other blocks asks whether the Vite config has these settings.
+      return preserveExisting;
+    }
     const imports = tryConfigImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`]);
     // This run converted the JSON from ESLint and already removed the ESLint
     // config, so the JSON is the only copy of those rules. The pending marker
@@ -6891,6 +6580,11 @@ function mergeAndRemoveJsonConfig(
         `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
         report,
       );
+      return false;
+    }
+    // `vp fmt --migrate` can have merged this file and kept it.
+    if (configKey === 'fmt' && followsSpread(fullViteConfigPath, configKey)) {
+      warnSpread(fullViteConfigPath, configKey, report, fullJsonConfigPath);
       return false;
     }
     if (!deferRemoval) {
@@ -6935,7 +6629,7 @@ function mergeAndRemoveJsonConfig(
     return false;
   }
 
-  let content = result.content;
+  let content = placeMergedBlock(fullViteConfigPath, result.content, configKey);
   try {
     if (configKey === 'lint') {
       const pendingMarker = pendingOxlintMigrationMarker(jsonConfigPath);
@@ -6985,7 +6679,15 @@ function mergeAndRemoveJsonConfig(
       }
     }
     fs.writeFileSync(fullViteConfigPath, content);
-    if (!deferRemoval) {
+    const keepsJsonConfig = followsSpread(fullViteConfigPath, configKey);
+    if (keepsJsonConfig && configKey === 'pack') {
+      // Later runs must not merge the file again.
+      const marker = mergedConfigMarker(fullJsonConfigPath, projectPath);
+      content = prependConfigLines(fullViteConfigPath, content, [marker]);
+      fs.writeFileSync(fullViteConfigPath, content);
+    }
+    // The caller of a deferred removal does the same check.
+    if (!deferRemoval && !keepsJsonConfig) {
       fs.unlinkSync(fullJsonConfigPath);
     }
   } catch (error) {
@@ -6999,6 +6701,7 @@ function mergeAndRemoveJsonConfig(
     module.file.modulePath = filename;
   }
   merged?.set(fullJsonConfigPath, fullViteConfigPath);
+  warnSpread(fullViteConfigPath, configKey, report, fullJsonConfigPath);
   if (report) {
     report.mergedConfigCount++;
   }
@@ -7013,12 +6716,15 @@ function mergeAndRemoveJsonConfig(
 /**
  * Merge a staged config object into vite.config.ts as `staged: { ... }`.
  * Writes the config to a temp JSON file, calls mergeJsonConfig NAPI, then cleans up.
+ * `isDefault` is `true` for the Vite+ rules, which must not replace the rules of a shared config.
+ * `filename` is the file of the rules, which stays if a spread can also set `staged`.
  */
 export function mergeStagedConfigToViteConfig(
   projectPath: string,
   stagedConfig: JsonObject,
   silent = false,
   report?: MigrationReport,
+  { isDefault = false, filename }: { isDefault?: boolean; filename?: string } = {},
 ): boolean {
   const configs = detectConfigs(projectPath);
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
@@ -7036,7 +6742,20 @@ export function mergeStagedConfigToViteConfig(
   }
 
   if (result.updated) {
-    fs.writeFileSync(fullViteConfigPath, result.content);
+    if (isDefault) {
+      fs.writeFileSync(fullViteConfigPath, result.content);
+    } else {
+      fs.writeFileSync(
+        fullViteConfigPath,
+        placeMergedBlock(fullViteConfigPath, result.content, 'staged'),
+      );
+      warnSpread(
+        fullViteConfigPath,
+        'staged',
+        report,
+        filename && path.join(projectPath, filename),
+      );
+    }
     rewriteViteConfigArgs(projectPath, report);
     if (report) {
       report.mergedStagedConfigCount++;
@@ -7066,7 +6785,61 @@ export function hasStagedConfigInViteConfig(projectPath: string): boolean {
   if (!configs.viteConfig) {
     return false;
   }
-  return hasConfigKey(path.join(projectPath, configs.viteConfig), 'staged');
+  return hasConfigBlock(path.join(projectPath, configs.viteConfig), 'staged');
+}
+
+/**
+ * Return the Vite config if it sets `staged` to a value that is not written in place, such as a
+ * variable, a call, or a condition. Such a value can be `undefined`, and then `vp staged` fails.
+ */
+export function findUncertainStagedConfig(projectPath: string): string | undefined {
+  const { viteConfig } = detectConfigs(projectPath);
+  if (!viteConfig || !hasStagedConfigInViteConfig(projectPath)) {
+    return undefined;
+  }
+  const viteConfigPath = path.join(projectPath, viteConfig);
+  let isUncertain = false;
+  try {
+    const editor = new SourceEditor(viteConfigPath, fs.readFileSync(viteConfigPath, 'utf8'));
+    editor.visit({
+      Property(property) {
+        if (propertyName(property.key) === 'staged' && isConfigProperty(editor, property)) {
+          isUncertain ||= !hasStagedRules(unwrapTypeExpression(property.value));
+        }
+      },
+    });
+  } catch {
+    // The config may use syntax the static parser does not support.
+  }
+  return isUncertain ? viteConfig : undefined;
+}
+
+function hasStagedRules(value: Node): boolean {
+  return value.type === 'ObjectExpression'
+    ? value.properties.length > 0
+    : value.type === 'ArrowFunctionExpression' || value.type === 'FunctionExpression';
+}
+
+/** Whether the property belongs to an exported object or one that `defineConfig` gets or returns. */
+function isConfigProperty(editor: SourceEditor, property: Node): boolean {
+  let node = editor.parent(property);
+  while (node) {
+    switch (node.type) {
+      case 'ExportDefaultDeclaration':
+        return true;
+      case 'CallExpression':
+        return node.callee.type === 'Identifier' && node.callee.name === 'defineConfig';
+      // The object is a part of another value, such as a plugin.
+      case 'Property':
+      case 'ArrayExpression':
+      case 'SpreadElement':
+      case 'VariableDeclarator':
+        return false;
+      default:
+        node = editor.parent(node);
+    }
+  }
+  return false;
 }
 
 /**
@@ -7256,19 +7029,26 @@ export function rewriteAllImports(
     manualWarnings?: Array<string>;
   } = {},
 ): boolean {
+  const declarationPlan = planVitestDeclarations(projectPath, options);
   const result = rewriteImportsInDirectory(
     projectPath,
     options.preserveNuxtVitestImports ?? true,
     options.oxlintOwnerDirs ?? [],
     options.importRuleConfig,
     options.projectPaths,
+    declarationPlan.kept,
   );
   const modified = result.modifiedFiles.length;
   const preserved = result.preservedVitestFiles.length;
   const errors = result.errors.length;
 
-  for (const { path: filePath, message } of result.warnings) {
-    const warning = `${displayRelative(filePath)}: ${message}`;
+  const warnings = [
+    ...declarationPlan.warnings,
+    ...result.warnings.map(
+      ({ path: filePath, message }) => `${displayRelative(filePath)}: ${message}`,
+    ),
+  ];
+  for (const warning of warnings) {
     if (options.manualWarnings) {
       options.manualWarnings.push(warning);
     } else {

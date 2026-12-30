@@ -2,8 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
-import { vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { applyToolInitConfigToViteConfig, inspectInitCommand } from '../init-config.ts';
 
@@ -76,6 +75,26 @@ describe('applyToolInitConfigToViteConfig', () => {
     expect(content).toContain('typeAware');
     expect(content).toContain('typeCheck');
     expect(fs.existsSync(path.join(projectPath, '.oxlintrc.json'))).toBe(false);
+  });
+
+  it('imports vite-plus if the workspace root declares it but it is not installed', async () => {
+    const root = createTempDir();
+    fs.rmSync(path.join(root, 'node_modules'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'package.json'),
+      '{"type":"module","devDependencies":{"vite-plus":"latest"}}',
+    );
+    const projectPath = path.join(root, 'packages/app');
+    fs.mkdirSync(projectPath, { recursive: true });
+    fs.writeFileSync(path.join(projectPath, 'package.json'), '{"type":"module"}');
+    const inspection = inspectInitCommand('lint', ['--init'], projectPath);
+    fs.writeFileSync(path.join(projectPath, '.oxlintrc.json'), '{}');
+
+    await applyToolInitConfigToViteConfig(inspection);
+
+    const content = fs.readFileSync(path.join(projectPath, 'vite.config.ts'), 'utf8');
+    expect(content).toContain('import { defineConfig } from');
+    expect(content).toContain('vite-plus/oxlint-plugin');
   });
 
   it('auto-fixes tsconfig baseUrl before writing type-aware lint defaults', async () => {
@@ -235,6 +254,60 @@ export default defineConfig({
     expect(content).toContain('semi');
     expect(fs.existsSync(path.join(projectPath, '.oxfmtrc.json'))).toBe(false);
   });
+
+  it.each([
+    { flag: '--migrate=prettier', order: ['...shared', 'fmt:'], keeps: true },
+    { flag: '--init', order: ['fmt:', '...shared'], keeps: false },
+  ])('puts the fmt config of $flag in a config with a spread', async ({ flag, order, keeps }) => {
+    const projectPath = createTempDir();
+    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+    fs.writeFileSync(
+      viteConfigPath,
+      "import { shared } from './shared.ts';\nexport default { ...shared };\n",
+    );
+    // `vp fmt` loads the config.
+    fs.writeFileSync(path.join(projectPath, 'shared.ts'), 'export const shared = {};\n');
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const inspection = inspectInitCommand('fmt', [flag], projectPath);
+    fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), '{ "semi": false }\n');
+
+    await applyToolInitConfigToViteConfig(inspection);
+
+    expect(fs.readFileSync(viteConfigPath, 'utf8').match(/\.\.\.shared|fmt:/g)).toEqual(order);
+    expect(fs.existsSync(path.join(projectPath, '.oxfmtrc.json'))).toBe(keeps);
+    expect(warn.mock.calls.map(([, message]) => String(message))).toEqual(
+      keeps
+        ? [
+            'A spread in vite.config.ts can also set `fmt`. Check that the `fmt` block has the settings you need, then delete .oxfmtrc.json if nothing else uses it.',
+          ]
+        : [],
+    );
+    warn.mockRestore();
+  });
+
+  it.each(['--migrate=prettier', '--init'])(
+    'keeps the fmt block of a returned variable with %s',
+    async (flag) => {
+      const projectPath = createTempDir();
+      const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+      const viteConfig = `import { defineConfig } from 'vite-plus';
+
+export default defineConfig(() => {
+  const config = { fmt: { semi: true } };
+  return config;
+});
+`;
+      fs.writeFileSync(viteConfigPath, viteConfig);
+      const inspection = inspectInitCommand('fmt', [flag], projectPath);
+      fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), '{ "semi": false }\n');
+
+      const result = await applyToolInitConfigToViteConfig(inspection);
+
+      expect(result.action).toBe('skipped-existing');
+      expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+      expect(fs.existsSync(path.join(projectPath, '.oxfmtrc.json'))).toBe(false);
+    },
+  );
 
   it('treats format as a fmt init alias when merging generated config', async () => {
     const projectPath = createTempDir();

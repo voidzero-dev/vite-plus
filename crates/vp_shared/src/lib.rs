@@ -18,6 +18,7 @@ mod interactivity;
 mod json_edit;
 #[cfg(feature = "local-vite-plus")]
 mod local_vite_plus;
+mod optional_note;
 pub mod output;
 mod package_json;
 mod path_env;
@@ -43,23 +44,24 @@ pub use http::{
     shared_http_client_without_redirects, shared_tls_settings,
 };
 #[cfg(unix)]
-pub use interactivity::is_background_job;
+pub use interactivity::{is_background_job, leads_foreground_job};
 pub use interactivity::{
-    is_ci_environment, is_interactive_terminal, is_stderr_terminal, is_stdin_terminal,
-    is_stdout_terminal,
+    is_ci_environment, is_git_commit_hook, is_interactive_terminal, is_stderr_terminal,
+    is_stdin_terminal, is_stdout_terminal,
 };
 pub use json_edit::{JsonStyle, edit_json_object, insert_after};
 #[cfg(feature = "local-vite-plus")]
 pub use local_vite_plus::{
     resolve_local_vite_plus, resolve_local_vite_plus_package_dir, vite_plus_cli_entry,
 };
+pub use optional_note::{OptionalNote, requests_quiet_output};
 pub use package_json::{
     DevEngineDependency, DevEngineField, DevEngines, Engines, OnFail, PackageJson, dev_engine_entry,
 };
 pub use path_env::{
     PrependOptions, ToolPathEnv, ensure_windows_pathext, prepend_tools_to_path_env,
 };
-pub use process::{exit_code_from_status, is_running_script};
+pub use process::exit_code_from_status;
 pub use stdio::ensure_blocking_stdio;
 pub use tls::ensure_tls_provider;
 pub use tracing::init_tracing;

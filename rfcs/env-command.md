@@ -1060,6 +1060,34 @@ All vp commands and shims will always use Vite+ managed Node.js.
 - Users managing Node.js via other tools (mise, nvm, fnm, etc.)
 - When debugging version-related issues by comparing system vs managed Node.js
 
+### Commands under `VP_ENV_FORBIDDEN=1`
+
+`VP_ENV_FORBIDDEN=1` stops Vite+ from managing Node.js and package managers. A
+`vp env` command that only applies to managed tools exits with code 1 before it
+changes a setting, a project file, or an install. The value must be `1`.
+
+| Command                | Rejected                                       | Still runs                                                        |
+| ---------------------- | ---------------------------------------------- | ----------------------------------------------------------------- |
+| `use`                  | With or without a version                      | `--unset`                                                         |
+| `default`              | With a version                                 | Without a version, with a component name, `--unset`, and `system` |
+| `pin`                  | With a version                                 | Without a version, and `--unpin`                                  |
+| `exec`                 | With `--node`, `--npm`, or `--package-manager` | Without these flags, for shim tools                               |
+| `install`, `uninstall` | Always                                         |                                                                   |
+| `clean`                | Always                                         |                                                                   |
+| `list-remote`          | Always                                         |                                                                   |
+| `on`                   | Always                                         |                                                                   |
+
+- **`--no-install`**: The flag does not change the result for `use`, `default`,
+  and `pin`. These commands select a version that Vite+ cannot provide.
+- **`clean` and `uninstall`**: To remove old managed versions, run the command
+  without the variable. In a POSIX shell, `VP_ENV_FORBIDDEN= vp env clean` sets
+  it to an empty value for one command.
+
+```bash
+$ VP_ENV_FORBIDDEN=1 vp env use 22
+error: VP_ENV_FORBIDDEN=1: Vite+ does not manage Node.js or package managers, so `vp env use` is not available. Use the tools on PATH, or unset VP_ENV_FORBIDDEN
+```
+
 ### Which Command
 
 Shows the path to the tool binary that would be executed. The first line is always the bare path (pipe-friendly, copy-pastable).
@@ -1781,7 +1809,8 @@ The `vp env clean` command reclaims space used by managed runtime and package-ma
 ### Behavior
 
 - Preserves the Node.js version currently resolved for the working directory.
-- Preserves the configured global default Node.js version, when one is set. The default `system` names no version, so the command preserves the versions that global packages and the JavaScript of the global CLI run on.
+- Preserves the configured global default Node.js version, when one is set. The default `system` names no version, so the command preserves the version that the JavaScript of the global CLI runs on.
+- Preserves the Node.js versions that packages from `vp install -g` run on, and the versions that contain packages from `npm install -g`.
 - Does not look for the latest LTS when the default `system` selects a system Node.js.
 - Removes other managed Node.js versions and abandoned downloads.
 - Keeps the configured default for each package manager and the versions selected by `vp` and its shims. These versions can differ. If Vite+ cannot resolve them, it skips that package manager.

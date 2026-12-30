@@ -22,6 +22,14 @@ pub fn is_ci_environment() -> bool {
     CI_ENV_VARS.iter().any(|key| std::env::var_os(key).is_some())
 }
 
+/// Whether a git commit hook runs this process. Git sets `GIT_INDEX_FILE` for pre-commit,
+/// prepare-commit-msg, and commit-msg hooks. A hook written for the shell inherits the
+/// terminal, so the terminal checks do not find it.
+#[must_use]
+pub fn is_git_commit_hook() -> bool {
+    std::env::var_os("GIT_INDEX_FILE").is_some()
+}
+
 /// Memoized `stdout` terminal check; the fd's TTY-ness cannot change
 /// within a process.
 #[expect(clippy::disallowed_methods, reason = "the memoizing wrapper itself")]
@@ -51,6 +59,16 @@ pub fn is_background_job(fd: std::os::fd::RawFd) -> bool {
     // SAFETY: both calls only read process state and are async-signal-safe.
     let (foreground, own) = unsafe { (libc::tcgetpgrp(fd), libc::getpgrp()) };
     foreground != -1 && foreground != own
+}
+
+/// Whether a shell with job control started this process as the foreground job. This is false
+/// in a background job, and when a script or another program started this process.
+#[cfg(unix)]
+#[must_use]
+pub fn leads_foreground_job(fd: std::os::fd::RawFd) -> bool {
+    use nix::libc;
+    // SAFETY: both calls only read process state.
+    unsafe { libc::tcgetpgrp(fd) == libc::getpid() }
 }
 
 /// True when vp can show interactive prompts: stdin and stdout are terminals,

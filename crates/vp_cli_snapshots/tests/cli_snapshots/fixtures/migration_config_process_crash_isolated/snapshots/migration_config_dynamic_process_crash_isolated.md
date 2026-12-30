@@ -31,6 +31,9 @@ VITE+ - The Unified Toolchain for the Web
 • Package manager settings configured
 ! Warnings:
   - Could not load lint configuration in an isolated process. Skipped Vite/Vitest import rewrites; fix the config and re-run `vp migrate`.
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file unit.test.ts`

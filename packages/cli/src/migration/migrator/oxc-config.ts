@@ -11,7 +11,7 @@ import type {
 } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
-import { hasConfigKey, parseLiteralCommands, ResolverFactory } from '../../../binding/index.js';
+import { parseLiteralCommands, ResolverFactory } from '../../../binding/index.js';
 import {
   createDefaultVitePlusLintConfig,
   VITE_PLUS_OXLINT_PLUGIN_SPECIFIER,
@@ -30,6 +30,7 @@ import {
   includeInCompositeProjects,
 } from '../../utils/tsconfig.ts';
 import { isString, objectProperty, parseSource, propertyName } from '../ast-utils.ts';
+import { hasConfigBlock, moveAfterSpreads } from '../config-spread.ts';
 import type { ConfigFiles } from '../detector.ts';
 import {
   detectConfigs,
@@ -40,16 +41,25 @@ import {
 } from '../detector.ts';
 import {
   appendRouteTreeIgnores,
+  canAddConfigBlock,
+  canMergeOxcConfig,
   collectProjectDependencyNames,
   defaultFmtIgnorePatterns,
   ensureViteConfig,
+  findConfigArgs,
+  getExistingOxcConfigPreserveReason,
+  getWorkspaceProjectPaths,
+  hasOnlyInjectedDefaults,
+  hasPendingOxlintMarker,
   mergeConfigExpression,
+  prepareOxlintConfigs,
   prependConfigLines,
   readInjectedDefaults,
   tryConfigImports,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
+import type { KeptOxcTools, OxcMerges, PreparedOxlintConfigs } from './shared.ts';
 import { packageDeclaresRuntimeDependency, warnMigration } from './shared.ts';
 
 const OXC_TOOLS = [
@@ -57,6 +67,7 @@ const OXC_TOOLS = [
     name: 'oxlint',
     configKey: 'lint',
     typeName: 'OxlintConfig',
+    jsonConfig: 'oxlintConfig',
     moduleConfig: 'oxlintModuleConfig',
     jsonFiles: OXLINT_JSON_CONFIG_FILES,
     moduleFiles: OXLINT_MODULE_CONFIG_FILES,
@@ -65,6 +76,7 @@ const OXC_TOOLS = [
     name: 'oxfmt',
     configKey: 'fmt',
     typeName: 'OxfmtConfig',
+    jsonConfig: 'oxfmtConfig',
     moduleConfig: 'oxfmtModuleConfig',
     jsonFiles: OXFMT_JSON_CONFIG_FILES,
     moduleFiles: OXFMT_MODULE_CONFIG_FILES,
@@ -109,7 +121,7 @@ function planOxcConfig(
     if (isConnected(viteConfigPath, filename)) {
       return undefined;
     }
-    if (hasConfigKey(viteConfigPath, tool.configKey)) {
+    if (hasConfigBlock(viteConfigPath, tool.configKey)) {
       defaults = readInjectedDefaults(viteConfigPath, tool.configKey);
       if (!defaults) {
         return {
@@ -117,7 +129,10 @@ function planOxcConfig(
         };
       }
     }
-    if (!hasDefaultExport(viteConfigPath)) {
+    if (
+      !hasDefaultExport(viteConfigPath) ||
+      !canAddConfigBlock(viteConfigPath, tool.configKey, !!defaults)
+    ) {
       return { problem: manualConnection(file, viteConfig, tool) };
     }
   }
@@ -405,7 +420,7 @@ function connectOxcConfig(
   let content: string | undefined;
   try {
     if (result.updated) {
-      const merged = moveAfterSpreads(viteConfigPath, result.content, tool, name);
+      const merged = moveAfterSpreads(viteConfigPath, result.content, tool.configKey);
       const importLine = `import ${module} from '${configSpecifier(file)}';`;
       content = needsType
         ? bindTypedConfig(editor, merged, { importLine, module, name, typed, tool })
@@ -468,22 +483,6 @@ function printLintBlock(
     );
   }
   return `{\n${fields.map((field) => `  ${field},`).join('\n')}\n}`;
-}
-
-/** Move the new block after the last spread, such as a shared config with its own block. */
-function moveAfterSpreads(file: string, source: string, tool: OxcTool, name: string): string {
-  const editor = new SourceEditor(file, source);
-  editor.visit({
-    ObjectExpression: (object) => {
-      const block = objectProperty(object, tool.configKey);
-      const spread = object.properties.findLast(({ type }) => type === 'SpreadElement');
-      if (block && spread && spread.start > block.start && editor.text(block).includes(name)) {
-        editor.remove(object, block);
-        editor.edit(spread.end, spread.end, `, ${editor.text(block)}`);
-      }
-    },
-  });
-  return editor.finish().content;
 }
 
 /**
@@ -798,6 +797,150 @@ export function hasPendingOxcModuleConfig(projectPath: string, includeProblems =
   });
 }
 
+type OxcWorkspace = { rootDir: string; packages?: ReadonlyArray<{ path: string }> };
+
+/**
+ * Find the tools that a project still needs, because `vp lint` or `vp fmt` does not read the config
+ * of the project. A package without a config uses the one of the nearest project above it.
+ *
+ * After the merge, leave out `merges`. Set `connected` to `false` before `connectOxcConfigs` runs.
+ */
+export function findKeptOxcTools(
+  { rootDir, packages }: OxcWorkspace,
+  { merges = 'none', connected = true }: { merges?: OxcMerges; connected?: boolean } = {},
+): KeptOxcTools {
+  const byProject = new Map<string, Set<string>>();
+  const warnings: Array<string> = [];
+  const projectPaths = getWorkspaceProjectPaths({ rootDir, packages });
+  const projects = new Set(projectPaths);
+  const inDirectory = (dir: string) =>
+    byProject.get(findUp(dir, (parent) => projects.has(parent)) ?? rootDir);
+  const declared = [...collectProjectDependencyNames(rootDir, packages).values()];
+  const tools = OXC_TOOLS.filter(({ name }) => declared.some((names) => names.has(name)));
+  if (tools.length === 0) {
+    return { byProject, inDirectory, warnings };
+  }
+  const oxlintConfigs = prepareOxlintConfigs(projectPaths);
+  for (const tool of tools) {
+    const states = new Map(
+      projectPaths.map((dir) => [
+        dir,
+        readOxcConfigState(dir, tool, { rootDir, packages }, oxlintConfigs, merges, connected),
+      ]),
+    );
+    const unmerged = new Set<UnmergedOxcConfig>();
+    const isConfigured = (dir: string) => (states.get(dir) ?? 'none') !== 'none';
+    for (const dir of projectPaths) {
+      const config = states.get(findUp(dir, isConfigured) ?? rootDir);
+      // The scripts of a package that runs the tool at runtime keep it in any case.
+      if (typeof config === 'object' && !packageDeclaresRuntimeDependency(dir, tool.name)) {
+        byProject.set(dir, (byProject.get(dir) ?? new Set()).add(tool.name));
+        unmerged.add(config);
+      }
+    }
+    if (unmerged.size > 0) {
+      const configs = [...unmerged];
+      const files = configs.map(({ file }) => displayRelative(file, rootDir)).join(', ');
+      const pronoun = configs.length > 1 ? 'them' : 'it';
+      const advice = configs.every(({ needsFull }) => needsFull)
+        ? 'Run `vp migrate --full` to merge it.'
+        : `Move the settings to the \`${tool.configKey}\` block of the Vite config in the same directory, then run \`vp migrate\` again.`;
+      warnings.push(
+        `Kept ${tool.name} because \`vp ${tool.configKey}\` does not read ${files}. Scripts that use ${pronoun} still run ${tool.name}. ${advice}`,
+      );
+    }
+  }
+  return { byProject, inDirectory, warnings };
+}
+
+function findUp(dir: string, accepts: (dir: string) => boolean): string | undefined {
+  for (let current = dir; ; current = path.dirname(current)) {
+    if (accepts(current)) {
+      return current;
+    }
+    if (current === path.dirname(current)) {
+      return undefined;
+    }
+  }
+}
+
+interface UnmergedOxcConfig {
+  file: string;
+  /** Whether `vp migrate --full` would merge the config. */
+  needsFull: boolean;
+}
+
+/** `none`: no config. `read`: the Vite config has the settings, or this run adds them. */
+function readOxcConfigState(
+  projectPath: string,
+  tool: OxcTool,
+  { rootDir, packages }: OxcWorkspace,
+  oxlintConfigs: PreparedOxlintConfigs,
+  merges: OxcMerges,
+  connected: boolean,
+): 'none' | 'read' | UnmergedOxcConfig {
+  const isRoot = projectPath === rootDir;
+  const isMerged = merges === 'all' || (merges === 'root' && isRoot);
+  const configs = detectConfigs(projectPath);
+  const plan = planOxcConfig(projectPath, configs, tool, rootDir);
+  if (plan) {
+    // A merged project still has a plan after `connectOxcConfigs` only if the connection failed.
+    const canMerge = !('problem' in plan) && !(isMerged && connected);
+    const file = path.join(projectPath, configs[tool.moduleConfig] ?? '');
+    return canMerge && isMerged ? 'read' : { file, needsFull: canMerge && isRoot };
+  }
+  const viteConfigPath = configs.viteConfig && path.join(projectPath, configs.viteConfig);
+  if (
+    viteConfigPath &&
+    hasConfigBlock(viteConfigPath, tool.configKey) &&
+    // The first migration deletes a JSON config next to several blocks.
+    !(merges === 'all' ? readInjectedDefaults : hasOnlyInjectedDefaults)(
+      viteConfigPath,
+      tool.configKey,
+    )
+  ) {
+    return 'read';
+  }
+  const jsonConfig = configs[tool.jsonConfig];
+  const filename = jsonConfig ?? configs[tool.moduleConfig];
+  if (!filename) {
+    return 'none';
+  }
+  const file = path.join(projectPath, filename);
+  const isRetried =
+    merges !== 'none' &&
+    !!jsonConfig &&
+    !!viteConfigPath &&
+    !hasConfigBlock(viteConfigPath, tool.configKey) &&
+    hasPendingOxlintMarker(viteConfigPath, jsonConfig);
+  // Migration leaves the config of a tool that the package runs at runtime.
+  const canMerge =
+    !!jsonConfig &&
+    !packageDeclaresRuntimeDependency(projectPath, tool.name) &&
+    canMergeOxcConfig(projectPath, tool.configKey, jsonConfig, rootDir, oxlintConfigs) &&
+    // `--full` leaves a config that a command names. The first migration and a retry merge it.
+    (merges === 'all' ||
+      isRetried ||
+      !isRoot ||
+      getExistingOxcConfigPreserveReason(projectPath, viteConfigPath, jsonConfig, tool.configKey, {
+        packages,
+      }) !== 'referenced');
+  return canMerge && (isMerged || isRetried) ? 'read' : { file, needsFull: canMerge && isRoot };
+}
+
+/** Whether `vp fmt` would ignore the settings of a project that still formats with Oxfmt. */
+export function keepsOxfmt(workspace: OxcWorkspace, kept = findKeptOxcTools(workspace)): boolean {
+  return [...kept.byProject.values()].some((tools) => tools.has('oxfmt'));
+}
+
+/** Whether `vp check --fix` in the root, such as in the default commit hook, ignores settings. */
+export function checkIgnoresSettings(
+  workspace: OxcWorkspace,
+  kept = findKeptOxcTools(workspace),
+): boolean {
+  return kept.byProject.has(workspace.rootDir) || keepsOxfmt(workspace, kept);
+}
+
 /** Directories with more than one config for a tool. Oxlint and Oxfmt reject them too. */
 export function findOxcConfigConflicts(
   projectPaths: ReadonlyArray<string>,
@@ -833,20 +976,19 @@ function replaceConfigArgs(command: string, cwd: string): string {
       continue;
     }
     const start = values.findIndex(
-      (value, index) => value === 'vp' && ['lint', 'fmt'].includes(values[index + 1]),
+      (value, index) => value === 'vp' && ['lint', 'fmt', 'format'].includes(values[index + 1]),
     );
     if (start === -1 || directory === undefined) {
       continue;
     }
-    for (let index = start + 2; index < tokens.length; index++) {
-      const inline = /^(?:-c|--config)=/.exec(values[index])?.[0];
-      if (inline === undefined && !['-c', '--config'].includes(values[index - 1])) {
-        continue;
-      }
-      const file = path.resolve(directory, values[index].slice(inline?.length ?? 0));
+    // `vp` removes the first `--`, so the tool still reads the arguments after it.
+    const args = start + (values[start + 2] === '--' ? 3 : 2);
+    for (const { index, value } of findConfigArgs(values.slice(args))) {
+      const token = tokens[args + index];
+      const file = path.resolve(directory, value);
       const viteConfig = connectedViteConfig(file);
-      const position = command.lastIndexOf(path.basename(file), tokens[index].end);
-      if (viteConfig && position >= tokens[index].start) {
+      const position = command.lastIndexOf(path.basename(file), token.end);
+      if (viteConfig && position >= token.start) {
         const from = position + offset;
         result =
           result.slice(0, from) + viteConfig + result.slice(from + path.basename(file).length);
@@ -885,7 +1027,7 @@ function replaceOxcConfigArgs(commands: JsonObject, cwd: string): JsonObject {
 }
 
 const UNSUPPORTED_CONFIG_ARG_RE =
-  /\bvp (?:lint|fmt)\b[^&|;\n]*\s(?:-c|--config)[\s=]\S*\b(ox(?:lint|fmt)\.config\.m?ts)\b/;
+  /\bvp (?:lint|fmt|format)\b[^&|;\n]*\s(?:-c|(?:-c[\s=]?|--config[\s=])\S*\b)(ox(?:lint|fmt)\.config\.m?ts)\b/;
 
 function warnConfigArg(source: string, location: string, report?: MigrationReport): void {
   const filename = UNSUPPORTED_CONFIG_ARG_RE.exec(source)?.[1];

@@ -104,7 +104,7 @@ Bundles all CLI entry points using tsdown (configured in `tsdown.config.ts`). Th
 **ESM build** — bundles all entry points to `dist/`:
 
 - Public API entries: `bin`, `index`, `define-config`, `config`, `fmt`, `lint`, `pack`, `pack-bin`
-- Global command entries: `create`, `migrate`, `version`, `config`, `hooks`, `mcp`, `staged`
+- Global command entries: `create`, `migrate`, `version`, `config`, `hooks`, `staged`
 - All third-party dependencies are inlined at build time
 - Only packages that must be resolved at runtime stay external (NAPI binding, `vite`, `vitest`, `oxfmt`, `oxlint`)
 - Code splitting creates shared chunks for code used by multiple entries
@@ -126,18 +126,7 @@ uses the default export condition so tools can resolve the project's copy with
 
 ### Step 3: NAPI Binding Build (`buildNapiBinding`)
 
-Builds native Rust bindings using `@napi-rs/cli`:
-
-```typescript
-const cli = new NapiCli();
-await cli.build({
-  packageJsonPath: '../package.json',
-  cwd: 'binding',
-  platform: true,
-  release: process.env.VP_CLI_DEBUG !== '1',
-  esm: true,
-});
-```
+Builds native Rust bindings using `@napi-rs/cli`. See `buildNapiBinding()` in [`build.ts`](./build.ts) for the options. Set `VP_CLI_DEBUG=1` for a debug build.
 
 **Input**: `binding/*.rs` (Rust source)
 **Output**: `binding/*.node` (platform-specific binaries)
@@ -183,9 +172,9 @@ Reads Vitest's exports plus the Playwright and Preview provider packages and cre
 
 Ship `vite` as a dependency alias for the same `@voidzero-dev/vite-plus-core` version. Vitest v5 requires a `vite` peer. Yarn users must be able to install `vite-plus` without adding `vite` or `vitest` to their project. Keep the alias in `dependencies`, not `devDependencies`.
 
-The main surface mirrors Vitest `5.0.1`, except for package metadata and wildcard
-exports. Export tests snapshot the final keys. Vite+ 1.0 removes the legacy
-`coverage`, `reporters`, `environments`, and `snapshot` aliases under
+The main surface mirrors the bundled Vitest version, except for package metadata
+and wildcard exports. Export tests snapshot the final keys. Vite+ 1.0 removes the
+legacy `coverage`, `reporters`, `environments`, and `snapshot` aliases under
 `vite-plus/test/`. Run `vp migrate` to replace imports from either `vitest/*`
 or `vite-plus/test/*` with the `node` or `runtime` entry:
 
@@ -251,12 +240,11 @@ packages/cli/
 │   ├── lint.js               # Re-exports oxlint types
 │   ├── pack.js               # Re-exports the bundled tsdown
 │   ├── pack-bin.js           # tsdown CLI for `vp pack`
-│   ├── create.js             # Global command: vp create
-│   ├── migrate.js            # Global command: vp migrate
+│   ├── create/bin.js         # Global command: vp create
+│   ├── migration/bin.js      # Global command: vp migrate
 │   ├── version.js            # Global command: vp --version
 │   ├── config/bin.js         # Global command: vp config
 │   ├── hooks/bin.js          # Global command: vp hooks
-│   ├── mcp.js                # Global command: vp mcp
 │   ├── staged/bin.js         # Global command: vp staged
 │   ├── *-<hash>.js           # Shared chunks (code splitting)
 │   ├── versions.js           # Generated tool versions
@@ -268,8 +256,10 @@ packages/cli/
 │   ├── types/                # Synced type definitions
 │   └── test/                 # Synced test exports
 ├── binding/
-│   ├── index.js              # NAPI binding JS wrapper
-│   ├── index.d.ts            # NAPI type declarations
+│   ├── index.cjs             # NAPI binding JS wrapper
+│   ├── index.d.cts           # NAPI type declarations
+│   ├── index.js              # ESM re-export of index.cjs
+│   ├── index.d.ts            # Type re-export of index.d.cts
 │   └── *.node                # Platform-specific binaries
 └── bin/
     └── vp                    # Shell entry point
@@ -383,9 +373,9 @@ A binding built by `pnpm build` contains:
 
 - `sync-remote` clones it into `oxc-node/` at the hash in `packages/tools/.upstream-versions.json`; CI checks it out in `.github/actions/clone`.
 - The root `Cargo.toml` links it with `default-features = false`, so it registers no NAPI exports and declares no global allocator, and excludes `oxc-node/` from the workspace, so upstream code is not held to workspace lints. `binding/src/oxc_node.rs` forwards the functions the loader uses under an `oxcNode` namespace, so nothing collides with Rolldown's `transform`. Upstream exposes the frozen tsconfig APIs to embedders without registering NAPI exports. `packages/tools/src/patch-oxc-node.ts` aligns the `oxc`, `oxc_sourcemap`, and `globstar` dependencies and an AST predicate with the workspace's versions, so the binding links one copy of each.
-- `src/script-preload.ts` (the `--require` entry), `src/script-register.ts` (the `--import` entry), and `src/script-esm-hooks.ts` are adapted from oxc-node's `register.mjs` and `esm.mjs`. They load the hooks from this binding, pass `vpx --tsconfig` through `initializeLoader()`, and resolve oxc-node's runtime helpers from `@oxc-project/runtime`, a `vite-plus` dependency. Off-thread ESM hooks receive the preload's frozen tsconfig and dependency policy because each thread has a separate loader context.
+- `src/script-preload.ts` (the `--require` entry), `src/script-register.ts` (the `--import` entry), and `src/script-esm-hooks.ts` call oxc-node's `packages/core/loader.mjs`, as its own `register.mjs` and `esm.mjs` do. `loaderOptions()` in `src/script-hooks.ts` gives it this binding and the runtime helpers. The entries pass `vpx --tsconfig` through `initializeLoader()`. The runtime helpers resolve from `@oxc-project/runtime`, a `vite-plus` dependency. Off-thread ESM hooks receive the preload's frozen tsconfig and dependency policy because each thread has a separate loader context.
 - `src/register.ts` exposes `vite-plus/register` for `node --import`. It loads the emitted `script-preload.cjs` and then `script-register.js` by runtime path, so Node.js caches the same registrations used by `vpx`. Keep those paths external to the bundle and list `dist/register.js` in the package's `sideEffects`. The entry skips Node.js internal loader threads to avoid recursively registering a loader through `NODE_OPTIONS`. See the [preload RFC](../../rfcs/script-import-loader.md).
-- oxc-node's `packages/core/watch-report.mjs`, `signal-ack.mjs`, and `cjs-resolve.mjs` (`@oxc-node/core/watch-report`, `/signal-ack`, and `/cjs-resolve`) are imported from the vendored source and bundled into the loader. Watch mode then gets the reports in the format the binding records them, and `require()` resolves as the binding resolves `import`.
+- `loader.mjs`, the files it imports (`cjs-resolve.mjs`, `compiled-file.mjs`, and `watch-report.mjs`), and `signal-ack.mjs` come from the vendored source and are bundled into the loader, so they match the binding. oxc-node does not export `loader.mjs` and `compiled-file.mjs`. `tsdown.config.ts` copies `hook-adapter.mjs` to `dist`, because `compiled-file.mjs` has Node.js load it by its path.
 - `src/script-watch.ts` (`dist/script-watch.js`, `vpx --watch`) bundles oxc-node's watcher, `packages/cli/src/watch` (`@oxc-node/cli/watch`), from the vendored source the same way, and runs it with the loader entries next to it. It imports upstream's `watch.d.ts` for types, and a `tsdown.config.ts` plugin swaps in the sources, so type checking never reaches code written against upstream's `@types/node`.
 - `pirates`, the CommonJS hook, is bundled into `dist`. So is `cjs-module-lexer`, with which `vp migrate` finds the names that Node.js exports from a CommonJS module.
 
@@ -420,13 +410,13 @@ See `publish-native-addons.ts` for the publishing pipeline.
 
 The release workflow publishes native bindings, prompts, and core first. It then
 publishes `vite-plus` with the `staging` tag and waits until that exact version is
-installable. `generate-install-lockfile.ts` runs pnpm `10.34.7`, the same version
-used by the installer, in an isolated `vp-global` wrapper directory. The wrapper
-pins `vite-plus` to the release version. `pnpm install --lockfile-only` generates
-a standard `pnpm-lock.yaml` from the published registry metadata. The script
-copies its contents unchanged to `vp-install-lock.yaml` for packaging. The
-lockfile includes package integrity and optional dependencies for all supported
-platforms.
+installable. `generate-install-lockfile.ts` runs the pnpm version in
+`INSTALL_PNPM_VERSION`, the same version used by the installer, in an isolated
+`vp-global` wrapper directory. The wrapper pins `vite-plus` to the release
+version. `pnpm install --lockfile-only` generates a standard `pnpm-lock.yaml`
+from the published registry metadata. The script copies its contents unchanged
+to `vp-install-lock.yaml` for packaging. The lockfile includes package integrity
+and optional dependencies for all supported platforms.
 
 The workflow saves the lockfile in the `installation-lockfile` artifact before
 publishing any global CLI package. Release retries restore that lockfile. If the
@@ -709,7 +699,6 @@ After building, the CLI package exports:
 | `./dist/client/*`           | Client runtime files                |
 | `./types/*`                 | Type definitions                    |
 | `./bin`                     | CLI binary entry point              |
-| `./binding`                 | NAPI native binding                 |
 | `./test`                    | Test package main entry             |
 | `./test/browser`            | Browser testing utilities           |
 | `./test/browser-playwright` | Playwright integration              |
@@ -768,7 +757,6 @@ All non-`./test*` exports are manually maintained in `package.json`. These fall 
 | ---------------- | -------------------------- |
 | `.`              | Main entry (CLI utilities) |
 | `./bin`          | CLI binary entry point     |
-| `./binding`      | NAPI native binding        |
 | `./lint`         | Lint utilities             |
 | `./pack`         | Pack utilities             |
 | `./package.json` | Package metadata           |

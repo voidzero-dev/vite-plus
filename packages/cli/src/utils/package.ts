@@ -127,6 +127,27 @@ export function hasVitePlusDependency(
   return Boolean(pkg?.dependencies?.[VITE_PLUS_NAME] || pkg?.devDependencies?.[VITE_PLUS_NAME]);
 }
 
+export function isVitePlusDeclaredInAncestors(cwd: string): boolean {
+  let currentDir = path.resolve(cwd);
+  while (true) {
+    const packageJsonPath = path.join(currentDir, 'package.json');
+    try {
+      const pkg = readJsonFile(packageJsonPath);
+      if (hasVitePlusDependency(pkg)) {
+        return true;
+      }
+    } catch {
+      // no package.json at this level
+    }
+    const parentDir = path.dirname(currentDir);
+    if (parentDir === currentDir) {
+      break;
+    }
+    currentDir = parentDir;
+  }
+  return false;
+}
+
 export function hasPackageManagerDeclaration(
   pkg?: { packageManager?: unknown; devEngines?: unknown } | null,
 ): boolean {
@@ -150,8 +171,7 @@ export function hasPackageManagerDeclaration(
  * Returns false only if the registry definitively responds with 404.
  */
 export async function checkNpmPackageExists(packageName: string): Promise<boolean> {
-  const atIndex = packageName.indexOf('@', 2);
-  const name = atIndex === -1 ? packageName : packageName.slice(0, atIndex);
+  const { name } = splitPackageSpecifier(packageName);
   const scope = getScopeFromPackageName(name);
   try {
     const response = await fetchNpmResource(`${getNpmRegistry(scope)}/${name}`, {

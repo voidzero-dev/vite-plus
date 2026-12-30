@@ -104,6 +104,7 @@ pub fn find_retained_oxc_packages(
             preserve_vitest_in_nuxt_packages: true,
             oxlint_owner_dirs: oxlint_owner_dirs.into_iter().map(PathBuf::from).collect(),
             project_dirs: Some(project_dirs.into_iter().map(PathBuf::from).collect()),
+            ..Default::default()
         },
     )
     .map_err(anyhow::Error::from)?;
@@ -115,6 +116,51 @@ pub fn find_retained_oxc_packages(
             .map(|path| path.to_string_lossy().into_owned())
             .collect(),
     })
+}
+
+#[napi(object)]
+pub struct VitestTypeFile {
+    pub path: String,
+    /// The modules of its declarations that `rewriteImportsInDirectory` moves, such as `vitest`.
+    pub declarations: Vec<String>,
+    /// The `vitest*` and `vite-plus/test*` modules that it imports after the rewrite.
+    pub imports: Vec<String>,
+    /// It calls a function that test globals can supply, such as `expect`, and does not import it.
+    pub may_use_globals: bool,
+}
+
+/// The `declare module 'vitest'` declarations that `rewriteImportsInDirectory` moves when it
+/// gets the same options, and the files that can use them. Empty without such a declaration.
+#[napi]
+pub fn find_vitest_type_files(
+    root: String,
+    preserve_vitest_in_nuxt_packages: bool,
+    import_rule_config: Option<String>,
+    project_dirs: Option<Vec<String>>,
+) -> Result<Vec<VitestTypeFile>> {
+    let import_rule = match import_rule_config.as_deref() {
+        Some(json) => ImportRuleConfig::from_json(json).map_err(anyhow::Error::from)?,
+        None => ImportRuleConfig::default(),
+    };
+    let files = vp_migration::find_vitest_type_files(
+        Path::new(&root),
+        &vp_migration::RewriteImportsOptions {
+            import_rule,
+            preserve_vitest_in_nuxt_packages,
+            project_dirs: project_dirs.map(|dirs| dirs.into_iter().map(PathBuf::from).collect()),
+            ..Default::default()
+        },
+    )
+    .map_err(anyhow::Error::from)?;
+    Ok(files
+        .into_iter()
+        .map(|file| VitestTypeFile {
+            path: file.path.to_string_lossy().into_owned(),
+            declarations: file.declarations,
+            imports: file.imports.into_iter().collect(),
+            may_use_globals: file.may_use_globals,
+        })
+        .collect())
 }
 
 /// A literal argument with its original JavaScript UTF-16 source range.
@@ -207,9 +253,11 @@ impl GitignoreMatcher {
 
 /// Rewrite scripts json content using rules from rules_yaml
 ///
+/// For a lint-staged config or a part of the scripts of a `package.json`; `rewritePackageScripts` takes all of them.
+///
 /// # Arguments
 ///
-/// * `scripts_json` - The scripts section of the package.json file as a JSON string
+/// * `scripts_json` - The commands by name, or by file pattern in a lint-staged config, as a JSON string
 /// * `rules_yaml` - The ast-grep rules.yaml as a YAML string
 ///
 /// # Returns
@@ -229,6 +277,17 @@ pub fn rewrite_scripts(scripts_json: String, rules_yaml: String) -> Result<Optio
     Ok(updated)
 }
 
+/// Rewrite all `scripts` of a `package.json` like `rewriteScripts`, and also `vite` where `pnpm`
+/// or `yarn` starts it. `pnpm vite`, `yarn vite` and `yarn run vite` stay if a script named `vite`
+/// (other than `"vite": "vite"`), `previte`, `postvite` or `vp` would run before or after the
+/// rewrite, so this needs all scripts at once. Values that are not strings stay too.
+#[napi]
+pub fn rewrite_package_scripts(scripts_json: String, rules_yaml: String) -> Result<Option<String>> {
+    let updated = vp_migration::rewrite_package_scripts(&scripts_json, &rules_yaml)
+        .map_err(anyhow::Error::from)?;
+    Ok(updated)
+}
+
 /// Rewrite ESLint scripts: rename `eslint` → `vp lint` and strip ESLint-only flags.
 ///
 /// Uses brush-parser to parse shell commands, so it correctly handles env var prefixes,
@@ -237,13 +296,15 @@ pub fn rewrite_scripts(scripts_json: String, rules_yaml: String) -> Result<Optio
 /// # Arguments
 ///
 /// * `scripts_json` - The scripts section as a JSON string
+/// * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
 ///
 /// # Returns
 ///
 /// * `updated` - The updated scripts JSON string, or `null` if no changes were made
 #[napi]
-pub fn rewrite_eslint(scripts_json: String) -> Result<Option<String>> {
-    let updated = vp_migration::rewrite_eslint(&scripts_json).map_err(anyhow::Error::from)?;
+pub fn rewrite_eslint(scripts_json: String, appends_files: bool) -> Result<Option<String>> {
+    let updated =
+        vp_migration::rewrite_eslint(&scripts_json, appends_files).map_err(anyhow::Error::from)?;
     Ok(updated)
 }
 
@@ -255,20 +316,22 @@ pub fn rewrite_eslint(scripts_json: String) -> Result<Option<String>> {
 /// # Arguments
 ///
 /// * `scripts_json` - The scripts section as a JSON string
+/// * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
 ///
 /// # Returns
 ///
 /// * `updated` - The updated scripts JSON string, or `null` if no changes were made
 #[napi]
-pub fn rewrite_prettier(scripts_json: String) -> Result<Option<String>> {
-    let updated = vp_migration::rewrite_prettier(&scripts_json).map_err(anyhow::Error::from)?;
+pub fn rewrite_prettier(scripts_json: String, appends_files: bool) -> Result<Option<String>> {
+    let updated = vp_migration::rewrite_prettier(&scripts_json, appends_files)
+        .map_err(anyhow::Error::from)?;
     Ok(updated)
 }
 
 /// Whether a script has a command that `rewrite_prettier` leaves on Prettier.
 #[napi]
-pub fn keeps_prettier(script: String) -> bool {
-    vp_migration::keeps_prettier(&script)
+pub fn keeps_prettier(script: String, appends_files: bool) -> bool {
+    vp_migration::keeps_prettier(&script, appends_files)
 }
 
 /// Result of merging JSON config into vite config
@@ -385,6 +448,14 @@ pub fn upsert_json_config(
 pub fn has_config_key(vite_config_path: String, config_key: String) -> Result<bool> {
     let content = std::fs::read_to_string(&vite_config_path).map_err(anyhow::Error::from)?;
     Ok(vp_migration::has_config_key(&content, &config_key).map_err(anyhow::Error::from)?)
+}
+
+/// Whether a bare `vp dev`, `vp build`, or `vp preview` can pick another package than the one in
+/// this directory, where Vite runs in place.
+#[napi]
+pub fn can_pick_another_package(directory: String) -> bool {
+    vt_path::AbsolutePathBuf::new(directory.into())
+        .is_some_and(|directory| vp_app_target::can_pick_another_package(&directory))
 }
 
 /// Remove a top-level key from a recognized Vite config object.
@@ -507,6 +578,8 @@ pub fn migrate_task_cache_config(vite_config_path: String) -> Result<TaskCacheCo
 ///   specifiers throughout packages that declare `@nuxt/test-utils`
 /// * `project_dirs` - Directories of the packages that migration covers; all of
 ///   them when omitted
+/// * `kept_vitest_declarations` - Files from `findVitestTypeFiles` whose
+///   `declare module 'vitest'` stays
 ///
 /// # Returns
 ///
@@ -530,6 +603,7 @@ pub fn rewrite_imports_in_directory(
     oxlint_owner_dirs: Option<Vec<String>>,
     import_rule_config: Option<String>,
     project_dirs: Option<Vec<String>>,
+    kept_vitest_declarations: Option<Vec<String>>,
 ) -> Result<BatchRewriteResult> {
     let import_rule = match import_rule_config.as_deref() {
         Some(json) => ImportRuleConfig::from_json(json).map_err(anyhow::Error::from)?,
@@ -541,6 +615,11 @@ pub fn rewrite_imports_in_directory(
             import_rule,
             preserve_vitest_in_nuxt_packages: preserve_vitest_in_nuxt_packages.unwrap_or(false),
             oxlint_owner_dirs: oxlint_owner_dirs
+                .unwrap_or_default()
+                .into_iter()
+                .map(std::path::PathBuf::from)
+                .collect(),
+            kept_vitest_declarations: kept_vitest_declarations
                 .unwrap_or_default()
                 .into_iter()
                 .map(std::path::PathBuf::from)

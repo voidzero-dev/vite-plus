@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -479,6 +480,31 @@ describe('ts-node migration', () => {
       kept: [expect.stringContaining('an entrypoint tsconfig that ts-node does not use')],
     });
   });
+
+  it.each(['./node_modules/.bin/ts-node-esm b.ts', 'npx ts-node-cwd b.ts'])(
+    'keeps the runner while a Git hook runs %s',
+    (command) => {
+      const devDependencies = { 'ts-node': '^10.9.2' };
+      write('package.json', {
+        type: 'module',
+        scripts: { seed: 'ts-node -T a.ts' },
+        devDependencies,
+      });
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      write('.git/hooks/pre-commit', `#!/bin/sh\n${command}\n`);
+      fs.chmodSync(path.join(root, '.git/hooks/pre-commit'), 0o755);
+      const report = createMigrationReport();
+
+      expect(migrateTsNodeToVpx(root, undefined, report)).toEqual({
+        changed: true,
+        dependencyRemoved: false,
+      });
+      expect(readJson('package.json').devDependencies).toEqual(devDependencies);
+      expect(report.warnings).toEqual([
+        expect.stringContaining('.git/hooks/pre-commit still uses ts-node.'),
+      ]);
+    },
+  );
 
   it('removes ts-node when all Node.js loader and NODE_OPTIONS uses migrate', () => {
     write('package.json', {

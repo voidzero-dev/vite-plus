@@ -1,0 +1,126 @@
+[[case]]
+name = "migration_hooks_uncertain_staged"
+vp = "global"
+comment = "The `staged` value can be `undefined`, so a pre-commit hook with `vp staged` would stop each commit."
+skip-platforms = [{ os = "linux", libc = "musl" }]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "hooks should be skipped with a warning" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "no `prepare` script was added" },
+  { argv = ["git", "add", "vite.config.ts"], snapshot = false },
+  { argv = ["git", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test"], comment = "the commit should succeed" },
+  { argv = ["vpt", "write-file", ".vite-hooks/pre-commit", 'if [ -n "$CHECK_STAGED" ]; then vp staged; fi'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "a hook that checks the same condition is set up" },
+  { argv = ["git", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "test"], comment = "the commit should succeed with the hook" },
+  { argv = ["git", "config", "core.hooksPath"] },
+]
+
+[[case]]
+name = "migration_hooks_uncertain_staged_lifecycle"
+vp = "global"
+comment = "The project already runs `vp config`, and the next command of its `prepare` script fails without `core.hooksPath`."
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '''
+{
+  "name": "migration-hooks-uncertain-staged-lifecycle",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare": "vp config --hooks-dir .vite-hooks && git config core.hooksPath"
+  },
+  "devDependencies": {
+    "vite-plus": "latest"
+  },
+  "packageManager": "pnpm@12.11.2"
+}
+'''], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks", "--no-agent", "--no-editor"], comment = "the install should pass, and no pre-commit hook is added" },
+  { argv = ["git", "config", "--local", "core.hooksPath"] },
+  { argv = ["vpt", "list-dir", ".vite-hooks"] },
+  { argv = ["git", "add", "vite.config.ts"], snapshot = false },
+  { argv = ["git", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test"], comment = "the commit should succeed" },
+  { argv = ["vp", "migrate", "--no-interactive", "--full", "--no-agent", "--no-editor"], comment = "the next migration has nothing to set up" },
+]
+
+[[case]]
+name = "migration_hooks_uncertain_staged_custom_dir"
+vp = "global"
+comment = "The `prepare` script selects the hooks directory, so a later migration completes the setup there."
+skip-platforms = [{ os = "linux", libc = "musl" }]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "scripts.prepare", "vp config --hooks-dir .config/hooks"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "only the dispatcher is set up" },
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { fmt: {}, staged: { '*': 'vp fmt --check' } };\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "the rules are in place now, so the hook is added" },
+  { argv = ["git", "config", "--local", "core.hooksPath"] },
+  { argv = ["vpt", "print-file", ".config/hooks/pre-commit"] },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the `prepare` script is unchanged" },
+  { argv = ["vpt", "stat-file", ".vite-hooks", "--assert", "missing"] },
+  { argv = ["git", "add", "vite.config.ts"], snapshot = false },
+  { argv = ["git", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test"], comment = "the failing rule should stop the commit", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_hooks_uncertain_staged_custom_dir_oxlint"
+vp = "global"
+comment = "Only a hook in the directory of the `prepare` script runs Oxlint, and Git does not use that directory before the migration."
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '''
+{
+  "name": "migration-hooks-uncertain-staged-custom-dir-oxlint",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare": "vp config --hooks-dir .config/hooks"
+  },
+  "devDependencies": {
+    "oxlint": "^1.99.0",
+    "vite-plus": "latest"
+  },
+  "packageManager": "pnpm@12.11.2"
+}
+'''], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".config/hooks/pre-commit", "oxlint vite.config.ts\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks", "--no-agent", "--no-editor"] },
+  { argv = ["vpt", "print-file", "package.json"], comment = "Oxlint stays in the project" },
+  { argv = ["git", "config", "--local", "core.hooksPath"] },
+  { argv = ["git", "add", "vite.config.ts"], snapshot = false },
+  { argv = ["git", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test"], comment = "the hook finds Oxlint" },
+]
+
+[[case]]
+name = "migration_hooks_uncertain_staged_root_package"
+vp = "global"
+comment = "The root is one of the workspace packages, but its hooks are not the hooks of another package."
+skip-platforms = [{ os = "linux", libc = "musl" }]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '''
+{
+  "name": "migration-hooks-uncertain-staged-root-package",
+  "private": true,
+  "scripts": {
+    "prepare": "vp config --hooks-dir .config/hooks"
+  },
+  "devDependencies": {
+    "vite-plus": "latest"
+  },
+  "packageManager": "pnpm@12.11.2"
+}
+'''], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - .\n  - packages/*\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".config/hooks/pre-commit", "vp staged\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "the dispatcher for the existing hook is set up" },
+  { argv = ["git", "config", "--local", "core.hooksPath"] },
+]

@@ -294,23 +294,36 @@ impl Commands {
             Self::Env(args) => {
                 args.command.as_ref().is_some_and(|sub| sub.is_quiet_or_machine_readable())
             }
-            _ => false,
+            _ => self
+                .tool_args()
+                .is_some_and(|(command, args)| vp_shared::requests_quiet_output(command, args)),
         }
     }
 
     /// Whether the command is a server or a watcher, which replaces this process.
     #[cfg(unix)]
     pub(crate) fn runs_until_stopped(&self) -> bool {
-        let (command, args) = match self {
-            Self::Dev { args } => ("dev", args),
-            Self::Preview { args } => ("preview", args),
-            Self::Build { args } => ("build", args),
-            Self::Test { args } => ("test", args),
-            Self::Pack { args } => ("pack", args),
-            _ => return false,
-        };
-        vt_path::current_dir()
-            .is_ok_and(|cwd| crate::js_executor::runs_until_stopped(&cwd, command, args))
+        self.tool_args().is_some_and(|(command, args)| {
+            vt_path::current_dir()
+                .is_ok_and(|cwd| crate::js_executor::runs_until_stopped(&cwd, command, args))
+        })
+    }
+
+    /// The command and its raw arguments, if another process parses them.
+    fn tool_args(&self) -> Option<(&'static str, &[String])> {
+        match self {
+            Self::Dev { args } => Some(("dev", args)),
+            Self::Build { args } => Some(("build", args)),
+            Self::Preview { args } => Some(("preview", args)),
+            Self::Test { args } => Some(("test", args)),
+            Self::Lint { args } => Some(("lint", args)),
+            Self::Fmt { args } => Some(("fmt", args)),
+            Self::Check { args } => Some(("check", args)),
+            Self::Pack { args } => Some(("pack", args)),
+            Self::Run { args } => Some(("run", args)),
+            Self::Staged { args } => Some(("staged", args)),
+            _ => None,
+        }
     }
 }
 
@@ -336,6 +349,9 @@ pub enum EnvSubcommands {
     },
 
     /// Print shell snippet to set environment for current session
+    #[command(after_long_help = "\
+Environment:
+  VP_SHELL  Choose the shell syntax for the PATH snippet (e.g. fish)")]
     Print {
         /// Limit output to node, pm, npm, pnpm, yarn, or bun
         scope: Option<String>,
@@ -467,6 +483,10 @@ Notes:
         name = "list-remote",
         visible_alias = "ls-remote",
         after_long_help = "\
+Environment:
+  VP_NODE_DIST_MIRROR  Set the Node.js distribution mirror
+  VP_PM_REGISTRY       Set the registry for package manager version lookups
+
 Examples:
   vp env list-remote          # List Node.js and package manager versions
   vp env list-remote 22       # Match a prefix across all components
@@ -551,6 +571,11 @@ Examples:
     #[command(
         visible_alias = "i",
         after_help = "\
+Environment:
+  VP_NODE_DIST_MIRROR  Set the Node.js distribution mirror
+  VP_PM_REGISTRY       Set the registry for package manager downloads
+  VP_DOWNLOAD_TIMEOUT  Set the timeout per download in seconds (default 600)
+
 Examples:
   vp env install          # Install the project environment
   vp env install 22       # Install the latest Node.js 22
@@ -785,6 +810,21 @@ fn active_toolchain_manifest(cwd: &vt_path::AbsolutePath) -> Option<vp_toolchain
     vp_toolchain::load_manifest(&manifest_path).ok()
 }
 
+/// Report an error if `packages` contain `vite-plus`. Its commands are the global CLI
+/// itself, so a managed copy would never run.
+fn rejects_global_cli(packages: &[String], action: &str) -> bool {
+    let rejected = packages.iter().any(|package| {
+        global::parse_package_spec(package).is_ok_and(|(name, _)| name == "vite-plus")
+    });
+    if rejected {
+        output::error(&format!(
+            "Cannot {action} vite-plus globally with `vp {action} -g`.\n\
+             Use `vp upgrade` to update the global CLI."
+        ));
+    }
+    rejected
+}
+
 async fn managed_install(
     packages: &[String],
     node: Option<&str>,
@@ -792,6 +832,9 @@ async fn managed_install(
     ignore_scripts: bool,
     concurrency: Option<usize>,
 ) -> Result<ExitStatus, Error> {
+    if rejects_global_cli(packages, "install") {
+        return Ok(exit_status(1));
+    }
     let targets = packages.iter().cloned().map(InstallTarget::from).collect::<Vec<_>>();
     if let Err((package_name, error)) = global::install::install(
         &targets,
@@ -850,6 +893,9 @@ async fn managed_update(
     reinstall_node_mismatch: bool,
     ignore_node_mismatch: bool,
 ) -> Result<ExitStatus, Error> {
+    if rejects_global_cli(packages, "update") {
+        return Ok(exit_status(1));
+    }
     let concurrency = concurrency.unwrap_or(DEFAULT_GLOBAL_INSTALL_CONCURRENCY);
     let mut to_update: Vec<InstallTarget> = Vec::new();
     let mut node_mismatches: Vec<NodeMismatchPackage> = Vec::new();
@@ -1244,7 +1290,7 @@ pub async fn run_command(
         // Category B: JS Script Commands
         Commands::Create { args } => commands::create::execute(cwd, &args, raw_subcommand).await,
 
-        Commands::Migrate { args } => commands::migrate::execute(cwd, &args).await,
+        Commands::Migrate { args } => commands::migrate::execute(cwd, &args, invocation_dir).await,
 
         Commands::SyncVersions { args } => {
             commands::sync_versions::execute(cwd, &args, raw_subcommand).await

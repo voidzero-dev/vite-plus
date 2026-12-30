@@ -9,18 +9,20 @@ use vp_shared::output;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
-    bin_config::BinConfig,
-    config,
+    config, ensure_managed_command_allowed,
+    lifecycle::npm_packages_in,
     list::{
         list_installed_versions, merged_package_manager_versions, package_manager_version_dirs,
     },
     package_manager,
+    package_metadata::PackageMetadata,
     spec::EnvScope,
 };
 use crate::{error::Error, js_executor::JsExecutor};
 
 /// Execute the clean command.
 pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitStatus, Error> {
+    ensure_managed_command_allowed("vp env clean")?;
     let scope = EnvScope::parse(scope.as_deref())?;
     let config = vp_shared::EnvConfig::get();
     let data_dir = &config.dirs.data;
@@ -31,7 +33,7 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
         // still runs when resolving the protected versions fails offline.
         let downloads = vp_js_runtime::remove_abandoned_downloads().await;
         if let Some(protected_versions) = protected_node_versions(&cwd).await? {
-            let removed = clean_node_runtimes(node_dir.as_path(), &protected_versions).await?;
+            let removed = clean_node_runtimes(&node_dir, &protected_versions).await?;
             output::success(&format!("Removed {removed} Node.js runtime{}", plural(removed)));
         }
         let downloads = downloads?;
@@ -98,12 +100,12 @@ async fn protected_node_versions(cwd: &AbsolutePath) -> Result<Option<Vec<String
     if !matches!(config::select_default_system_node(&config, cwd).await, Ok(Some(_))) {
         push_unique_version(&mut versions, config::resolve_version(cwd).await?.version);
     }
+    for package in PackageMetadata::list_all().await? {
+        push_unique_version(&mut versions, package.platform.node);
+    }
     if config::has_system_default(&config) {
-        // This default names no version, but global packages and the JavaScript of
-        // the global CLI run on a managed one.
-        for config in BinConfig::list_all().await? {
-            push_unique_version(&mut versions, config.node_version);
-        }
+        // This default names no version, but the JavaScript of the global CLI runs on a
+        // managed one.
         if let Some(version) = JsExecutor::new(None).offline_cli_node_version().await {
             push_unique_version(&mut versions, version.to_string());
         }
@@ -124,15 +126,24 @@ async fn protected_node_versions(cwd: &AbsolutePath) -> Result<Option<Vec<String
 }
 
 async fn clean_node_runtimes(
-    node_dir: &Path,
+    node_dir: &AbsolutePath,
     protected_versions: &[String],
 ) -> Result<usize, Error> {
     let mut removed = 0;
-    for version in list_installed_versions(node_dir) {
+    for version in list_installed_versions(node_dir.as_path()) {
         if protected_versions.iter().any(|protected| protected == &version) {
             continue;
         }
-        if remove_dir_all_if_exists(node_dir.join(&version).as_path()).await? {
+        let dir = node_dir.join(&version);
+        // Keep this directory if it has packages from `npm install -g`, or if they cannot be read.
+        if !npm_packages_in(&dir).await.is_ok_and(|packages| packages.is_empty()) {
+            continue;
+        }
+        #[cfg(windows)]
+        if executable_in_use(dir.join("node.exe").as_path())? {
+            continue;
+        }
+        if remove_dir_all_if_exists(dir.as_path()).await? {
             removed += 1;
         }
     }
@@ -156,9 +167,15 @@ async fn clean_package_managers(
             if protected_versions.contains(&version) {
                 continue;
             }
+            let dirs = package_manager_version_dirs(&family, &version);
+            // Check every layout before deleting even the first copy of this version.
+            #[cfg(windows)]
+            if package_manager_in_use(&dirs)? {
+                continue;
+            }
             // Remove all copies of this version and count the version once.
             let mut version_removed = false;
-            for dir in package_manager_version_dirs(&family, &version) {
+            for dir in dirs {
                 version_removed |= remove_dir_all_if_exists(&dir).await?;
             }
             if version_removed {
@@ -167,6 +184,42 @@ async fn clean_package_managers(
         }
     }
     Ok(removed)
+}
+
+#[cfg(windows)]
+fn executable_in_use(path: &Path) -> std::io::Result<bool> {
+    let busy = crate::commands::windows_uninstall::executable_in_use(path)?;
+    if busy {
+        output::warn(&format!("Skipping cleanup because {} is in use.", path.display()));
+    }
+    Ok(busy)
+}
+
+#[cfg(windows)]
+fn package_manager_in_use(dirs: &[std::path::PathBuf]) -> std::io::Result<bool> {
+    // Native binaries live under [cache key]/<manager>/bin. Include aliases
+    // and *.native.exe, without following links or walking dependency trees.
+    let mut pending = dirs.iter().map(|dir| (dir.clone(), 0)).collect::<Vec<_>>();
+    while let Some((dir, depth)) = pending.pop() {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            if ty.is_dir() && depth < 3 && entry.file_name() != "node_modules" {
+                pending.push((entry.path(), depth + 1));
+            } else if ty.is_file()
+                && entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                && executable_in_use(&entry.path())?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 async fn remove_dir_all_if_exists(path: &Path) -> Result<bool, Error> {
@@ -194,6 +247,86 @@ mod tests {
 
     use super::*;
 
+    #[cfg(windows)]
+    fn run_executable(path: &Path) -> std::process::Child {
+        // A copy of cmd.exe stays mapped until the parent closes its stdin.
+        let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32/cmd.exe");
+        std::fs::copy(cmd, path).unwrap();
+        std::process::Command::new(path)
+            .args(["/D", "/Q"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_distinguishes_read_only_from_running() {
+        let temp = TempDir::new().unwrap();
+        let dirs = [temp.path().to_path_buf()];
+        let exe = temp.path().join("pnpm.exe");
+        let mut child = run_executable(&exe);
+        let mut permissions = std::fs::metadata(&exe).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&exe, permissions).unwrap();
+
+        assert!(package_manager_in_use(&dirs).unwrap());
+        child.wait().unwrap();
+        assert!(!package_manager_in_use(&dirs).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn clean_skips_running_node_before_removing_any_files() {
+        let temp = TempDir::new().unwrap();
+        let root = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let running = root.join("20.18.0");
+        let unused = root.join("22.18.0");
+        std::fs::create_dir(&running).unwrap();
+        std::fs::create_dir(&unused).unwrap();
+        let marker = running.join("a.txt");
+        std::fs::write(&marker, "keep").unwrap();
+        let mut child = run_executable(running.join("node.exe").as_path());
+
+        assert_eq!(clean_node_runtimes(&root, &[]).await.unwrap(), 1);
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(marker.as_path().exists());
+        assert!(!unused.as_path().exists());
+
+        child.wait().unwrap();
+        assert_eq!(clean_node_runtimes(&root, &[]).await.unwrap(), 1);
+        assert!(!running.as_path().exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn clean_skips_all_copies_of_a_running_package_manager() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        let legacy = root.join("bun/1.5.0");
+        let cached = root.join("bun/.cache-v1/1.5.0");
+        let bin = cached.join("r-00000000000000000000000000000000/bun/bin");
+        let unused = root.join("bun/.cache-v1/1.5.1");
+        for dir in [&legacy, &bin, &unused] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut child = run_executable(&bin.join("bun.exe"));
+        let selected = [PackageManagerType::Bun];
+
+        assert_eq!(clean_package_managers(root, &selected, &[]).await.unwrap(), 1);
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(legacy.exists());
+        assert!(bin.join("bun.exe").exists());
+        assert!(!unused.exists());
+
+        child.wait().unwrap();
+        assert_eq!(clean_package_managers(root, &selected, &[]).await.unwrap(), 1);
+        assert!(!legacy.exists());
+        assert!(!cached.exists());
+    }
+
     #[tokio::test]
     async fn clean_node_runtimes_preserves_current_and_default_versions() {
         let temp_dir = TempDir::new().unwrap();
@@ -202,12 +335,10 @@ mod tests {
         tokio::fs::create_dir_all(node_dir.join("22.18.0")).await.unwrap();
         tokio::fs::create_dir_all(node_dir.join("24.11.0")).await.unwrap();
 
-        let removed = clean_node_runtimes(
-            node_dir.as_path(),
-            &["20.18.0".to_string(), "24.11.0".to_string()],
-        )
-        .await
-        .unwrap();
+        let removed =
+            clean_node_runtimes(&node_dir, &["20.18.0".to_string(), "24.11.0".to_string()])
+                .await
+                .unwrap();
 
         assert_eq!(removed, 1);
         assert!(node_dir.join("20.18.0").as_path().exists());
@@ -240,6 +371,7 @@ mod tests {
                 (env_vars::VP_NODE_DIST_MIRROR, Some(server.base_url().into())),
                 // The variable takes precedence over `.node-version`.
                 (env_vars::VP_NODE_VERSION, None),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |config| async move {
                 config::save_config(&config::Config {
@@ -263,7 +395,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn execute_keeps_node_runtimes_that_the_system_default_can_use() {
+    async fn execute_keeps_node_runtimes_that_global_packages_use() {
         use std::os::unix::fs::PermissionsExt;
 
         use httpmock::prelude::*;
@@ -291,31 +423,49 @@ mod tests {
                 (env_vars::VP_NODE_DIST_MIRROR, Some(server.base_url().into())),
                 (env_vars::VP_NODE_VERSION, None),
                 ("PATH", Some(system.as_path().as_os_str().to_os_string())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |env| async move {
-                let system_default = config::Config {
-                    default_node_version: Some(config::SYSTEM_DEFAULT.into()),
-                    ..Default::default()
-                };
-                config::save_config(&system_default).await.unwrap();
-                BinConfig::new("a".into(), "a".into(), "1.0.0".into(), "20.18.0".into())
-                    .save()
-                    .await
-                    .unwrap();
-                BinConfig::new_npm("b".into(), "b".into(), "24.11.0".into()).save().await.unwrap();
+                PackageMetadata::new(
+                    "a".into(),
+                    "1.0.0".into(),
+                    "20.18.0".into(),
+                    None,
+                    Vec::new(),
+                    Default::default(),
+                    "npm".into(),
+                )
+                .save()
+                .await
+                .unwrap();
                 let node_dir = env.dirs.data.join("js_runtime").join("node");
-                for version in ["18.20.0", "20.18.0", "24.11.0", "26.13.0"] {
-                    tokio::fs::create_dir_all(node_dir.join(version)).await.unwrap();
+                // The latest LTS is current with the default `system`.
+                for default in [config::SYSTEM_DEFAULT, "26.13.0"] {
+                    let config = config::Config {
+                        default_node_version: Some(default.into()),
+                        ..Default::default()
+                    };
+                    config::save_config(&config).await.unwrap();
+                    for path in [
+                        "18.20.0/lib/node_modules/npm",
+                        "20.18.0/lib/node_modules/npm",
+                        "24.11.0/lib/node_modules/b",
+                        "26.13.0/lib/node_modules/npm",
+                    ] {
+                        tokio::fs::create_dir_all(node_dir.join(path)).await.unwrap();
+                    }
+                    // The packages of this version cannot be read.
+                    tokio::fs::create_dir_all(node_dir.join("22.18.0/lib")).await.unwrap();
+                    tokio::fs::write(node_dir.join("22.18.0/lib/node_modules"), "").await.unwrap();
+
+                    execute(root.join("system"), Some("node".into())).await.unwrap();
+
+                    assert_eq!(
+                        list_installed_versions(node_dir.as_path()),
+                        ["20.18.0", "22.18.0", "24.11.0", "26.13.0"],
+                        "{default}"
+                    );
                 }
-
-                execute(root.join("system"), Some("node".into())).await.unwrap();
-
-                // The latest LTS is current. `vp install -g` and `npm install -g`
-                // record the versions that their packages run on.
-                assert_eq!(
-                    list_installed_versions(node_dir.as_path()),
-                    ["20.18.0", "24.11.0", "26.13.0"]
-                );
             },
         )
         .await;

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { readLiteralConfig } from '../../../binding/index.js';
 import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
@@ -11,17 +12,23 @@ import {
   VITE_PLUS_VERSION,
   isForceOverrideMode,
 } from '../../utils/constants.ts';
+import { isObjectValue, parseJsonObject } from '../../utils/json-value.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
+import { displayRelative } from '../../utils/path.ts';
 import type { NpmWorkspaces } from '../../utils/workspace.ts';
+import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import type { YamlDocument } from '../../utils/yaml.ts';
 import { editYamlFile, readYamlFile } from '../../utils/yaml.ts';
+import { detectConfigs } from '../detector.ts';
 import type { PackageSourceScanCache, PnpmPeerDependencyRuleKeys } from '../migrator.ts';
 import {
   alignVitestEcosystemPackages,
+  checkIgnoresSettings,
   ensurePnpmVitestVitePeer,
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
+  collectFormatterUsage,
   collectProviderSourceModes,
   collectVitestEcosystemInstallDependencyNames,
   createCatalogDependencyResolver,
@@ -29,7 +36,6 @@ import {
   ensurePackageJsonOverrides,
   ensurePnpmWorkspacePackages,
   findYarnWorkspaceHoisting,
-  getAlignedVitestEcosystemDependencySpec,
   getCatalogDependencySpec,
   getWorkspaceProjectPaths,
   isAlignableVitestEcosystemPackage,
@@ -41,16 +47,18 @@ import {
   keepVitePress1Vite,
   migratePnpmSettingsToWorkspaceYaml,
   normalizeVitestPeerCatalogSpec,
+  oxlintConfigLayers,
   pnpmPackageJsonSettingsPending,
   pnpmSupportsWorkspaceSettings,
   supportsCatalog,
   bunSupportsCatalog,
-  pnpmWorkspaceMinimumReleaseAgeExemptionsPending,
   projectUsesVitestDirectly,
   pruneLegacyWrapperAliases,
+  quoteArgument,
   readPnpmWorkspaceCatalogDependencyResolver,
   readPnpmWorkspaceOverrides,
   readPnpmWorkspacePeerDependencyRules,
+  reconcileOptInBrowserProviders,
   removeManagedVitestEntry,
   rewriteBunCatalog,
   rewritePnpmWorkspaceYaml,
@@ -66,18 +74,17 @@ import {
   workspaceUsesWebdriverioProvider,
   yarnrcSatisfiesVitePlus,
   yarnSupportsPreapprovedPackages,
-  scriptsNeedTsdown,
+  findFormatterInCommands,
+  usesPrettier,
 } from '../migrator.ts';
 import type { DependencyVersionChange, MigrationReport } from '../report.ts';
+import { addManualStep } from '../report.ts';
 import type {
   RetainedImportDependencies,
   ManagedOverrideKeyStyle,
   PnpmPackageJsonSettings,
 } from './shared.ts';
 import {
-  BROWSER_PROVIDER_PEER_DEPS,
-  hasProviderPeerDependency,
-  resolveProviderPeerSpec,
   OPT_IN_BROWSER_PROVIDERS,
   declaresRuntimeDependency,
   REMOVE_PACKAGES,
@@ -359,67 +366,16 @@ function reconcileVitePlusBootstrapPackage(
   normalizeVitestPeerCatalogSpec(pkg.peerDependencies, catalogDependencyResolver);
 
   const providerSourceModes = collectProviderSourceModes(projectPath, sourceScans);
-  let usesAnyOptInProvider = false;
-  for (const provider of OPT_IN_BROWSER_PROVIDERS) {
-    const usesProvider =
-      providerSourceModes[provider] ||
-      dependencyGroups.some((dependencies) => dependencies?.[provider] !== undefined);
-    if (!usesProvider) {
-      continue;
-    }
-    usesAnyOptInProvider = true;
-    const installGroupEntry = [
-      { dependencyField: 'devDependencies' as const, dependencies: pkg.devDependencies },
-      { dependencyField: 'dependencies' as const, dependencies: pkg.dependencies },
-      {
-        dependencyField: 'optionalDependencies' as const,
-        dependencies: pkg.optionalDependencies,
-      },
-    ].find(({ dependencies }) => dependencies?.[provider] !== undefined);
-    if (installGroupEntry?.dependencies) {
-      if (VITEST_IS_MANAGED_OVERRIDE) {
-        // When the workspace catalog is gaining this provider (another package
-        // uses it source-only), reference the catalog entry — excluding standalone
-        // bun, which has no catalog — instead of pinning a concrete version that
-        // would leave the entry unused. Otherwise align it normally. See #2005.
-        installGroupEntry.dependencies[provider] = getAlignedVitestEcosystemDependencySpec(
-          installGroupEntry.dependencies[provider],
-          provider,
-          installGroupEntry.dependencyField,
-          packageManager,
-          catalogAdditions.has(provider)
-            ? supportCatalog && packageManager !== PackageManager.bun
-            : supportCatalog,
-          catalogDependencyResolver,
-        );
-      }
-    } else {
-      pkg.devDependencies ??= {};
-      pkg.devDependencies[provider] = getCatalogDependencySpec(
-        undefined,
-        VITEST_VERSION,
-        supportCatalog && packageManager !== PackageManager.bun,
-        { preferredCatalogSpec: catalogDependencyResolver?.preferredCatalogSpec },
-      );
-    }
-    const frameworkPeer = BROWSER_PROVIDER_PEER_DEPS[provider];
-    if (!hasProviderPeerDependency(pkg, frameworkPeer)) {
-      pkg.devDependencies ??= {};
-      pkg.devDependencies[frameworkPeer] = resolveProviderPeerSpec(
-        frameworkPeer,
-        supportCatalog,
-        catalogDependencyResolver,
-      );
-    }
-  }
+  const usesAnyOptInProvider = reconcileOptInBrowserProviders(pkg, providerSourceModes, {
+    packageManager,
+    supportCatalog,
+    catalogDependencyResolver,
+    catalogAdditions,
+  });
 
   // Match the fresh migration and catalog cleanup. A preserved import still
   // needs its declared dependency in this package.
-  removeBundledDevDependencies(
-    pkg,
-    retainedImportDependencies?.bundled.get(projectPath),
-    scriptsNeedTsdown(pkg) || (ensureVitePlus && catalogAdditions.has('tsdown')),
-  );
+  removeBundledDevDependencies(pkg, retainedImportDependencies?.bundled.get(projectPath));
 
   if (usesAnyOptInProvider && packageManager === PackageManager.npm) {
     const viteAlreadyDirect = installGroups.some(
@@ -532,7 +488,7 @@ export function collectCatalogAdditions(
     const pkg = readJsonFile(packageJsonPath) as BootstrapPackageJson;
     // Migration keeps these declarations, and a `catalog:` reference among them still needs its entry.
     for (const name of REMOVE_PACKAGES) {
-      if (declaresRuntimeDependency(pkg, name) || (name === 'tsdown' && scriptsNeedTsdown(pkg))) {
+      if (declaresRuntimeDependency(pkg, name)) {
         names.add(name);
       }
     }
@@ -775,7 +731,10 @@ function bootstrapPendingForVersion(
   const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath, packages, sourceScans);
 
   if (
-    rewriteReleaseAgeExclusions(projectPath, packageManager, { dryRun: true }) ||
+    rewriteReleaseAgeExclusions(projectPath, packageManager, {
+      dryRun: true,
+      pnpmVersion: detectedPackageManagerVersion,
+    }) ||
     keepVitePress1Vite(projectPath, packageManager, resolvedPackageManagerVersion, packages, {
       dryRun: true,
     })
@@ -876,8 +835,7 @@ function bootstrapPendingForVersion(
       !pnpmPeerDependencyRulesSatisfyVitePlus(
         readPnpmWorkspacePeerDependencyRules(projectPath),
         pnpmPeerDependencyRuleKeys(detectedPackageManagerVersion),
-      ) ||
-      pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath)
+      )
     );
   }
 
@@ -1274,7 +1232,6 @@ export function ensureVitePlusBootstrap(
         result.packageJson ||
         ecosystemCatalogReferencesPending ||
         !pnpmWorkspaceExoticSubdepsSettingSatisfied(projectPath) ||
-        pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath) ||
         workspaceCatalogVitePlusDependencyPending(
           projectPath,
           workspaceInfo.packages,
@@ -1350,6 +1307,7 @@ export function ensureVitePlusBootstrap(
     rewriteReleaseAgeExclusions(projectPath, workspaceInfo.packageManager, {
       report,
       npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
+      pnpmVersion: workspaceInfo.downloadPackageManager.version,
     })
   ) {
     result.packageManagerConfig = true;
@@ -1533,4 +1491,91 @@ export async function collectToolchainVersionChanges(
   }
 
   return changes;
+}
+
+type CheckWorkspace = Pick<WorkspaceInfo, 'rootDir' | 'workspacePatterns'> &
+  Partial<Pick<WorkspaceInfo, 'packages'>>;
+
+/**
+ * The arguments of the `vp` command that applies the new Oxfmt and Oxlint versions to the project,
+ * or `undefined` if that command would run no check or ignore settings.
+ */
+function getCheckFixArgs(
+  { rootDir, workspacePatterns, packages }: CheckWorkspace,
+  report: MigrationReport,
+): string | undefined {
+  if (checkIgnoresSettings({ rootDir, packages })) {
+    return undefined;
+  }
+  const { viteConfig } = detectConfigs(rootDir);
+  // Without running the config, unreadable settings count as not set.
+  const readSettings = (field: 'check' | 'lint'): JsonObject => {
+    const json = viteConfig && readLiteralConfig(path.join(rootDir, viteConfig), [field]);
+    const settings = json ? parseJsonObject(json)[field] : undefined;
+    return isObjectValue(settings) ? settings : {};
+  };
+  const check = readSettings('check');
+  const lintLayers = oxlintConfigLayers(readSettings('lint'));
+  const isLintOptionOn = (name: 'typeAware' | 'typeCheck') =>
+    lintLayers.findLast((layer) => layer.options?.[name] !== undefined)?.options?.[name] === true;
+  // Type checks still run if `check` turns off lint.
+  const lints =
+    check.lint !== false || (isLintOptionOn('typeAware') && isLintOptionOn('typeCheck'));
+
+  // `packages` lacks the packages without a name, but `vp check` formats them too.
+  const packageJsonPaths = findPackageJsonFilesFromPatterns(workspacePatterns, rootDir);
+  const usages = [rootDir, ...packageJsonPaths.map((file) => path.dirname(file))].map(
+    collectFormatterUsage,
+  );
+  const hasPrettier = usages.some((usage) => usage.hasPrettier);
+  const migrated = report.prettierMigrated;
+  // This counts even if `fmt` settings or the default commit hook make `usesPrettier` false. After
+  // the conversion, only a command that still writes with Prettier formats the project.
+  const runsPrettier = usages.some(
+    (usage) => findFormatterInCommands(usage, migrated) === 'prettier',
+  );
+  const needsPrettier =
+    report.prettierConfigKept ||
+    (migrated
+      ? hasPrettier && runsPrettier
+      : runsPrettier || (hasPrettier && usages.some(usesPrettier)));
+  if (needsPrettier) {
+    return lints ? 'check --fix --no-fmt' : undefined;
+  }
+  return lints || check.fmt !== false ? 'check --fix' : undefined;
+}
+
+/**
+ * Suggest `vp check --fix` when the migration updates `vite-plus`, because the new
+ * Oxfmt and Oxlint versions can format or lint unchanged files differently.
+ *
+ * `shellDir` is the directory in which the user would run the command.
+ */
+export function suggestCheckAfterVitePlusUpdate(
+  workspace: CheckWorkspace,
+  report: MigrationReport,
+  shellDir?: string,
+): void {
+  if (!report.dependencyUpgrades.some((change) => change.name === VITE_PLUS_NAME)) {
+    return;
+  }
+  const releaseNotes = 'Release notes: https://github.com/voidzero-dev/vite-plus/releases';
+  const args = getCheckFixArgs(workspace, report);
+  if (!args) {
+    addManualStep(report, `Review the formatting and lint changes.\n${releaseNotes}`);
+    return;
+  }
+  // `vp migrate my-app` and `vp -C my-app migrate` leave the shell in the parent directory, where
+  // the command would change files outside the project. `./` keeps shells and `vp` from giving a
+  // leading `-` or `@` a meaning.
+  const dir = displayRelative(workspace.rootDir, shellDir).replace(/^(?=[-@])/, './');
+  const quotedDir = quoteArgument(dir);
+  let run = `Run \`vp ${args}\``;
+  if (quotedDir) {
+    run = `Run \`vp -C ${quotedDir} ${args}\``;
+  } else if (dir) {
+    run = `In ${dir}, run \`vp ${args}\``;
+  }
+  const issues = args.includes('--no-fmt') ? 'lint issues' : 'formatting or lint issues';
+  addManualStep(report, `${run} for new ${issues}.\n${releaseNotes}`);
 }

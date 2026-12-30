@@ -6,8 +6,9 @@
  * The global `vpx` runs `node dist/script-watch.js <args>`, and the project-local bin
  * imports it in process; either way the watcher's arguments are `process.argv.slice(2)`,
  * the `vpx` arguments without `--watch` and `--tsconfig`, which the CLIs pass on as
- * `VP_SCRIPT_TSCONFIG`, as for a script. The watcher owns SIGINT, SIGTERM, SIGHUP,
- * stdin, and the IPC channel until it stops.
+ * `VP_SCRIPT_TSCONFIG`, as for a script, and with separate option values joined as
+ * `--name=value`. The watcher owns SIGINT, SIGTERM, SIGHUP, stdin, and the IPC channel
+ * until it stops.
  */
 
 import path from 'node:path';

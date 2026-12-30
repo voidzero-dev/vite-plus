@@ -181,6 +181,7 @@ where
             ("npm_config_globalconfig", None),
             ("NPM_CONFIG_GLOBALCONFIG", None),
             (env_vars::VP_PM_REGISTRY, None),
+            (env_vars::VP_ENV_FORBIDDEN, None),
             (env_vars::NPM_CONFIG_REGISTRY, None::<&OsStr>),
             (env_vars::NPM_CONFIG_REGISTRY_UPPER, None::<&OsStr>),
             ("registry", None::<&OsStr>),

@@ -4,4 +4,5 @@ vp = "local"
 local-registry = true
 steps = [
   { argv = ["vp", "create", "@your-org", "--no-interactive"], comment = "prints manifest table, exits 1", continue-on-failure = true },
+  { argv = ["vp", "create", "@your-org@1.0.0", "--no-interactive"], comment = "keeps the version in the suggested command", continue-on-failure = true },
 ]

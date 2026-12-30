@@ -19,6 +19,12 @@ export const NODE_OPTIONS_WITH_VALUE = new Set([
   '-r',
   '--allow-fs-read',
   '--allow-fs-write',
+  '--bench-isolation',
+  '--bench-name-pattern',
+  '--bench-reporter',
+  '--bench-reporter-destination',
+  '--bench-samples',
+  '--bench-warmup',
   '--build-sea',
   '--build-snapshot-config',
   '--conditions',
@@ -57,6 +63,7 @@ export const NODE_OPTIONS_WITH_VALUE = new Set([
   '--network-family-autoselection-attempt-timeout',
   '--openssl-config',
   '--print',
+  '--process-timeout',
   '--redirect-warnings',
   '--report-dir',
   '--report-directory',
@@ -66,6 +73,8 @@ export const NODE_OPTIONS_WITH_VALUE = new Set([
   '--run',
   '--secure-heap',
   '--secure-heap-min',
+  '--security-revert',
+  '--security-reverts',
   '--snapshot-blob',
   '--test-concurrency',
   '--test-coverage-branches',
@@ -92,14 +101,15 @@ export const NODE_OPTIONS_WITH_VALUE = new Set([
   '--unhandled-rejections',
   '--use-largepages',
   '--v8-pool-size',
+  '--vfs-load',
   '--watch-kill-signal',
   '--watch-path',
 ]);
 
 /**
  * Node.js options after which positionals are not an entry file: the code of `--eval` /
- * `--print` or the package script of `--run` runs instead, and `--test` takes test files
- * and globs.
+ * `--print`, the package script of `--run`, or the mount of `--vfs-load` runs instead, and
+ * `--test` and `--bench` take files and globs.
  */
 export const NODE_OPTIONS_WITHOUT_ENTRY = new Set([
   '-e',
@@ -109,6 +119,8 @@ export const NODE_OPTIONS_WITHOUT_ENTRY = new Set([
   '--print',
   '--run',
   '--test',
+  '--bench',
+  '--vfs-load',
 ]);
 
 /**
@@ -146,10 +158,34 @@ function takesNextArg(name: string, next: string): boolean {
   return NODE_OPTIONS_WITH_VALUE.has(name) || WATCH_OPTIONS_WITH_VALUE.has(name);
 }
 
+/**
+ * The option and its separate value as `--name=value` for the watcher, or `undefined` to
+ * keep them separate. The watcher has its own list of the options that take a value. When
+ * that list lacks an option, the watcher takes a separate value for the script and does not
+ * read the options after it, such as `--env-file`. The value stays separate where Node.js
+ * accepts only that form or reads `=` another way: a short option,
+ * `--experimental-config-file` (see `takesNextArg`), and a value that is empty or starts
+ * with `-`. Mirrors `join_value` in the global CLI.
+ */
+function joinValue(option: string, value: string): string | undefined {
+  if (
+    !option.startsWith('--') ||
+    nodeOptionName(option) === '--experimental-config-file' ||
+    value === '' ||
+    value.startsWith('-')
+  ) {
+    return undefined;
+  }
+  // Node.js reads `\-` at the start of a separate value as `-`, but not after `=`.
+  return `${option}=${value.replace(/^\\-/, '-')}`;
+}
+
 export interface VpxFlags {
   packages: Array<string>;
   shellMode: boolean;
   silent: boolean;
+  /** Download a package that is not installed. */
+  yes: boolean;
   tsconfig?: string;
   help: boolean;
   version: boolean;
@@ -161,6 +197,7 @@ export function parseVpxArgs(args: Array<string>) {
     packages: [],
     shellMode: false,
     silent: false,
+    yes: false,
     help: false,
     version: false,
   };
@@ -178,6 +215,8 @@ export function parseVpxArgs(args: Array<string>) {
       flags.shellMode = true;
     } else if (arg === '-s' || arg === '--silent') {
       flags.silent = true;
+    } else if (arg === '-y' || arg === '--yes') {
+      flags.yes = true;
     } else if (arg === '-h' || arg === '--help') {
       flags.help = true;
     } else if (arg === '-v' || arg === '--version') {
@@ -195,7 +234,10 @@ export function parseVpxArgs(args: Array<string>) {
 }
 
 export interface ScriptInvocation {
-  /** Node.js options, the script, and its arguments, in the order given. */
+  /**
+   * Node.js options, the script, and its arguments, in the order given. The watcher gets the
+   * separate value of a long option as `--name=value`.
+   */
   nodeArgs: Array<string>;
   /** `--tsconfig` given among the Node.js options. */
   tsconfig?: string;
@@ -224,7 +266,9 @@ export function detectScript(positional: Array<string>, cwd: string): ScriptInvo
   }
 
   // A leading option never named a package bin, so this always runs Node.js.
-  const nodeArgs: Array<string> = [];
+  // Each entry is an option, with its value when that is a separate argument.
+  const options: Array<Array<string>> = [];
+  let scriptArgs: Array<string> = [];
   let tsconfig: string | undefined;
   let watch = false;
   let entry = true;
@@ -235,7 +279,7 @@ export function detectScript(positional: Array<string>, cwd: string): ScriptInvo
       if (script !== undefined && entry) {
         checkScriptAfterOptions(script, cwd);
       }
-      nodeArgs.push(...positional.slice(index));
+      scriptArgs = positional.slice(index);
       break;
     }
     if (arg === '--tsconfig') {
@@ -256,12 +300,18 @@ export function detectScript(positional: Array<string>, cwd: string): ScriptInvo
     const name = nodeOptionName(arg);
     watch ||= name === '--watch-path';
     entry &&= !NODE_OPTIONS_WITHOUT_ENTRY.has(name);
-    nodeArgs.push(arg);
     const next = positional[index + 1];
     if (!arg.includes('=') && next !== undefined && takesNextArg(name, next)) {
-      nodeArgs.push(positional[++index]);
+      options.push([arg, next]);
+      index++;
+    } else {
+      options.push([arg]);
     }
   }
+  const nodeArgs = options.flatMap((option) =>
+    watch && option.length === 2 ? (joinValue(option[0], option[1]) ?? option) : option,
+  );
+  nodeArgs.push(...scriptArgs);
   return watch ? { nodeArgs, tsconfig, watch } : { nodeArgs, tsconfig };
 }
 
@@ -493,7 +543,8 @@ export type PackageInvocation =
  * `node_modules/.bin`, or an existing executable file, runs directly, as the global CLI
  * execs the path it finds. A versioned package, `--package`, `--shell-mode`, or a local
  * package directory runs with this package's `vp dlx`. Global packages and `PATH` are
- * not searched, so a binary that is not installed is an error rather than a download.
+ * not searched, so a binary that is not installed is an error, and a download only with
+ * `--yes`.
  */
 export function packageInvocation(
   flags: VpxFlags,
@@ -534,6 +585,9 @@ export function packageInvocation(
       };
     }
     return { command: 'run', file: bin.file, args: rest };
+  }
+  if (flags.yes) {
+    return { command: 'dlx', args: [...silent, spec, ...rest] };
   }
   return {
     error: `'${name}' is not installed in node_modules`,

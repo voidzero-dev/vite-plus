@@ -79,7 +79,7 @@ async fn query_version(cwd: &AbsolutePath, manager: &PackageManager) -> Result<S
     env.prepend(manager.get_bin_prefix(), &manager.bin_names(), PrependOptions::default())?;
     let executable =
         vp_command::resolve_bin("yarn", Some(manager.bin_prefix.as_path().as_os_str()), cwd)?;
-    let (program, prefix_args) = vp_command::rewrite_cmd_to_powershell(&executable)
+    let (program, prefix_args) = vp_command::rewrite_cmd_to_powershell(&executable, ["--version"])
         .unwrap_or_else(|| (executable, Vec::new()));
     let mut command = vp_command::build_command(&program, cwd);
     let output =

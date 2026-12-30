@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
+import { braceExpand } from 'minimatch';
 import type { OxlintConfig } from 'oxlint';
 import { coerce, isLessThan, satisfies, tryParse } from 'verkit';
 
@@ -15,7 +16,7 @@ import {
 } from '../../utils/constants.ts';
 import { isJsonObject, parseJsonObject } from '../../utils/json-value.ts';
 import type { JsonObject, JsonValue } from '../../utils/json.ts';
-import { readJsonFile } from '../../utils/json.ts';
+import { isJsonFile, readJsonFile, readJsonValue } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
@@ -103,6 +104,24 @@ export interface RetainedImportDependencies {
   vitest: ReadonlySet<string>;
   /** Declared bundled dependencies and peers to keep in each package directory. */
   bundled: ReadonlyMap<string, ReadonlySet<string>>;
+  keptTools?: KeptOxcTools;
+}
+
+/**
+ * The configs that a run still moves to Vite configs. The first migration takes `all`. A later run
+ * retries the `pending` ones, and with `--full` it also takes those in the `root`.
+ */
+export type OxcMerges = 'all' | 'root' | 'pending' | 'none';
+
+export const OXC_TOOL_NAMES: ReadonlySet<string> = new Set(['oxlint', 'oxfmt']);
+
+/** The result of `findKeptOxcTools`. */
+export interface KeptOxcTools {
+  /** The tools (`oxlint`, `oxfmt`) that the commands in each project directory still need. */
+  byProject: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The tools for a command in any directory of the workspace. */
+  inDirectory: (dir: string) => ReadonlySet<string> | undefined;
+  warnings: ReadonlyArray<string>;
 }
 
 export const DISABLED_IMPORT_RULE_CONFIG = JSON.stringify({ enabled: false, overrides: [] });
@@ -119,6 +138,12 @@ export const SHELL_STATE_COMMANDS: ReadonlyArray<string> = [
   'set',
   'unset',
 ];
+/** Those of them that stay in the directory. */
+export const NON_CWD_SHELL_STATE_COMMANDS: ReadonlySet<string> = new Set([
+  'export',
+  'set',
+  'unset',
+]);
 
 // Programs that run commands given as quoted arguments, and which arguments those are,
 // judged by the argument before: every one for `concurrently "tsx watch a.ts" "vp dev"`,
@@ -611,6 +636,83 @@ export function readPackageJsonIfExists(packageJsonPath: string): DependencyBag 
   }
 }
 
+/** The commands in a scripts or lint-staged record. */
+export function recordCommands(record: JsonValue | undefined): Array<string> {
+  if (!isPlainRecord(record)) {
+    return [];
+  }
+  return Object.values(record)
+    .flatMap((value) => (Array.isArray(value) ? value : [value]))
+    .filter((command): command is string => typeof command === 'string');
+}
+
+export function lintStagedJsonFiles(dir: string): Array<string> {
+  return LINT_STAGED_JSON_CONFIG_FILES.flatMap((name) => {
+    const file = path.join(dir, name);
+    return fs.existsSync(file) && isJsonFile(file) ? [file] : [];
+  });
+}
+
+/** The scripts or the lint-staged rules of a package. */
+export interface CommandRecord {
+  file: string;
+  /** The field of package.json. A lint-staged config file has none. */
+  field?: 'scripts' | 'lint-staged';
+  record: JsonObject;
+}
+
+/** Read the scripts and lint-staged rules of the package in `dir`, also from JSON config files. */
+export function readCommandRecords(dir: string): Array<CommandRecord> {
+  const packageJsonPath = path.join(dir, 'package.json');
+  const pkg: JsonObject | undefined = readPackageJsonIfExists(packageJsonPath);
+  return [
+    ...(['scripts', 'lint-staged'] as const).map((field) => ({
+      file: packageJsonPath,
+      field,
+      record: pkg?.[field],
+    })),
+    ...lintStagedJsonFiles(dir).map((file) => ({ file, record: readJsonValue(file) })),
+  ].flatMap(({ record, ...source }) => (isPlainRecord(record) ? [{ ...source, record }] : []));
+}
+
+/** The name of a script or lint-staged rule in a message. */
+export const commandName = (
+  { file, field }: { file: string; field?: string },
+  key: string,
+  rootDir: string,
+): string => `${[displayRelative(file, rootDir), field].filter(Boolean).join(' ')} "${key}"`;
+
+const toBraces = (options: Array<string>) =>
+  options.length > 1 ? `{${options.join(',')}}` : options[0];
+
+/**
+ * The file types and names in a lint-staged pattern, such as `*.js` and `*.wxs` for
+ * `src/**\/*.{js,wxs}`. A pattern such as `*` has none.
+ */
+export function listFileTypes(pattern: string): Array<string> {
+  // `!dist/**` only leaves files out.
+  if (/^!(?!\()/.test(pattern)) {
+    return [];
+  }
+  let braces = pattern
+    .replaceAll(/\s/g, '')
+    .replaceAll(/\[(\w+)\]/g, (_, letters: string) => toBraces(letters.split('')));
+  // Replace the inner groups first, as in `@(js|ts?(x))`.
+  for (let previous = ''; previous !== braces;) {
+    previous = braces;
+    braces = braces.replaceAll(
+      /([?*@+]?)(?<!!)\(([^()]*)\)/g,
+      (_, quantifier: string, options: string) =>
+        toBraces([...(/[?*]/.test(quantifier) ? [''] : []), ...options.split('|')]),
+    );
+  }
+  const types = braceExpand(braces).map((file) =>
+    path.posix.basename(file).replace(/^.*[*?[\](){}!]/, '*'),
+  );
+  // `*.?([cm])[jt]s?(x)` also gives `*.mtsx`, which no tool supports.
+  return [...new Set(types)].filter((type) => !/^\*[^.]*$|\.[cm][jt]sx$/.test(type));
+}
+
 export function pinnedPackageManagerVersion(pkg: {
   packageManager?: string;
   devEngines?: { packageManager?: unknown };
@@ -691,23 +793,18 @@ export function removeReplacedDevDependency(pkg: DependencyBag, name: string): b
 
 /**
  * Remove the bundled packages that Vite+ replaces, except those that preserved
- * imports need. Returns whether the package lists any of them as a
+ * imports and commands need. Returns whether the package lists any of them as a
  * devDependency, kept or not: its rewritten scripts and imports need Vite+.
  */
 export function removeBundledDevDependencies(
   pkg: DependencyBag,
   retained: ReadonlySet<string> | undefined,
-  keepTsdown: boolean,
 ): boolean {
   let declared = false;
   for (const name of REMOVE_PACKAGES) {
     declared ||= pkg.devDependencies?.[name] !== undefined;
     // A kept `catalog:` reference still resolves because `collectCatalogAdditions` keeps its entry.
-    if (
-      !retained?.has(name) &&
-      !declaresRuntimeDependency(pkg, name) &&
-      !(keepTsdown && name === 'tsdown')
-    ) {
+    if (!retained?.has(name) && !declaresRuntimeDependency(pkg, name)) {
       delete pkg.devDependencies?.[name];
     }
   }
@@ -768,14 +865,126 @@ export function rewriteScriptMap(
 export function rewritePackageScriptFields(
   pkg: { scripts?: Scripts; 'lint-staged'?: StagedCommands },
   rewrite: NativeScriptRewrite,
+  rewriteStaged = rewrite,
 ): boolean {
   const scripts = pkg.scripts && rewriteScriptMap(pkg.scripts, rewrite);
   if (scripts) {
     pkg.scripts = scripts;
   }
-  const staged = pkg['lint-staged'] && rewriteScriptMap(pkg['lint-staged'], rewrite);
+  const staged = pkg['lint-staged'] && rewriteScriptMap(pkg['lint-staged'], rewriteStaged);
   if (staged) {
     pkg['lint-staged'] = staged;
   }
   return Boolean(scripts || staged);
+}
+
+export function safeRealpath(targetPath: string): string {
+  try {
+    return fs.realpathSync.native(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+export function isExistingDirectory(targetPath: string): boolean {
+  try {
+    return fs.statSync(targetPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export function isDynamicShellPath(value: string): boolean {
+  return value.includes('$') || value.includes('`') || value.includes('%');
+}
+
+/** The directory after `cd` with these arguments, or `undefined` if they do not tell it. */
+export function resolveCdDirectory(
+  args: ReadonlyArray<string>,
+  currentCwd: string | undefined,
+): string | undefined {
+  let i = 0;
+  while (args[i] === '-L' || args[i] === '-P') {
+    i++;
+  }
+  if (args[i] === '--') {
+    i++;
+  }
+  const dirArg = args[i];
+  if (
+    dirArg === undefined ||
+    i + 1 < args.length ||
+    dirArg === '-' ||
+    dirArg.startsWith('~') ||
+    isDynamicShellPath(dirArg)
+  ) {
+    return undefined;
+  }
+  const dir = dirArg.replaceAll('\\', '/');
+  if (path.isAbsolute(dir)) {
+    return path.resolve(dir);
+  }
+  return currentCwd === undefined ? undefined : path.resolve(currentCwd, dir);
+}
+
+export function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+export function isAllAsciiDigits(value: string): boolean {
+  if (value.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (!isAsciiDigit(value.charCodeAt(i))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isEnvAssignment(token: string): boolean {
+  const eqIndex = token.indexOf('=');
+  if (eqIndex <= 0) {
+    return false;
+  }
+  const first = token.charCodeAt(0);
+  if (!isAsciiLetter(first) && first !== 95) {
+    return false;
+  }
+  for (let i = 1; i < eqIndex; i++) {
+    const code = token.charCodeAt(i);
+    if (!isAsciiLetter(code) && !isAsciiDigit(code) && code !== 95) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isShellCommandFlag(arg: string): boolean {
+  if (arg.length < 2 || arg[0] !== '-' || !arg.endsWith('c')) {
+    return false;
+  }
+  for (let i = 1; i < arg.length; i++) {
+    const code = arg.charCodeAt(i);
+    if (code < 97 || code > 122) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function commandBaseName(command: string): string {
+  const normalized = command.replaceAll('\\', '/');
+  const slashIndex = normalized.lastIndexOf('/');
+  return slashIndex === -1 ? normalized : normalized.slice(slashIndex + 1);
+}
+
+export function matchesCommandName(token: string, name: string): boolean {
+  const base = commandBaseName(token);
+  return base === name || base === `${name}.cmd` || base === `${name}.exe`;
 }

@@ -47,6 +47,14 @@ Generated Zed settings leave typeAware and unusedDisableDirectives unset so Oxli
 }
 ```
 
+## `node --input-type=module -e 'import fs from '\''node:fs'\''; const settings = JSON.parse(fs.readFileSync('\''.zed/settings.json'\'', '\''utf8'\'')); console.log(Object.keys(settings.languages).join('\'', '\''));'`
+
+These are the languages of the Oxc extension for Zed, which matches the names exactly.
+
+```
+Angular, Astro, CSS, GraphQL, Handlebars, HTML, JavaScript, JSX, JSON, JSON5, JSONC, LESS, Markdown, MDX, SCSS, Svelte, TOML, TypeScript, TSX, Vue.js, YAML
+```
+
 ## `vpt json-edit .zed/settings.json lsp.oxlint.initialization_options.settings.typeAware true`
 
 

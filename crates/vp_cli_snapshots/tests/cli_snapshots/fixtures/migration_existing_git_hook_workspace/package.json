@@ -1,0 +1,9 @@
+{
+  "name": "existing-hook-workspace",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "vite": "^7.0.0"
+  },
+  "packageManager": "pnpm@12.11.2"
+}

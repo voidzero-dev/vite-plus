@@ -293,7 +293,8 @@ Projects that already have a `pnpm` field in `package.json` (e.g., with `overrid
 - rewrite `import from '@vitest/browser/{name}'` to `import from 'vite-plus/test/browser/{name}'`, e.g.: `import from '@vitest/browser/context'` to `import from 'vite-plus/test/browser/context'`
 - rewrite `import from '@vitest/browser-playwright'` to `import from 'vite-plus/test/browser-playwright'`
 - rewrite `import from '@vitest/browser-playwright/{name}'` to `import from 'vite-plus/test/browser-playwright/{name}'`
-- `declare module 'vitest'`, `declare module 'vitest/{name}'`, and `declare module '@vitest/browser*'` are intentionally **not** rewritten — `vite-plus/test*` is a thin re-export of upstream `vitest*`, so type augmentations have to target the upstream module identity to merge correctly
+- rewrite `import type V = require('vitest')` and JSDoc types such as `import('vitest').TestContext` like the imports
+- rewrite `declare module 'vitest'`, `'vitest/node'`, and `'vitest/browser'` to `'vite-plus/test'`, `'vite-plus/test/node'`, and `'vite-plus/test/browser'`. With pnpm, a package can have another copy of `vitest` than the one that `vite-plus/test` re-exports, and a declaration that stays on `vitest` then adds its types to that copy. `declare module '@vitest/browser*'` stays. The others stay in packages that list `vitest` in `dependencies` or `peerDependencies` or declare `@nuxt/test-utils`, and in files without imports or exports, where they can replace the whole module. They also stay if a test in the same package or TypeScript project still uses the `vitest` types, through globals or an import that is not rewritten. If other tests of the declaration use `vite-plus/test`, migration prints a warning
 
 **Note**: For Yarn, use `resolutions` instead of `overrides`.
 
@@ -582,8 +583,11 @@ override, and rewrites only the inner command. For example,
 
 The same behavior applies to `eslint` and `prettier` when their optional
 migrations run. Nested launcher forms such as
-`portless --tailscale run bunx --bun vite` are also handled. Other package
-executors remain unchanged and can be addressed separately.
+`portless --tailscale run bunx --bun vite` are also handled.
+
+The [package script rewrite rules](../docs/guide/migrate-rules.md#package-script-rewrite-rules)
+describe how it rewrites `vite` behind `pnpm` and `yarn`.
+Other package executors remain unchanged.
 
 ## Post-Migration Formatting
 
@@ -607,7 +611,7 @@ When an ESLint flat config (`eslint.config.{js,mjs,cjs,ts,mts,cts}`) and `eslint
 3. Delete the ESLint config file
 4. Remove `eslint` from `devDependencies`
 5. Rewrite `eslint` scripts in `package.json` to `vp lint`, stripping ESLint-only flags
-6. Rewrite `eslint` references in lint-staged configs (package.json `lint-staged` field and standalone config files like `.lintstagedrc.json`)
+6. Rewrite `eslint` references in lint-staged configs (package.json `lint-staged` field and standalone config files like `.lintstagedrc.json`), and add `--no-error-on-unmatched-pattern`: Oxlint fails without it when it ignores all staged files. Keep ESLint and its config for a rule that names a file type that the ESLint config covers and Oxlint does not support, such as `*.json`
 7. The existing migration flow picks up `.oxlintrc.json` and merges it into `vite.config.ts`
 
 **Script Rewriting** (powered by [brush-parser](https://github.com/reubeno/brush) for shell AST parsing):
@@ -623,7 +627,7 @@ When an ESLint flat config (`eslint.config.{js,mjs,cjs,ts,mts,cts}`) and `eslint
 | `bunx --bun eslint .`                      | `bunx --bun vp lint .`                   |
 | `npx eslint .`                             | `npx eslint .` (unchanged)               |
 
-Stripped ESLint-only flags: `--cache`, `--ext`, `--parser`, `--parser-options`, `--plugin`, `--rulesdir`, `--resolve-plugins-relative-to`, `--output-file`, `--env`, `--no-eslintrc`, `--no-error-on-unmatched-pattern`, `--debug`, `--no-inline-config`
+Stripped ESLint-only flags: `--cache`, `--ext`, `--parser`, `--parser-options`, `--plugin`, `--rulesdir`, `--resolve-plugins-relative-to`, `--output-file`, `--env`, `--no-eslintrc`, `--debug`, `--no-inline-config`
 
 The rewriter handles:
 
@@ -658,7 +662,7 @@ When a Prettier configuration file (`.prettierrc*`, `prettier.config.*`, or `"pr
 3. Remove `"prettier"` key from package.json if present
 4. Remove `prettier`, its plugins, its shareable configs, and `@types/prettier` from `devDependencies`, unless project files import them, or import Prettier and can load them by name. Remove `"prettier"` from workspace packages that load the same shared config file as the root, unless code still reads it
 5. Rewrite `prettier` scripts in `package.json` to `vp fmt`, stripping Prettier-only flags
-6. Rewrite `prettier` references in lint-staged configs
+6. Rewrite `prettier` references in lint-staged configs, and add `--no-error-on-unmatched-pattern`: Oxfmt fails without it when it ignores all staged files. Keep Prettier and its config for a rule that names a file type that Oxfmt does not support, such as `*.wxs`
 7. Warn about `.prettierignore` if present (Oxfmt supports it, but `ignorePatterns` is recommended)
 8. The existing migration flow picks up `.oxfmtrc.json` and merges it into `vite.config.ts`
 
@@ -669,8 +673,10 @@ When a Prettier configuration file (`.prettierrc*`, `prettier.config.*`, or `"pr
 | `prettier .`                                      | `vp fmt .`                           |
 | `prettier --write .`                              | `vp fmt .`                           |
 | `prettier --check .`                              | `vp fmt --check .`                   |
-| `prettier --list-different .`                     | `vp fmt --check .`                   |
-| `prettier -l .`                                   | `vp fmt --check .`                   |
+| `prettier --list-different .`                     | `vp fmt --list-different .`          |
+| `prettier -l .`                                   | `vp fmt --list-different .`          |
+| `prettier -cw .`                                  | `vp fmt .`                           |
+| `prettier --write --list-different .`             | `vp fmt .`                           |
 | `prettier --write --single-quote --tab-width 4 .` | `vp fmt .`                           |
 | `prettier --config .prettierrc --write .`         | `vp fmt .`                           |
 | `prettier --plugin prettier-plugin-tailwindcss .` | `vp fmt .`                           |
@@ -678,15 +684,16 @@ When a Prettier configuration file (`.prettierrc*`, `prettier.config.*`, or `"pr
 | `prettier --write . && eslint --fix .`            | `vp fmt . && eslint --fix .`         |
 | `bunx --bun prettier --write .`                   | `bunx --bun vp fmt .`                |
 | `npx prettier --write .`                          | `npx prettier --write .` (unchanged) |
+| `prettier --write $(git diff --name-only)`        | unchanged, the list can be empty     |
 
 **Stripped Prettier-only flags**:
 
-- Value flags: `--config`, `--ignore-path`, `--plugin`, `--parser`, `--cache-location`, `--cache-strategy`, `--log-level`, `--stdin-filepath`, `--cursor-offset`, `--range-start`, `--range-end`, `--config-precedence`, `--tab-width`, `--print-width`, `--trailing-comma`, `--arrow-parens`, `--prose-wrap`, `--end-of-line`, `--html-whitespace-sensitivity`, `--quote-props`, `--embedded-language-formatting`, `--experimental-ternaries`
+- Value flags: `--config`, `--plugin`, `--parser`, `--cache-location`, `--cache-strategy`, `--log-level`, `--stdin-filepath`, `--cursor-offset`, `--range-start`, `--range-end`, `--config-precedence`, `--tab-width`, `--print-width`, `--trailing-comma`, `--arrow-parens`, `--prose-wrap`, `--end-of-line`, `--html-whitespace-sensitivity`, `--quote-props`, `--embedded-language-formatting`, `--experimental-ternaries`
 - Boolean flags: `--write`, `--cache`, `--no-config`, `--no-editorconfig`, `--with-node-modules`, `--require-pragma`, `--insert-pragma`, `--no-bracket-spacing`, `--single-quote`, `--no-semi`, `--jsx-single-quote`, `--bracket-same-line`, `--use-tabs`, `--debug-check`, `--debug-print-doc`, `--debug-benchmark`, `--debug-repeat`
 
-**Converted flags**: `--list-different` / `-l` → `--check`
+**Converted flags**: `-c` → `--check`, `-l` → `--list-different`, `--ignore-unknown` / `-u` → `--no-error-on-unmatched-pattern`. Combined short flags, such as `-uc`, are split first. With `--write`, Prettier formats the files even next to `--check` or `--list-different`, so migration strips these two
 
-**Kept flags**: `--check`, `--fix`, `--no-error-on-unmatched-pattern`, positional args (file paths/globs)
+**Kept flags**: `--check`, `--list-different`, `--ignore-path`, `--no-error-on-unmatched-pattern`, positional args (file paths/globs)
 
 **Behavior**:
 

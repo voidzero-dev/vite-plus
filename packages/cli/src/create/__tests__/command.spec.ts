@@ -14,7 +14,12 @@ vi.mock('../../../binding/index.js', () => ({
   runCommand: mockRunCommand,
 }));
 
-const { prependToPathToEnvs, runCommandAndDetectProjectDir } = await import('../command.ts');
+const {
+  isProjectReplaced,
+  prependToPathToEnvs,
+  readExistingProject,
+  runCommandAndDetectProjectDir,
+} = await import('../command.ts');
 
 const tempDirs: Array<string> = [];
 
@@ -228,6 +233,15 @@ describe('runCommandAndDetectProjectDir', () => {
         ).toEqual(project('feature/web'));
       });
 
+      it('selects the first of the new packages at the same depth', async () => {
+        expect(
+          await detectProject(order(['app', 'app-e2e']), () => {
+            writePackageJson('app');
+            writePackageJson('app-e2e');
+          }),
+        ).toEqual(project('app'));
+      });
+
       it.each([undefined, '--overwrite', 'other'])(
         'does not select a replaced package for the target %s',
         async (requestedDir) => {
@@ -286,5 +300,61 @@ describe('prependToPathToEnvs', () => {
     expect(prependToPathToEnvs(dir, { Path: joinDirs(node, system) })).toEqual({
       Path: expected,
     });
+  });
+});
+
+describe('isProjectReplaced', () => {
+  const manifest = '{ "scripts": { "prepare": "vp config" } }';
+  const writeManifest = (dir: string) => fs.writeFileSync(path.join(dir, 'package.json'), manifest);
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['writes the manifest in place', false, writeManifest],
+    [
+      'renames a new manifest over the old one',
+      false,
+      (dir: string) => {
+        fs.writeFileSync(path.join(dir, 'package.json.tmp'), manifest);
+        fs.renameSync(path.join(dir, 'package.json.tmp'), path.join(dir, 'package.json'));
+      },
+    ],
+    [
+      'removes the project files except .git',
+      true,
+      (dir: string) => {
+        // The new files exist before the old ones go, so that no inode number is used again.
+        const next = path.join(dir, '.git/next');
+        fs.mkdirSync(path.join(next, 'src'), { recursive: true });
+        writeManifest(next);
+        for (const name of ['src', 'package.json']) {
+          fs.rmSync(path.join(dir, name), { recursive: true });
+          fs.renameSync(path.join(next, name), path.join(dir, name));
+        }
+      },
+    ],
+  ])('detects a template that %s', (_, expected, runTemplate) => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, '.git'));
+    fs.mkdirSync(path.join(dir, 'src'));
+    writeManifest(dir);
+    const existing = readExistingProject(dir);
+    expect(existing?.scripts).toEqual({ prepare: 'vp config' });
+
+    runTemplate(dir);
+
+    expect(isProjectReplaced(dir, existing!)).toBe(expected);
+  });
+
+  it('returns undefined for a directory without a valid manifest', () => {
+    const dir = makeTempDir();
+    expect(readExistingProject(dir)).toBeUndefined();
+    expect(readExistingProject(path.join(dir, 'missing'))).toBeUndefined();
+    fs.writeFileSync(path.join(dir, 'package.json'), '{,}');
+    expect(readExistingProject(dir)).toBeUndefined();
   });
 });

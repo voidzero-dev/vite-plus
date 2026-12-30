@@ -1,0 +1,55 @@
+# Migration runs these rules before those of vite-tools.yml, and only for the scripts of a
+# workspace root where `vp dev`, `vp build` and `vp preview` without arguments pick another
+# package. Vite runs in the root, so the command has to name it.
+
+# vite serve => vite dev
+---
+id: replace-vite-serve-in-root
+language: bash
+rule:
+  kind: word
+  regex: '^serve$'
+  follows:
+    kind: command_name
+    regex: '^vite$'
+fix: dev
+
+# vite => vite dev
+---
+id: replace-vite-in-root
+language: bash
+rule:
+  kind: command_name
+  regex: '^vite$'
+  not:
+    precedes:
+      stopBy: end
+      not:
+        regex: '^--$'
+fix: vite dev
+
+# vite build => vp -C . build
+# `$ARGS`, `$(cat args)` and `"$@"` can be empty, so they do not count as arguments.
+# Right after `cd apps/web`, the command runs there. Elsewhere, `-C .` is always correct.
+---
+id: replace-vite-subcommand-in-root
+language: bash
+rule:
+  kind: command_name
+  regex: '^vite$'
+  precedes:
+    regex: '^(dev|build|preview)$'
+    not:
+      precedes:
+        stopBy: end
+        not:
+          regex: '^(--$|[$`]|"\$@"$)'
+  not:
+    inside:
+      stopBy: end
+      follows:
+        regex: '^(&&|;)$'
+        follows:
+          kind: command
+          regex: '^cd\s+(\./)?[\w@][\w@/-]*$'
+fix: vp -C .

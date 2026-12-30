@@ -1,0 +1,7 @@
+{
+  "name": "globals",
+  "private": true,
+  "devDependencies": {
+    "vitest": "^5.0.0"
+  }
+}

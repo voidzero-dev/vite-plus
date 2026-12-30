@@ -37,8 +37,8 @@ use self::{
     execution::{FilterStream, resolve_and_execute, resolve_and_execute_with_filter},
     handler::{VitePlusCommandHandler, VitePlusConfigLoader},
     help::{
-        handle_cli_parse_error, normalize_help_args, print_help, should_print_help,
-        should_suppress_subcommand_stdout,
+        handle_cli_parse_error, initializes_config, normalize_help_args, print_help,
+        should_print_help,
     },
     types::CLIArgs,
 };
@@ -66,7 +66,7 @@ async fn execute_direct_subcommand(
     let bare_command = subcommand.bare_app_command();
     let bare_dev = bare_command == Some("dev");
     if !bare_dev {
-        script_note::print(raw_subcommand, &cwd);
+        script_note::print(raw_subcommand, raw_args.get(1..).unwrap_or_default(), &cwd);
     }
 
     // A bare app command at a workspace root resolves its target first
@@ -155,7 +155,7 @@ async fn execute_direct_subcommand(
             .map(Outcome::Exit);
         }
         other => {
-            if should_suppress_subcommand_stdout(&other) {
+            if initializes_config(&other) {
                 resolve_and_execute_with_filter(
                     &resolver,
                     other,
@@ -735,8 +735,9 @@ mod tests {
 
         vp_shared::EnvConfig::with_vars_async(
             [
-                (vp_shared::env_vars::VP_HOME, vp_home.as_os_str()),
-                (vp_shared::env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
+                (vp_shared::env_vars::VP_HOME, Some(vp_home.as_os_str())),
+                (vp_shared::env_vars::VP_PM_REGISTRY, Some(std::ffi::OsStr::new(&registry))),
+                (vp_shared::env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let result = envs_with_explicit_package_manager_path(&cwd, envs).await;

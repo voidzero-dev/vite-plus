@@ -29,6 +29,7 @@ import { mergeFlags } from './pack-flags.ts';
 import { describeRolldownMismatch } from './pack-rolldown-range.ts';
 import { expandWorkspaceConfigs } from './pack-workspace.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
+import { muteSlowConfigNote } from './slow-config-note.ts';
 import { parseJsonObject } from './utils/json-value.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
 
@@ -199,6 +200,7 @@ cli
         },
       };
 
+      muteSlowConfigNote(true);
       const loaded = flags.config === false ? undefined : await resolvePackConfig(process.cwd());
       const configDeps = new Set(loaded?.dependencies);
       const pack = await resolvePackFunction(loaded?.config.pack, flags, context);
@@ -319,6 +321,7 @@ cli
         // or a workspace without buildable packages is not a silent no-op build.
         throw new Error('No valid configuration found.');
       }
+      muteSlowConfigNote(!configs.some((config) => config.logger.level === 'info'));
       if (flags.concurrency !== undefined && configs.some((config) => config.watch)) {
         globalLogger.warn('`--concurrency` is not supported in watch mode and will be ignored.');
       }

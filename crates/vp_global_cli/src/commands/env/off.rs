@@ -16,14 +16,21 @@ pub async fn execute(scope: Option<String>) -> Result<ExitStatus, Error> {
     let component = management_component(scope);
     vp_shared::output::print_stdout_line(format_args!("\u{2713} {component} set to system-first."));
     vp_shared::output::print_stdout_line(format_args!(""));
-    vp_shared::output::print_stdout_line(format_args!(
-        "Selected commands and shims will now prefer system tools, falling back to managed tools."
-    ));
-    vp_shared::output::print_stdout_line(format_args!(""));
-    vp_shared::output::print_stdout_line(format_args!(
-        "Run {} to always use Vite+ managed tools.",
-        help::accent_command("vp env on")
-    ));
+    // VP_ENV_FORBIDDEN=1 allows no managed tools and rejects `vp env on`.
+    if vp_shared::EnvConfig::get().env_forbidden {
+        vp_shared::output::print_stdout_line(format_args!(
+            "Selected commands and shims will now prefer system tools."
+        ));
+    } else {
+        vp_shared::output::print_stdout_line(format_args!(
+            "Selected commands and shims will now prefer system tools, falling back to managed tools."
+        ));
+        vp_shared::output::print_stdout_line(format_args!(""));
+        vp_shared::output::print_stdout_line(format_args!(
+            "Run {} to always use Vite+ managed tools.",
+            help::accent_command("vp env on")
+        ));
+    }
 
     Ok(ExitStatus::default())
 }

@@ -47,7 +47,8 @@ export function handleInstallResult(
     const nextStep = installSummary.releaseAgeBlock
       ? `${installSummary.releaseAgeBlock} Then run \`vp install\` in ${rootDir}.`
       : `Run \`vp install\` manually in ${rootDir} to resync node_modules.`;
-    const message = `Dependency installation failed (exit code ${exitCode}). ${nextStep}`;
+    const trustPolicyFix = installSummary.trustPolicyFix ? ` ${installSummary.trustPolicyFix}` : '';
+    const message = `Dependency installation failed (exit code ${exitCode}). ${nextStep}${trustPolicyFix}`;
     warnMsg(message);
     report.warnings.push(message);
     if (options?.propagateExitCode !== false) {
@@ -124,7 +125,7 @@ function addLocked(locked: LockedPackages, name: string, version: unknown) {
  * or unknown. Only pnpm >= 10, npm >= 12, and Yarn Berry skip build scripts, so
  * only their lockfile formats matter here.
  */
-function readLockedPackages(
+export function readLockedPackages(
   rootDir: string,
   packageManager: PackageManager | undefined,
 ): LockedPackages | undefined {

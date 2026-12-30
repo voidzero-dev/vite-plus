@@ -32,6 +32,9 @@ vite.config.cjs
     Docs: https://viteplus.dev/guide/vitest-v5#resolve-migration-findings
   1:1 REVIEW [source-parse] Parse and review this file before migration: A 'return' statement can only be used within a function body.
     Docs: https://viteplus.dev/guide/vitest-v5#resolve-migration-findings
+→ Manual follow-up:
+  - Run `vp check --fix` for new formatting or lint issues.
+    Release notes: https://github.com/voidzero-dev/vite-plus/releases
 ```
 
 ## `vpt print-file .vite-hooks/pre-commit`

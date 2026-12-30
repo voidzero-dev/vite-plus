@@ -5,8 +5,9 @@
  * not the global `vpx`, runs in package.json scripts. It never hands off to the global
  * CLI. Script files run with the loader shipped in this package, and `--watch` runs the
  * watcher in `script-watch.ts` in this process. A binary installed in
- * `node_modules/.bin` runs directly; a versioned package, `--package`, or
- * `--shell-mode` runs with this package's `vp dlx`. See `packageInvocation`.
+ * `node_modules/.bin` runs directly; a versioned package, `--package`, `--shell-mode`,
+ * or, with `--yes`, a package that is not installed runs with this package's `vp dlx`.
+ * See `packageInvocation`.
  *
  * Only `vp dlx` loads the CLI bundle and the native binding. A script's own Node.js
  * process loads the binding through `script-preload.cjs`.
@@ -17,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
 
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 
 import { exitCodeFromClose } from './utils/command.ts';
 import { errorMessage } from './utils/error.ts';
@@ -40,14 +41,23 @@ function errorMsg(message: string) {
   console.error(styleText(['red', 'bold'], 'error:'), message);
 }
 
+function isAccessibleDirectory(dir: string): boolean {
+  try {
+    return statSync(dir).isDirectory();
+  } catch {
+    // Missing, or a parent directory that this process must not read.
+    return false;
+  }
+}
+
 /** `env` with every existing `node_modules/.bin` from `cwd` up first on PATH, nearest first, like the global CLI. */
 function prependLocalBins(env: NodeJS.ProcessEnv, cwd: string): NodeJS.ProcessEnv {
   const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH') ?? 'PATH';
   const entries = (env[key] ?? '').split(path.delimiter).filter(Boolean);
-  const bins = nodeModulesBinPaths(cwd).filter(
-    (bin) => !entries.includes(bin) && statSync(bin, { throwIfNoEntry: false })?.isDirectory(),
-  );
-  env[key] = [...bins, ...entries].join(path.delimiter);
+  const bins = nodeModulesBinPaths(cwd).filter(isAccessibleDirectory);
+  // On Windows, an entry can have `/` separators.
+  const others = entries.filter((entry) => !bins.includes(entry.replaceAll('/', path.sep)));
+  env[key] = [...bins, ...others].join(path.delimiter);
   return env;
 }
 
@@ -204,6 +214,7 @@ Options:
   -p, --package <NAME>  Package(s) to download
   -c, --shell-mode      Execute the command within a shell environment
   -s, --silent          Suppress all output except the command's output
+  -y, --yes             Download a package that is not installed
       --tsconfig <PATH> tsconfig.json to use when running a script
   -v, --version         Print the Vite+ version
   -h, --help            Print help
@@ -211,7 +222,8 @@ Options:
 Before a script, --watch reruns it when a file it uses changes (see \`vpx --watch --help\`).
 
 This project-local vpx runs in package.json scripts. It runs binaries installed in
-node_modules/.bin, and downloads a package only for a version, --package, or --shell-mode.
+node_modules/.bin, and downloads a package only for --yes, a version, --package, or
+--shell-mode.
 
 Examples:
   vpx eslint .                           # Run eslint from node_modules/.bin

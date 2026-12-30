@@ -129,6 +129,10 @@ pub const VP_USE_PROJECT_VITE: &str = "VP_USE_PROJECT_VITE";
 /// Runtime settings passed from vp check to its formatter and linter.
 pub const VP_CONFIG_SNAPSHOT_FILE: &str = "VP_CONFIG_SNAPSHOT_FILE";
 
+/// Set (to `1`) by vp for the formatter, linter, or pack process that it starts, so
+/// that the process prints a note if the config takes long to load.
+pub const VP_SLOW_CONFIG_NOTE: &str = "VP_SLOW_CONFIG_NOTE";
+
 /// Override package manager and version for vp commands (for example, `pnpm@10.18.0`).
 /// Direct package-manager shims use their own version overrides instead.
 pub const VP_PACKAGE_MANAGER: &str = "VP_PACKAGE_MANAGER";
@@ -264,7 +268,8 @@ pub const VP_RAW_SUBCOMMAND: &str = "VP_RAW_SUBCOMMAND";
 /// its arguments.
 pub const VP_EXPLICIT_CHDIR: &str = "VP_EXPLICIT_CHDIR";
 
-/// One-shot origin for copyable bare `vp dev` suggestions after global delegation.
+/// One-shot origin for copyable bare `vp dev` and `vp migrate` suggestions after
+/// global delegation.
 pub const VP_DEV_INVOCATION_DIR: &str = "VP_DEV_INVOCATION_DIR";
 
 /// Path to the vp binary, passed to JS scripts so they can invoke CLI commands.

@@ -90,8 +90,8 @@ pub enum Error {
     /// entry's effective `onFail` is `error` or `download`
     #[error(
         "devEngines.runtime.version \"{version}\" in {path} is not a valid semver range \
-         (see devEngines spec). Use a semver version or range instead, or run \
-         `vp env pin lts` in that directory to pin the current LTS version"
+         (see devEngines spec). Use a semver version or range instead{}",
+        pin_lts_hint()
     )]
     InvalidDevEnginesRuntimeVersion { version: Str, path: Box<AbsolutePath> },
 
@@ -142,4 +142,13 @@ pub enum Error {
     /// Semver range parsing error
     #[error(transparent)]
     SemverRange(#[from] js_semver::SemverError),
+}
+
+/// `VP_ENV_FORBIDDEN=1` rejects `vp env pin <version>`.
+fn pin_lts_hint() -> &'static str {
+    if vp_shared::EnvConfig::get().env_forbidden {
+        ""
+    } else {
+        ", or run `vp env pin lts` in that directory to pin the current LTS version"
+    }
 }

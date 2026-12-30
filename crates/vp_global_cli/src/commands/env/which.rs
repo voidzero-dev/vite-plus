@@ -138,17 +138,8 @@ async fn locate_npm_link_binary(tool: &str) -> Result<AbsolutePathBuf, Error> {
 async fn locate_npm_link_binary(tool: &str) -> Result<AbsolutePathBuf, Error> {
     let cmd_path = get_bin_dir()?.join(format!("{tool}.cmd"));
     let content = tokio::fs::read_to_string(&cmd_path).await?;
-    let mut lines = content.lines();
-    let source = match (lines.next(), lines.next(), lines.next(), lines.next()) {
-        (Some("@echo off"), Some(line), Some("exit /b %ERRORLEVEL%"), None)
-            if line.starts_with('"') && line.ends_with("\" %*") =>
-        {
-            &line[1..line.len() - "\" %*".len()]
-        }
-        _ => {
-            return Err(Error::Other(format!("Invalid npm link wrapper for {tool}").into()));
-        }
-    };
+    let source = shim::dispatch::npm_wrapper_source(&content)
+        .ok_or_else(|| Error::Other(format!("Invalid npm link wrapper for {tool}").into()))?;
 
     AbsolutePathBuf::new(std::path::PathBuf::from(source))
         .ok_or_else(|| Error::Other(format!("Invalid npm link target for {tool}").into()))
@@ -190,7 +181,10 @@ async fn execute_package_manager_tool(
     if !tokio::fs::try_exists(&tool_path).await.unwrap_or(false) {
         output::error(&format!("{} not found", style(tool).for_stderr().bold()));
         eprintln!("{expected_type} {version} is not installed.");
-        eprintln!("Run 'vp install' inside the project to download it.");
+        // VP_ENV_FORBIDDEN=1 prevents the download.
+        if !vp_shared::EnvConfig::get().env_forbidden {
+            eprintln!("Run 'vp install' inside the project to download it.");
+        }
         return Ok(Some(exit_status(1)));
     }
 
@@ -244,7 +238,10 @@ async fn execute_core_tool(
     if !tokio::fs::try_exists(&tool_path).await.unwrap_or(false) {
         output::error(&format!("{} not found", style(tool).for_stderr().bold()));
         eprintln!("Node.js {} is not installed.", resolution.version);
-        eprintln!("Run 'vp env install {}' to install it.", resolution.version);
+        // VP_ENV_FORBIDDEN=1 rejects `vp env install`.
+        if !vp_shared::EnvConfig::get().env_forbidden {
+            eprintln!("Run 'vp env install {}' to install it.", resolution.version);
+        }
         return Ok(exit_status(1));
     }
 

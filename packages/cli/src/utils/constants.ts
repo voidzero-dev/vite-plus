@@ -49,7 +49,7 @@ export const NATIVE_DTS_TYPESCRIPT_VERSION = '7.1.2';
 
 // Exact action release used by generated workflows and the @v1 migration.
 // The Renovate custom manager keeps this value current.
-export const SETUP_VP_VERSION = 'v1.23.1';
+export const SETUP_VP_VERSION = 'v1.23.3';
 
 export const TSDOWN_MIGRATION_SKILL_URL =
   'https://github.com/rolldown/tsdown/blob/main/skills/tsdown-migrate/SKILL.md';
@@ -125,9 +125,8 @@ export const DEFAULT_ENVS = {
   NODE_PACKAGE_MANAGER: 'vite-plus',
 } as const;
 
-// Env var set while `vite.config.ts` is loaded only to read a config block, not
-// to run the Vite pipeline. `lazyPlugins` skips the user's plugin factory while
-// it is `'1'`. Single source of truth shared by `withConfigMetadataResolution`
-// (in-process) and the oxlint/oxfmt resolvers (which load the config in
-// a subprocess).
+// Env var that the oxlint/oxfmt resolvers set for their subprocess, which loads
+// `vite.config.ts` only to read a config block, not to run the Vite pipeline.
+// `lazyPlugins` skips the user's plugin factory while it is `'1'`. In-process
+// reads use `withConfigMetadataResolution` instead, which does not set it.
 export const CONFIG_METADATA_ENV = 'VP_RESOLVING_CONFIG_METADATA';

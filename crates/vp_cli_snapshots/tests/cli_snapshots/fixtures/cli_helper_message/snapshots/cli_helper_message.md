@@ -117,6 +117,9 @@ Options:
   --json      Output in JSON format
   -h, --help  Print help
 
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
+
 Documentation: https://viteplus.dev/guide/package-management/
 ```
 
@@ -163,6 +166,9 @@ Commands:
 
 Options:
   -h, --help  Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 
 Documentation: https://viteplus.dev/guide/package-management/
 ```
@@ -255,6 +261,9 @@ Options:
   --filter <PATTERN>       Filter packages in monorepo
   -g, --global             List global packages
   -h, --help               Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 
 Documentation: https://viteplus.dev/guide/package-management/
 ```
@@ -372,6 +381,9 @@ Options:
   --json      Output in JSON format
   -h, --help  Print help
 
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
+
 Documentation: https://viteplus.dev/guide/package-management/
 ```
 
@@ -392,11 +404,14 @@ Options:
   -p, --package <NAME>  Package(s) to install if not found locally
   -c, --shell-mode      Execute the command within a shell environment
   -s, --silent          Suppress all output except the command's output
+  -y, --yes             Download a package that is not installed without asking
       --tsconfig <PATH> tsconfig.json to use when running a script
   -v, --version         Print the Vite+ version
   -h, --help            Print help
 
 Before a script, --watch reruns it when a file it uses changes (see `vpx --watch --help`).
+
+In a terminal, vpx asks before it downloads a package that is not installed.
 
 Examples:
   vpx eslint .                           # Run local eslint (or download)
@@ -442,6 +457,11 @@ Inspect:
   list, ls                List locally installed environment components
   list-remote, ls-remote  List available versions from component registries
 
+Environment:
+  VP_NODE_VERSION     Override the Node.js version (e.g. 22)
+  VP_PACKAGE_MANAGER  Select the package manager for vp commands (e.g. pnpm@10)
+  VP_ENV_FORBIDDEN=1  Disable Vite+ management of Node.js and package managers
+
 Examples:
   Setup:
     vp env setup                  # Create Node.js and package-manager shims
@@ -476,6 +496,27 @@ Related Commands:
   vp update -g [package]        # Update global packages
   vp outdated -g [package]      # List outdated packages
   vp list -g [package]          # List global packages
+
+Documentation: https://viteplus.dev/guide/env
+```
+
+## `vp env print --help`
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+Usage: vp env print [SCOPE]
+
+Print shell snippet to set environment for current session
+
+Arguments:
+  [SCOPE]  Limit output to node, pm, npm, pnpm, yarn, or bun
+
+Options:
+  -h, --help  Print help
+
+Environment:
+  VP_SHELL  Choose the shell syntax for the PATH snippet (e.g. fish)
 
 Documentation: https://viteplus.dev/guide/env
 ```

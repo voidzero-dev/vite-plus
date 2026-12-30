@@ -40,7 +40,7 @@ check package.json
   "name": "migration-monorepo-pnpm-overrides-dependency-selector",
   "version": "1.0.0",
   "scripts": {
-    "dev": "vp dev",
+    "dev": "vp -C . dev",
     "prepare": "vp config"
   },
   "devDependencies": {

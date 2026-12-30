@@ -67,11 +67,21 @@ export interface OxcResolveOptions {
   getCurrentDirectory?: () => string;
 }
 
+/** The code `transformForRequire` hands to the `require()` hook. */
+export interface RequireOutput {
+  code: string;
+  /** The source map as a JSON string */
+  map?: string;
+}
+
 export interface ResolveContext {
   /** Export conditions of the relevant `package.json` */
   conditions: Array<string>;
-  /** An object whose key-value pairs represent the assertions for the module to import */
-  importAttributes: Record<string, string>;
+  /**
+   * An object whose key-value pairs represent the assertions for the module to import.
+   * `mock.module()` of `node:test` sends `null` on Node.js 20, 22 and 24 before 24.11.1.
+   */
+  importAttributes: Record<string, string> | null;
   parentURL?: string;
 }
 
@@ -3044,7 +3054,7 @@ export interface BindingGeneratedCodeOptions {
 export type BindingHmrUpdate =
   | {
       type: 'Changed';
-      changedIds: Array<string> /** Every module stamped at `gen`. A client drops its factory of each one. */;
+      changedIds: Array<string>; /** Every module stamped at `gen`. A client drops its factory of each one. */
       staleIds: Array<string>;
       gen: number;
     }
@@ -4271,6 +4281,12 @@ export interface BatchRewriteResult {
 /** Stop the run in progress: kill its tasks and restore the original state. */
 export declare function cancelStaged(): void;
 
+/**
+ * Whether a bare `vp dev`, `vp build`, or `vp preview` can pick another package than the one in
+ * this directory, where Vite runs in place.
+ */
+export declare function canPickAnotherPackage(directory: string): boolean;
+
 /** Classify the declaration compiler used by a Vite or standalone tsdown config. */
 export declare function classifyNativePreviewPackConfig(
   source: string,
@@ -4312,6 +4328,8 @@ export interface CliOptions {
   vitePlusPackagePath: string;
   /** Read dynamic check settings without running Vite plugin hooks. */
   resolveCheckConfig: (err: Error | null, arg: JsCheckConfigContext) => Promise<string>;
+  /** Evaluate the config that several tool runs of `vp check` read, and share it with them. */
+  shareNearestConfig: (err: Error | null, arg: JsNearestConfigContext) => Promise<undefined>;
   /** Resolve dynamic task settings through Vite. */
   resolveUniversalViteConfig: (err: Error | null, arg: string) => Promise<string>;
 }
@@ -4491,6 +4509,17 @@ export declare function findRetainedVitestPackages(
   importRuleConfig: string,
 ): Array<RetainedImportPackage>;
 
+/**
+ * The `declare module 'vitest'` declarations that `rewriteImportsInDirectory` moves when it
+ * gets the same options, and the files that can use them. Empty without such a declaration.
+ */
+export declare function findVitestTypeFiles(
+  root: string,
+  preserveVitestInNuxtPackages: boolean,
+  importRuleConfig?: string | undefined | null,
+  projectDirs?: Array<string> | undefined | null,
+): Array<VitestTypeFile>;
+
 /** Read the same `VP_PACKAGE_MANAGER` override used by `vp install`. */
 export declare function getPackageManagerOverride(): PackageManagerOverride | null;
 
@@ -4563,8 +4592,17 @@ export interface JsCommandResolvedResult {
   skipVitestRunPrefix?: boolean;
 }
 
+/** The tool runs of `vp check` that start without `-c` and look up a config from `cwd`. */
+export interface JsNearestConfigContext {
+  cwd: string;
+  /** The config field that each run reads, `fmt` or `lint`, in the order of the runs. */
+  reads: Array<string>;
+  /** The environment that the tools get, without the variables that only one tool gets. */
+  envs: Record<string, string>;
+}
+
 /** Whether a script has a command that `rewrite_prettier` leaves on Prettier. */
-export declare function keepsPrettier(script: string): boolean;
+export declare function keepsPrettier(script: string, appendsFiles: boolean): boolean;
 
 /**
  * List the simple commands in shell text at any depth, in source order, to find the
@@ -4769,12 +4807,13 @@ export interface RetainedOxcImports {
  * # Arguments
  *
  * * `scripts_json` - The scripts section as a JSON string
+ * * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
  *
  * # Returns
  *
  * * `updated` - The updated scripts JSON string, or `null` if no changes were made
  */
-export declare function rewriteEslint(scriptsJson: string): string | null;
+export declare function rewriteEslint(scriptsJson: string, appendsFiles: boolean): string | null;
 
 /**
  * Rewrite imports in all TypeScript/JavaScript files under a directory
@@ -4790,6 +4829,8 @@ export declare function rewriteEslint(scriptsJson: string): string | null;
  *   specifiers throughout packages that declare `@nuxt/test-utils`
  * * `project_dirs` - Directories of the packages that migration covers; all of
  *   them when omitted
+ * * `kept_vitest_declarations` - Files from `findVitestTypeFiles` whose
+ *   `declare module 'vitest'` stays
  *
  * # Returns
  *
@@ -4813,6 +4854,7 @@ export declare function rewriteImportsInDirectory(
   oxlintOwnerDirs?: Array<string> | undefined | null,
   importRuleConfig?: string | undefined | null,
   projectDirs?: Array<string> | undefined | null,
+  keptVitestDeclarations?: Array<string> | undefined | null,
 ): BatchRewriteResult;
 
 /**
@@ -4826,6 +4868,17 @@ export declare function rewriteNativePreviewPackConfigToTsc(
 ): string | null;
 
 /**
+ * Rewrite all `scripts` of a `package.json` like `rewriteScripts`, and also `vite` where `pnpm`
+ * or `yarn` starts it. `pnpm vite`, `yarn vite` and `yarn run vite` stay if a script named `vite`
+ * (other than `"vite": "vite"`), `previte`, `postvite` or `vp` would run before or after the
+ * rewrite, so this needs all scripts at once. Values that are not strings stay too.
+ */
+export declare function rewritePackageScripts(
+  scriptsJson: string,
+  rulesYaml: string,
+): string | null;
+
+/**
  * Rewrite Prettier scripts: rename `prettier` → `vp fmt` and strip Prettier-only flags.
  *
  * Uses brush-parser to parse shell commands, so it correctly handles env var prefixes,
@@ -4834,19 +4887,22 @@ export declare function rewriteNativePreviewPackConfigToTsc(
  * # Arguments
  *
  * * `scripts_json` - The scripts section as a JSON string
+ * * `appends_files` - Whether the scripts are lint-staged rules, which always get file names
  *
  * # Returns
  *
  * * `updated` - The updated scripts JSON string, or `null` if no changes were made
  */
-export declare function rewritePrettier(scriptsJson: string): string | null;
+export declare function rewritePrettier(scriptsJson: string, appendsFiles: boolean): string | null;
 
 /**
  * Rewrite scripts json content using rules from rules_yaml
  *
+ * For a lint-staged config or a part of the scripts of a `package.json`; `rewritePackageScripts` takes all of them.
+ *
  * # Arguments
  *
- * * `scripts_json` - The scripts section of the package.json file as a JSON string
+ * * `scripts_json` - The commands by name, or by file pattern in a lint-staged config, as a JSON string
  * * `rules_yaml` - The ast-grep rules.yaml as a YAML string
  *
  * # Returns
@@ -4951,6 +5007,12 @@ export interface RunResult {
 
 /** Run the staged tasks and return the process exit code. */
 export declare function runStaged(options: StagedRunOptions): Promise<number>;
+
+/**
+ * Whether a tip after `vp <command> <args>` can print. The rules for all optional
+ * notes of both CLIs are in `vp_shared::OptionalNote`.
+ */
+export declare function shouldPrintTip(command: string, args: Array<string>): boolean;
 
 /**
  * Whether the Vite+ banner should be emitted in the current environment.
@@ -5112,6 +5174,16 @@ export declare function upsertJsonConfig(
 /** Render the Vite+ header using the Rust implementation. */
 export declare function vitePlusHeader(): string;
 
+export interface VitestTypeFile {
+  path: string;
+  /** The modules of its declarations that `rewriteImportsInDirectory` moves, such as `vitest`. */
+  declarations: Array<string>;
+  /** The `vitest*` and `vite-plus/test*` modules that it imports after the rewrite. */
+  imports: Array<string>;
+  /** It calls a function that test globals can supply, such as `expect`, and does not import it. */
+  mayUseGlobals: boolean;
+}
+
 /** Resolved on-disk category roots from [`vp_shared::EnvConfig`]. */
 export interface VpDirsJs {
   bin: string;
@@ -5155,8 +5227,24 @@ export declare namespace oxcNode {
   }
   export class OxcTransformer {
     constructor(cwd?: string | undefined | null, helperModuleName?: string | undefined | null);
-    transform(path: string, source: string | Uint8Array): oxcNode.TransformOutput;
+    /**
+     * Compiles a file for the CommonJS loader. The source map leaves out the source where only
+     * Node.js reads the map.
+     */
+    transformForRequire(path: string, source: string | Uint8Array): RequireOutput;
   }
+  /**
+   * `createResolve` for the hook that runs last: a file that oxc-node finds is then the answer,
+   * and Node.js does not resolve it a second time. See `isFirstPreload`.
+   */
+  export function createLastResolve(
+    specifier: string,
+    context: ResolveContext,
+    nextResolve: (
+      arg0: string,
+      arg1?: ResolveContext | undefined | null,
+    ) => ResolveFnOutput | Promise<ResolveFnOutput>,
+  ): ResolveFnOutput | Promise<ResolveFnOutput>;
   export function createResolve(
     specifier: string,
     context: ResolveContext,
@@ -5174,6 +5262,12 @@ export declare namespace oxcNode {
     path?: string | undefined | null,
     source?: string | undefined | null,
   ): void;
+  /**
+   * Whether one of `names`, each a way to name a module after `--require` or `--import`, is the
+   * first module that Node.js preloads, so that no other code registered hooks before it. Only
+   * for the main thread.
+   */
+  export function isFirstPreload(names: Array<string>): boolean;
   export function load(
     url: string,
     context: LoadContext,
@@ -5183,6 +5277,13 @@ export declare namespace oxcNode {
     ) => LoadFnOutput | Promise<LoadFnOutput>,
     helperModuleName?: string | undefined | null,
   ): LoadFnOutput | Promise<LoadFnOutput>;
+  /** The path of the file that `createResolve` finds, for `require()`. */
+  export function resolveForRequire(
+    cwd: string,
+    parent: string,
+    specifier: string,
+    conditions: Array<string>,
+  ): string | null;
   /**
    * Turn the expansion of `import.meta.glob` on or off for this thread; oxc-node's default
    * is off.
@@ -5193,12 +5294,6 @@ export declare namespace oxcNode {
   export function takeWatchDependencies(): Array<string>;
   /** The `import.meta.glob` calls expanded since the last call, while the report is on. */
   export function takeWatchGlobs(): Array<WatchGlob>;
-  /** A file transformed for the CommonJS loader. */
-  export interface TransformOutput {
-    source: string;
-    /** The source map as a JSON string. */
-    sourceMap?: string;
-  }
   export function transformsDep(path: string): boolean;
   /**
    * The files a bare `specifier` may name through the tsconfig `paths` and `baseUrl` that

@@ -2,8 +2,7 @@ import { styleText } from 'node:util';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
-import type { PackageManager } from '../types/index.ts';
-import type { WorkspacePackage } from '../types/index.ts';
+import type { PackageManager, WorkspacePackage } from '../types/index.ts';
 import {
   detectAgentConflicts,
   detectExistingAgentTargetPaths,
@@ -22,6 +21,7 @@ import { log, muted } from '../utils/terminal.ts';
 import {
   confirmEslintMigration,
   confirmTsupMigration,
+  describeReplacedGitHooks,
   detectEslintProject,
   detectIncompatibleEslintIntegration,
   detectTsupProject,
@@ -51,17 +51,20 @@ async function collectGitHooksDecision(
   options: MigrationOptions,
   packages: ReadonlyArray<WorkspacePackage> = [],
 ): Promise<boolean> {
-  const hasExistingHooks = options.hooks === undefined && hasExistingViteHooksPolicy(rootDir);
-  if (hasExistingHooks && isViteHooksSetupComplete(rootDir)) {
+  if (options.hooks === undefined && isViteHooksSetupComplete(rootDir)) {
     log(`${muted('•')} Git hooks already configured, skipping`);
     return false;
   }
 
   // Existing hook files opt into setup; preflight still protects their policy.
+  const hasExistingHooks = options.hooks === undefined && hasExistingViteHooksPolicy(rootDir);
   if (!hasExistingHooks && !(await promptGitHooks(options))) {
     return false;
   }
-  const reason = preflightGitHooksSetup(rootDir, packageManager, packages);
+  const reason =
+    preflightGitHooksSetup(rootDir, packageManager, packages) ??
+    // Only an explicit `--hooks` replaces hooks that Git already runs.
+    (options.hooks === true ? null : describeReplacedGitHooks(rootDir));
   if (reason) {
     promptLog.warn(`⚠ ${reason}`);
     return false;

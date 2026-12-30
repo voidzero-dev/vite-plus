@@ -6,42 +6,27 @@
  * `--require ./setup.ts` preload works too. It checks the Node.js version, installs the
  * CommonJS resolver and hook, and registers the in-thread ESM hooks where
  * `canRegisterSyncHooks` allows; elsewhere `script-register.js` registers off-thread ESM
- * hooks instead.
+ * hooks instead. A program that calls `module.register()` gets the off-thread hooks too.
  *
- * It uses the oxc-node hooks compiled into the Vite+ native binding (exported as
- * `oxcNode`). Adapted from oxc-node's `packages/core/register.mjs`; keep them in sync
- * when bumping the vendored oxc-node in `.upstream-versions.json`.
+ * The hooks and their registration are oxc-node's (`packages/core/loader.mjs`), with the
+ * oxc-node functions compiled into the Vite+ native binding: see `loaderOptions()`.
  */
 
-import type { LoadFnOutput, LoadHookSync, ResolveHookSync } from 'node:module';
-import Module, { registerHooks, setSourceMapsSupport } from 'node:module';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { isMainThread } from 'node:worker_threads';
+import workerThreads from 'node:worker_threads';
 
 import { addHook } from 'pirates';
 
-import { createResolveFilename } from '../../../oxc-node/packages/core/cjs-resolve.mjs';
+import { installRequire, registerInThread } from '../../../oxc-node/packages/core/loader.mjs';
 import { installSignalAck } from '../../../oxc-node/packages/core/signal-ack.mjs';
-import type { CommonJsLookup } from './script-hooks.ts';
+import { canRegisterSyncHooks, hooksThreadLoadsSync } from './script-hooks-support.ts';
 import {
-  canRegisterSyncHooks,
-  createHelperResolver,
-  flush,
-  HELPER_MODULE_NAME,
-  hideCjsHandler,
-  isCommonJsRequire,
+  hasThreadScriptConfig,
   isSupportedNodeVersion,
+  loaderOptions,
   loadOxcNode,
-  rejectLostFieldName,
-  reportLoads,
-  resolveWithOxcNode,
   SUPPORTED_NODE_RANGE,
   threadScriptConfig,
   unsupportedNodeHint,
-  watchSink,
-  withFlush,
-  withRequireAsyncModuleCode,
 } from './script-hooks.ts';
 
 if (!isSupportedNodeVersion(process.versions.node)) {
@@ -53,141 +38,50 @@ if (!isSupportedNodeVersion(process.versions.node)) {
 
 // Under `vpx --watch`, tell the watcher about each SIGINT the script handles, so a Ctrl+C
 // the script already got from the terminal is not sent again. A no-op otherwise.
-if (isMainThread) {
+if (workerThreads.isMainThread) {
   installSignalAck();
 }
 
 // Loaded after the version check so the native addon never loads on an
 // unsupported Node.js.
-const oxcNode = loadOxcNode();
+const loader = loaderOptions();
+const { binding } = loader;
 
-// Under `vpx --watch`, report what Node.js does not: the tsconfig files oxc-node read,
-// the paths a failed resolve looked for, and the globs a transform expanded. Turned on
-// before the first transform or resolve, which is when tsconfig files are read.
-const watch = watchSink();
-if (watch) {
-  oxcNode.enableWatchReport();
-}
+// Node.js runs the hooks from the last one registered to the first, and then its own resolution.
+// No hook is older than these when this file is the first preload, so none has to see the files
+// that oxc-node finds, and Node.js does not resolve them again. The names are what can follow
+// `--require` or `--import`: this file, or `vite-plus/register`, which loads it. The bare name can
+// be another copy of the loader. A worker can run preloads of its parent that the binding does not
+// see.
+const runsLast =
+  workerThreads.isMainThread &&
+  !hasThreadScriptConfig() &&
+  loadOxcNode().isFirstPreload([
+    import.meta.filename,
+    new URL('./register.js', import.meta.url).href,
+    'vite-plus/register',
+  ]);
+const options = { ...loader, addHook, runsLast };
 
 // Pin this thread's config before its first transform or resolve. The ESM entry
 // passes the same choice to the off-thread hooks on older Node.js releases.
 const tsconfig = threadScriptConfig();
-oxcNode.initializeLoader(tsconfig.path, tsconfig.source);
+binding.initializeLoader(tsconfig.path, tsconfig.source);
 // Dependencies run as published, except TypeScript, which Node.js refuses to strip
 // under `node_modules`. Set the same way, before the first transform or resolve.
-oxcNode.setTransformDeps('typescript');
+binding.setTransformDeps('typescript');
 // `import.meta.glob` is Vite's syntax, so oxc-node expands it only when asked to.
-oxcNode.setImportGlob(true);
+binding.setImportGlob(true);
 
-setSourceMapsSupport(true, { nodeModules: true, generatedCode: true });
+installRequire(options);
 
-// `require()` never reaches the `module.register()` hooks, and `registerHooks()` hands it
-// to Node.js' CommonJS resolution. Both call `Module._resolveFilename`, so oxc-node's
-// resolver wraps it, as upstream's `register.mjs` does. A `require()`, also one that
-// oxc-node compiled from an `import`, then finds what the import finds: `./lib.js` that
-// names `lib.ts`, a source before the output next to it, and tsconfig `paths`.
-// @ts-expect-error Node.js has these internals at runtime, but its declarations omit them.
-const CommonJsModule: CommonJsLookup = Module;
-/* oxlint-disable no-underscore-dangle -- Node.js' CommonJS resolver */
-const resolveFilename = CommonJsModule._resolveFilename;
-CommonJsModule._resolveFilename = createResolveFilename(resolveFilename, {
-  // Only oxc-node's own binding takes options before the specifier.
-  createResolve: (_options, specifier, context, nextResolve) =>
-    oxcNode.createResolve(specifier, context, nextResolve),
-  resolveHelper: createHelperResolver(resolveFilename),
-  takeWatchDependencies: oxcNode.takeWatchDependencies,
-  transformsDep: oxcNode.transformsDep,
-  tsconfigPathCandidates: oxcNode.tsconfigPathCandidates,
-  watch,
-});
-/* oxlint-enable no-underscore-dangle */
-
-const EXTENSIONS = ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts', '.cjs', '.cts', '.es6', '.es'];
-const NODE_MODULES = `${path.sep}node_modules${path.sep}`;
-const SOURCEMAP_PREFIX = '\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,';
-
-const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
-
-// oxlint-disable-next-line no-underscore-dangle -- Node.js' CommonJS loader
-const earlierCjsHandler = CommonJsModule._extensions['.cjs'];
-
-addHook(
-  (code, filename) => {
-    let output;
-    try {
-      output = transformer.transform(filename, code);
-    } catch (error) {
-      throw withRequireAsyncModuleCode(error);
-    } finally {
-      // A transform reads the tsconfig of the file it compiles and expands its globs.
-      if (watch) {
-        flush(watch, oxcNode.takeWatchDependencies, oxcNode.takeWatchGlobs);
-      }
-    }
-    const source = output.source;
-    rejectLostFieldName(filename, source);
-    const sourceMap = output.sourceMap;
-    return sourceMap
-      ? source + SOURCEMAP_PREFIX + Buffer.from(sourceMap, 'utf8').toString('base64')
-      : source;
-  },
-  {
-    exts: EXTENSIONS,
-    // oxc-node decides which dependencies to transform, as for `import`.
-    ignoreNodeModules: false,
-    matcher: (filename) => {
-      // `pirates` asks for each file before it loads it. Node.js does not report a file
-      // whose export names it read first, as it does for a re-export, and the off-thread
-      // hooks do not see it. The sink sends each file once.
-      watch?.({ 'watch:import': [pathToFileURL(filename).href] });
-      return !filename.includes(NODE_MODULES) || oxcNode.transformsDep(filename);
-    },
-  },
-);
-
-hideCjsHandler(CommonJsModule, earlierCjsHandler);
-
-const resolve: ResolveHookSync = (specifier, context, nextResolve) =>
-  resolveWithOxcNode(oxcNode, specifier, context, nextResolve);
-
-const load: LoadHookSync = (url, context, nextLoad) => {
-  if (isCommonJsRequire(context)) {
-    return nextLoad(url, context);
-  }
-  const result = oxcNode.load(url, context, nextLoad, HELPER_MODULE_NAME);
-  rejectLostFieldName(url, result.source);
-  // oxc-node returns no source for a CommonJS file it leaves to the CommonJS loader,
-  // which compiles it through `pirates` with an accurate source map; source that
-  // another hook supplied is transformed and kept. A null source keeps `require()`
-  // inside such a module working on every runtime (nodejs/node#62920).
-  if (result.format === 'commonjs' && (result.source === null || result.source === undefined)) {
-    // `@types/node` does not model the null source Node.js accepts for CommonJS.
-    const commonJs: LoadFnOutput & { responseURL: string } = {
-      format: 'commonjs',
-      // @ts-expect-error Node accepts null to delegate CommonJS loading to its native loader.
-      source: null,
-      responseURL: result.responseURL ?? url,
-    };
-    return commonJs;
-  }
-  return result;
-};
-
-if (canRegisterSyncHooks(process.versions.node)) {
-  // Each hook reports what it read or looked for, even when it throws. Only a load
-  // expands globs. It also reports the file before it loads it: Node.js can miss one with
-  // an error or one that a worker thread loads.
-  registerHooks(
-    watch
-      ? {
-          resolve: withFlush(resolve, watch, oxcNode.takeWatchDependencies),
-          load: withFlush(
-            reportLoads(load, watch),
-            watch,
-            oxcNode.takeWatchDependencies,
-            oxcNode.takeWatchGlobs,
-          ),
-        }
-      : { resolve, load },
-  );
+// Node.js runs this preload again on the thread that `module.register()` starts for the hooks of
+// the program. There, in-thread hooks serve only the imports of an ES module that a later
+// `--require` preload loads. Without `hooksThreadLoadsSync`, Node.js cannot load such a preload
+// on that thread, and in-thread hooks make the thread fail for every program.
+if (
+  canRegisterSyncHooks(process.versions.node) &&
+  (!workerThreads.isInternalThread || hooksThreadLoadsSync(process.versions.node))
+) {
+  registerInThread(options);
 }

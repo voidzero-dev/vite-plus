@@ -498,7 +498,11 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     const NODE_PROJECT = 'packages/app/tsconfig.node.json';
     const writeProject = (
       options: object,
-      { file = NODE_PROJECT, include = ['vite.config.ts'] } = {},
+      {
+        file = NODE_PROJECT,
+        include = ['vite.config.ts'],
+        exclude,
+      }: { file?: string; include?: Array<string>; exclude?: Array<string> } = {},
     ) =>
       write(file, {
         compilerOptions: {
@@ -509,6 +513,7 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
           ...options,
         },
         include,
+        exclude,
       });
     const DECLARATIONS = {
       composite: true,
@@ -584,6 +589,15 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
         },
         'TS6307: migration cannot add packages/app/oxlint.config.ts to its files',
       ],
+      ...['.', './'].map((directory): [string, () => void, string] => [
+        `is excluded from \`${directory}\``,
+        () =>
+          writeProject(
+            { composite: true, noEmit: true, allowImportingTsExtensions: true },
+            { include: [directory], exclude: ['oxlint.config.ts'] },
+          ),
+        'TS6307: migration cannot add packages/app/oxlint.config.ts to its files',
+      ]),
     ])('keeps a config when a file that it imports %s', (_name, setup, reason) => {
       setup();
       const unchanged = ['oxlint.config.ts', 'vite.config.ts', 'tsconfig.node.json'].map((file) =>
@@ -591,7 +605,9 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
       );
       expect(compile(NODE_PROJECT)).toEqual([]);
 
-      const { warnings } = migrate(['packages/app']);
+      const warnings = migrate(['packages/app']).warnings.filter(
+        (warning) => !warning.startsWith('Kept oxlint'),
+      );
 
       expect(compile(NODE_PROJECT)).toEqual([]);
       expect(
@@ -705,26 +721,33 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
       scripts: {
         cd: 'cd packages/lib && oxlint -c ../../oxlint.config.ts',
         glob: 'oxlint --ignore-pattern "src/(a|b)/**" -c \'oxlint.config.ts\'',
+        attached: 'oxlint -coxlint.config.ts src && oxlint -c=oxlint.config.ts src',
+        format: 'vp format -c oxfmt.config.ts',
+        separator: 'vp lint -- -c oxlint.config.ts src',
         env: 'oxlint -c $CONFIG_DIR/oxlint.config.ts',
         other: 'oxlint -c oxlint.deno.config.ts',
       },
     });
     write(
       'vite.config.ts',
-      `import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  staged: { '*.ts': 'vp lint --fix -c oxlint.config.ts' },\n  run: { tasks: { lint: { command: 'vp lint -c oxlint.config.ts' } } },\n});\n`,
+      `import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  staged: { '*.ts': 'vp lint --fix -c oxlint.config.ts' },\n  run: { tasks: { lint: { command: 'vp lint -coxlint.config.ts' } } },\n});\n`,
     );
     write('oxlint.config.ts', 'export default {};\n');
+    write('oxfmt.config.ts', 'export default {};\n');
 
     const report = migrate();
 
     expect(manifest().scripts).toEqual({
       cd: 'cd packages/lib && vp lint -c ../../vite.config.ts',
       glob: 'vp lint --ignore-pattern "src/(a|b)/**" -c \'vite.config.ts\'',
+      attached: 'vp lint -cvite.config.ts src && vp lint -c=vite.config.ts src',
+      format: 'vp format -c vite.config.ts',
+      separator: 'vp lint -- -c vite.config.ts src',
       env: 'vp lint -c $CONFIG_DIR/oxlint.config.ts',
       other: 'vp lint -c oxlint.deno.config.ts',
     });
-    expect(read('vite.config.ts')).not.toContain('-c oxlint.config.ts');
-    expect(read('vite.config.ts').match(/-c vite\.config\.ts/g)).toHaveLength(2);
+    expect(read('vite.config.ts')).toContain('vp lint --fix -c vite.config.ts');
+    expect(read('vite.config.ts')).toContain('vp lint -cvite.config.ts');
     expect(report.warnings).toEqual([expect.stringMatching(/env.*oxlint\.config\.ts/)]);
   });
 
@@ -733,14 +756,14 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
       name: 'app',
       peerDependencies: { oxlint: '^1.0.0' },
       scripts: { check: 'oxfmt --check && oxlint -c oxlint.config.ts' },
-      'lint-staged': { '*.ts': 'vp lint --fix -c configs/oxlint.config.ts' },
+      'lint-staged': { '*.ts': 'vp lint --fix -cconfigs/oxlint.config.ts' },
     });
     write('configs/oxlint.config.ts', 'export default {};\n');
 
     const report = migrate();
 
     expect(manifest().scripts).toEqual({ check: 'vp fmt --check && oxlint -c oxlint.config.ts' });
-    expect(read('vite.config.ts')).toContain('vp lint --fix -c configs/oxlint.config.ts');
+    expect(read('vite.config.ts')).toContain('vp lint --fix -cconfigs/oxlint.config.ts');
     expect(report.warnings).toEqual([
       expect.stringMatching(/vite\.config\.ts.*oxlint\.config\.ts/),
     ]);
@@ -819,7 +842,7 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     expect(read('vite.config.ts')).not.toContain('oxlint.config');
     expect(read('vite.config.ts')).not.toContain('typeAware');
     expect(manifest().devDependencies).toHaveProperty('oxlint');
-    expect(manifest().scripts).toEqual({ lint: 'vp lint -c oxlint.config.ts' });
+    expect(manifest().scripts).toEqual({ lint: 'oxlint -c oxlint.config.ts' });
     expect([...report.warnings, ...report.manualSteps].join('\n')).toContain('oxlint.config.ts');
   });
 

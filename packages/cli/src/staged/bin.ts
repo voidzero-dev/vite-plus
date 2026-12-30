@@ -10,12 +10,15 @@ import {
   runStaged,
   stagedWaitingOnJavascript,
 } from '../../binding/index.js';
+import { muteSlowConfigNote } from '../slow-config-note.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { errorMsg, log, printHeader } from '../utils/terminal.ts';
 import { findStagedConfig } from './config.ts';
 import { StagedConfigError, StagedRules } from './rules.ts';
 
 const args = unwrapCliParseOutcome(parseStagedArgs(process.argv.slice(3)));
+
+muteSlowConfigNote(args.quiet === true);
 
 // Read "staged" from vite.config.ts.
 let stagedConfig;

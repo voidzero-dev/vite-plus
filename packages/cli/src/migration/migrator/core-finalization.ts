@@ -3,38 +3,44 @@ import path from 'node:path';
 
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
-  analyzeMigrationSource,
-  hasConfigKey,
+  canPickAnotherPackage,
+  listShellCommands,
   parseLiteralCommands,
+  rewritePackageScripts,
   rewriteScripts,
 } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { VITE_CONFIG_FILES, VITE_PLUS_NAME } from '../../utils/constants.ts';
-import type { JsonValue } from '../../utils/json-value.ts';
-import { isObjectValue, parseJsonValue } from '../../utils/json-value.ts';
-import type { JsonObject } from '../../utils/json.ts';
+import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { rulesDir } from '../../utils/path.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
+import { hasConfigBlock } from '../config-spread.ts';
 import { detectConfigs } from '../detector.ts';
 import {
   cleanUpMergedOxcConfigs,
+  collectRemainingRuns,
   dropDeadOxlintPluginsDependency,
+  findKeptOxcTools,
   getExistingOxcConfigPreserveReason,
   getWorkspaceProjectPaths,
   hasPendingOxcModuleConfig,
   hasTsconfigTypesToRewrite,
+  isAfterSpread,
   mergeTsdownConfigFile,
   mergeViteConfigFiles,
   migrateTaskCacheConfigInViteConfig,
   prepareOxlintConfigs,
+  readViteConfigTasks,
   rewriteAllImports,
   rewriteTsconfigTypes,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import type { DependencyBag, MergedOxcConfigs } from './shared.ts';
+import type { DependencyBag, KeptOxcTools, MergedOxcConfigs } from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
+  NON_CWD_SHELL_STATE_COMMANDS,
+  OXC_TOOL_NAMES,
   SHELL_STATE_COMMANDS,
   collectOxlintOwnerDirs,
   declaresRuntimeDependency,
@@ -42,11 +48,22 @@ import {
   readPackageJsonIfExists,
   removeReplacedDevDependency,
   rewriteScriptMap,
+  resolveCdDirectory,
+  safeRealpath,
+  isExistingDirectory,
+  isDynamicShellPath,
+  isAllAsciiDigits,
+  isEnvAssignment,
+  isShellCommandFlag,
+  commandBaseName,
+  matchesCommandName,
 } from './shared.ts';
 
 const RULES_YAML_PATH = path.join(rulesDir, 'vite-tools.yml');
 
 const PREPARE_RULES_YAML_PATH = path.join(rulesDir, 'vite-prepare.yml');
+
+const WORKSPACE_ROOT_RULES_YAML_PATH = path.join(rulesDir, 'vite-workspace-root.yml');
 
 function readYamlIfExists(filePath: string): string | undefined {
   try {
@@ -61,6 +78,9 @@ function readYamlIfExists(filePath: string): string | undefined {
 let cachedRulesYaml: string | undefined = readYamlIfExists(RULES_YAML_PATH);
 let cachedRulesYamlNoLintStaged: string | undefined;
 let cachedPrepareRulesYaml: string | undefined = readYamlIfExists(PREPARE_RULES_YAML_PATH);
+let cachedWorkspaceRootRulesYaml: string | undefined = readYamlIfExists(
+  WORKSPACE_ROOT_RULES_YAML_PATH,
+);
 
 export function readRulesYaml(): string {
   cachedRulesYaml ??= fs.readFileSync(RULES_YAML_PATH, 'utf8');
@@ -104,19 +124,27 @@ export function getScriptRulesYaml(skipStagedMigration?: boolean): string {
 
 // Script rules that replace a tool's command. A package that still declares the tool
 // at runtime should keep calling it. Consumers of that package may not have Vite+ on PATH.
+// `keptTools` adds the tools whose config the Vite config does not have.
 const RUNTIME_TOOL_SCRIPT_RULES = [
   ['tsdown', 'id: replace-tsdown'],
   ['oxlint', 'id: replace-oxlint'],
   ['oxfmt', 'id: replace-oxfmt'],
 ] as const;
 
+function isOxcRule(document: string): boolean {
+  return RUNTIME_TOOL_SCRIPT_RULES.some(
+    ([name, rule]) => OXC_TOOL_NAMES.has(name) && document.includes(rule),
+  );
+}
+
 export function scriptRulesYamlForPackage(
   pkg: DependencyBag,
   skipStagedMigration?: boolean,
+  keptTools?: ReadonlySet<string>,
 ): string {
   const yaml = getScriptRulesYaml(skipStagedMigration);
   const keptRules = RUNTIME_TOOL_SCRIPT_RULES.flatMap(([name, rule]) =>
-    declaresRuntimeDependency(pkg, name) ? [rule] : [],
+    keptTools?.has(name) || declaresRuntimeDependency(pkg, name) ? [rule] : [],
   );
   if (keptRules.length === 0) {
     return yaml;
@@ -129,6 +157,16 @@ export function scriptRulesYamlForPackage(
 export function readPrepareRulesYaml(): string {
   cachedPrepareRulesYaml ??= fs.readFileSync(PREPARE_RULES_YAML_PATH, 'utf8');
   return cachedPrepareRulesYaml;
+}
+
+/** The rules that name the root in Vite commands, if a bare `vp build` there picks another package. */
+function readWorkspaceRootRulesYaml(scripts: Record<string, string>, projectPath: string): string {
+  const runsVite = Object.values(scripts).some((script) => /\bvite\b/.test(script));
+  if (!runsVite || !canPickAnotherPackage(projectPath)) {
+    return '';
+  }
+  cachedWorkspaceRootRulesYaml ??= fs.readFileSync(WORKSPACE_ROOT_RULES_YAML_PATH, 'utf8');
+  return cachedWorkspaceRootRulesYaml;
 }
 
 type CoreMigrationWorkspace = {
@@ -155,35 +193,115 @@ export type CoreMigrationFinalizationResult = {
   manualWarnings: Array<string>;
 };
 
-function rewriteCoreScriptsObject(
+interface ScriptRewriteOptions {
+  keepsLintStaged?: boolean;
+  kept?: KeptOxcTools;
+  /** Replace only `oxlint` and `oxfmt`. */
+  onlyOxc?: boolean;
+}
+
+/** The scripts of a `package.json` after the migration, or `undefined` if it changes none. */
+export function rewriteCoreScriptsObject(
   pkg: DependencyBag & { scripts?: Record<string, string> },
+  projectPath: string,
+  { keepsLintStaged = true, kept, onlyOxc }: ScriptRewriteOptions = {},
 ): Record<string, string> | undefined {
+  if (!pkg.scripts) {
+    return undefined;
+  }
+  const yaml = scriptRulesYamlForPackage(pkg, keepsLintStaged);
+  const rules = onlyOxc
+    ? splitRuleDocuments(yaml).filter(isOxcRule).join('\n')
+    : readWorkspaceRootRulesYaml(pkg.scripts, projectPath) + yaml;
+  const rewriteSerialized = onlyOxc ? rewriteScripts : rewritePackageScripts;
+  const rewrite = (scripts: Record<string, string>) =>
+    rewriteScriptMap(scripts, (serialized) => rewriteSerialized(serialized, rules));
+  if (!kept?.byProject.size) {
+    return rewrite(pkg.scripts);
+  }
+  // The rules do not know the name of a hidden tool, so they leave its command alone.
+  const hidden = Object.fromEntries(
+    Object.entries(pkg.scripts).map(([name, script]) => [
+      name,
+      hideKeptTools(script, projectPath, kept),
+    ]),
+  );
+  const updated = rewrite(hidden);
   return (
-    pkg.scripts &&
-    rewriteScriptMap(pkg.scripts, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, true)),
+    updated &&
+    Object.fromEntries(
+      Object.entries(updated).map(([name, script]) => [name, showKeptTools(script)]),
     )
   );
 }
 
-/** Whether a script runs tsdown with a config file, which `vp pack` cannot take. */
-export function scriptsNeedTsdown(
-  pkg: DependencyBag & { scripts?: Record<string, string> },
-): boolean {
-  return Object.values(pkg.scripts ?? {}).some(
-    (script) => typeof script === 'string' && scriptHasTsdownConfigFlag(script),
-  );
+const OXC_TOOL_WORD = /(?<![\w./@-])(?:oxlint|oxfmt)(?![\w./@-])/g;
+const HIDDEN_PREFIX = '__vp_kept_';
+
+/**
+ * The names `oxlint` and `oxfmt` in a script, in source order, with the directory in which the
+ * command runs. The directory is `undefined` after a `cd` that migration cannot follow.
+ */
+function listOxcToolWords(
+  script: string,
+  projectPath: string,
+): Array<{ name: string; dir: string | undefined }> {
+  const words: Array<{ name: string; dir: string | undefined }> = [];
+  // Number the names, because `listShellCommands` returns no positions.
+  const numbered = script.replaceAll(OXC_TOOL_WORD, (name) => {
+    words.push({ name, dir: projectPath });
+    return `${name}__${words.length - 1}`;
+  });
+  if (words.length === 0 || !/\b(?:cd|pushd|popd)\b/.test(script)) {
+    return words;
+  }
+  let dir: string | undefined = projectPath;
+  const outer: Array<string | undefined> = [];
+  for (const command of listShellCommands(numbered)) {
+    if (command[0] === '(') {
+      outer.push(dir);
+    } else if (command[0] === ')') {
+      dir = outer.pop();
+    } else {
+      const values = command.map((word) =>
+        word.replaceAll(/(oxlint|oxfmt)__(\d+)/g, (_match, name: string, index: string) => {
+          words[Number(index)].dir = dir;
+          return name;
+        }),
+      );
+      dir = advanceScriptCwd(values, dir).nextCwd;
+    }
+  }
+  return words;
 }
 
-/** Whether a workspace package has such a script. It can use the tsdown of the root. */
-export function workspacePackagesNeedTsdown(workspace: {
-  rootDir: string;
-  packages: ReadonlyArray<WorkspacePackage>;
-}): boolean {
-  return workspace.packages.some((pkg) =>
-    scriptsNeedTsdown(
-      readPackageJsonIfExists(path.join(workspace.rootDir, pkg.path, 'package.json')) ?? {},
-    ),
+/** Hide the tools that must stay. A command after `cd` reads the config in that directory. */
+function hideKeptTools(script: string, projectPath: string, kept: KeptOxcTools): string {
+  if (typeof script !== 'string') {
+    return script;
+  }
+  const words = listOxcToolWords(script, projectPath);
+  let index = 0;
+  return script.replaceAll(OXC_TOOL_WORD, (name) => {
+    const { dir = projectPath } = words[index++];
+    return kept.inDirectory(dir)?.has(name) ? `${HIDDEN_PREFIX}${name}` : name;
+  });
+}
+
+const showKeptTools = (script: string): string =>
+  typeof script === 'string' ? script.replaceAll(HIDDEN_PREFIX, '') : script;
+
+/** The kept tools that the scripts of a package run, also in another package after `cd`. */
+export function collectKeptScriptTools(projectPath: string, kept: KeptOxcTools): Set<string> {
+  const pkg: PackageManifestWithScripts | undefined = readPackageJsonIfExists(
+    path.join(projectPath, 'package.json'),
+  );
+  return new Set(
+    Object.values(pkg?.scripts ?? {})
+      .filter((script) => typeof script === 'string')
+      .flatMap((script) => listOxcToolWords(script, projectPath))
+      .filter(({ name, dir = projectPath }) => kept.inDirectory(dir)?.has(name))
+      .map(({ name }) => name),
   );
 }
 
@@ -226,16 +344,19 @@ export function dropDefaultTsdownConfigFlags(projectPaths: ReadonlyArray<string>
   }
 }
 
-function hasCorePackageScriptRewrites(projectPath: string): boolean {
+function hasCorePackageScriptRewrites(projectPath: string, kept?: KeptOxcTools): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return false;
   }
   const pkg = readJsonFile(packageJsonPath) as DependencyBag & { scripts?: Record<string, string> };
-  return rewriteCoreScriptsObject(pkg) !== undefined;
+  return rewriteCoreScriptsObject(pkg, projectPath, { kept }) !== undefined;
 }
 
-function rewriteCorePackageScripts(projectPath: string): boolean {
+function rewriteCorePackageScripts(
+  projectPath: string,
+  options: { kept?: KeptOxcTools; onlyOxc?: boolean },
+): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return false;
@@ -243,7 +364,7 @@ function rewriteCorePackageScripts(projectPath: string): boolean {
 
   let changed = false;
   editJsonFile<DependencyBag & { scripts?: Record<string, string> }>(packageJsonPath, (pkg) => {
-    const updated = rewriteCoreScriptsObject(pkg);
+    const updated = rewriteCoreScriptsObject(pkg, projectPath, options);
     if (!updated) {
       return undefined;
     }
@@ -256,10 +377,13 @@ function rewriteCorePackageScripts(projectPath: string): boolean {
 
 export function detectPendingCoreMigration(
   workspaceInfo: CoreMigrationWorkspace,
+  keptTools?: KeptOxcTools,
 ): PendingCoreMigration {
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
   return {
-    scripts: projectPaths.some((projectPath) => hasCorePackageScriptRewrites(projectPath)),
+    scripts: projectPaths.some((projectPath) =>
+      hasCorePackageScriptRewrites(projectPath, keptTools),
+    ),
     tsconfigTypes: projectPaths.some((projectPath) =>
       hasTsconfigTypesToRewrite(projectPath, workspaceInfo),
     ),
@@ -273,6 +397,7 @@ export function finalizeCoreMigrationForExistingVitePlus(
   pending = detectPendingCoreMigration(workspaceInfo),
   // null defers import rewriting until dynamic lint settings can be resolved.
   importRuleConfig?: string | null,
+  keptTools?: KeptOxcTools,
 ): CoreMigrationFinalizationResult {
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
   const result: CoreMigrationFinalizationResult = {
@@ -282,12 +407,13 @@ export function finalizeCoreMigrationForExistingVitePlus(
     imports: false,
     tsdownConfig: false,
     taskCacheConfig: false,
-    manualWarnings: [],
+    manualWarnings: [...(keptTools?.warnings ?? [])],
   };
 
   if (pending.scripts) {
     for (const projectPath of projectPaths) {
-      result.scripts = rewriteCorePackageScripts(projectPath) || result.scripts;
+      result.scripts =
+        rewriteCorePackageScripts(projectPath, { kept: keptTools }) || result.scripts;
     }
   }
 
@@ -346,6 +472,7 @@ export function mergeWorkspaceTsdownConfigs(
         collectTsdownWorkspaceDirs(workspaceInfo),
       )
     : undefined;
+  const tsdownUsers = hasJsonTsdownConfig ? findTsdownUsers(projectPaths) : undefined;
   for (const projectPath of projectPaths) {
     const configs = detectConfigs(projectPath);
     const fullTsdownConfigPath = configs.tsdownConfig
@@ -357,11 +484,11 @@ export function mergeWorkspaceTsdownConfigs(
       (existingTsdownUsage?.targetedDirs.has(safeRealpath(projectPath)) === true ||
         existingTsdownUsage?.referencedConfigFiles.has(safeRealpath(fullTsdownConfigPath)) ===
           true ||
-        packageDirRequiresTsdown(projectPath));
+        tsdownUsers?.directories.has(projectPath) === true);
     if (
       keepJsonTsdown &&
       configs.viteConfig &&
-      hasConfigKey(path.join(projectPath, configs.viteConfig), 'pack')
+      hasConfigBlock(path.join(projectPath, configs.viteConfig), 'pack')
     ) {
       continue;
     }
@@ -374,14 +501,6 @@ export function mergeWorkspaceTsdownConfigs(
       ) || changed;
   }
   return changed;
-}
-
-function safeRealpath(targetPath: string): string {
-  try {
-    return fs.realpathSync.native(targetPath);
-  } catch {
-    return path.resolve(targetPath);
-  }
 }
 
 function isPathInside(targetPath: string, parentDir: string): boolean {
@@ -498,56 +617,6 @@ type PackageManifestWithScripts = DependencyBag & {
   scripts?: Record<string, string>;
   'lint-staged'?: Record<string, string | Array<string>>;
 };
-
-function isAsciiLetter(code: number): boolean {
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
-function isAsciiDigit(code: number): boolean {
-  return code >= 48 && code <= 57;
-}
-
-function isEnvAssignment(token: string): boolean {
-  const eqIndex = token.indexOf('=');
-  if (eqIndex <= 0) {
-    return false;
-  }
-  const first = token.charCodeAt(0);
-  if (!isAsciiLetter(first) && first !== 95) {
-    return false;
-  }
-  for (let i = 1; i < eqIndex; i++) {
-    const code = token.charCodeAt(i);
-    if (!isAsciiLetter(code) && !isAsciiDigit(code) && code !== 95) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function isShellCommandFlag(arg: string): boolean {
-  if (arg.length < 2 || arg[0] !== '-' || !arg.endsWith('c')) {
-    return false;
-  }
-  for (let i = 1; i < arg.length; i++) {
-    const code = arg.charCodeAt(i);
-    if (code < 97 || code > 122) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function commandBaseName(command: string): string {
-  const normalized = command.replaceAll('\\', '/');
-  const slashIndex = normalized.lastIndexOf('/');
-  return slashIndex === -1 ? normalized : normalized.slice(slashIndex + 1);
-}
-
-function matchesCommandName(token: string, name: string): boolean {
-  const base = commandBaseName(token);
-  return base === name || base === `${name}.cmd` || base === `${name}.exe`;
-}
 
 function extractTsdownConfigArgs(args: ReadonlyArray<string>): Array<string> {
   const paths: Array<string> = [];
@@ -748,10 +817,6 @@ function applyTextEdits(
   return updated;
 }
 
-function isDynamicShellPath(value: string): boolean {
-  return value.includes('$') || value.includes('`') || value.includes('%');
-}
-
 interface ScriptCwdTransition {
   nextCwd: string | undefined;
   changedState: boolean;
@@ -762,50 +827,26 @@ interface SegmentCwdsResult {
   hasDirectoryChange: boolean;
 }
 
+/** Follow the `cd` of a command. Another command that can change the directory makes it unknown. */
 function advanceScriptCwd(
   values: ReadonlyArray<string>,
   currentCwd: string | undefined,
 ): ScriptCwdTransition {
   let start = 0;
+  while (start < values.length && TSDOWN_FALLBACK_PREFIX_KEYWORDS.has(values[start])) {
+    start++;
+  }
   while (start < values.length && isEnvAssignment(values[start])) {
     start++;
   }
   const command = values[start];
-  if (!command) {
+  if (!command || NON_CWD_SHELL_STATE_COMMANDS.has(command)) {
     return { nextCwd: currentCwd, changedState: false };
   }
   if (command === 'cd') {
-    const args = values.slice(start + 1);
-    let i = 0;
-    while (i < args.length) {
-      const arg = args[i];
-      if (arg === '--') {
-        i++;
-        break;
-      }
-      if (arg === '-L' || arg === '-P') {
-        i++;
-        continue;
-      }
-      break;
-    }
-    const dirArg = args[i];
-    if (
-      dirArg === undefined ||
-      i + 1 < args.length ||
-      dirArg === '-' ||
-      dirArg.startsWith('~') ||
-      isDynamicShellPath(dirArg) ||
-      currentCwd === undefined
-    ) {
-      return { nextCwd: undefined, changedState: true };
-    }
-    return {
-      nextCwd: path.resolve(currentCwd, dirArg.replaceAll('\\', '/')),
-      changedState: true,
-    };
+    return { nextCwd: resolveCdDirectory(values.slice(start + 1), currentCwd), changedState: true };
   }
-  if (SHELL_STATE_COMMANDS.includes(command)) {
+  if (SHELL_STATE_COMMANDS.includes(command) || command === 'chdir') {
     return { nextCwd: undefined, changedState: true };
   }
   return { nextCwd: currentCwd, changedState: false };
@@ -1014,385 +1055,10 @@ function containsStandaloneTsdownToken(script: string): boolean {
   return false;
 }
 
-function scriptHasTsdownConfigFlag(script: string): boolean {
-  if (!containsStandaloneTsdownToken(script)) {
-    return false;
-  }
-  const target = 'tsdown';
-  let searchFrom = 0;
-  while (searchFrom < script.length) {
-    const idx = script.indexOf(target, searchFrom);
-    if (idx === -1) {
-      return false;
-    }
-    searchFrom = idx + target.length;
-    const left = idx > 0 ? script[idx - 1] : undefined;
-    if (!isTsdownLeftBoundary(left)) {
-      continue;
-    }
-    let end = idx + target.length;
-    if (script.startsWith('.cmd', end) || script.startsWith('.exe', end)) {
-      end += 4;
-    }
-    const right = end < script.length ? script[end] : undefined;
-    if (!isTsdownRightBoundary(right)) {
-      continue;
-    }
-    // Scan following tokens in the same command segment up to a separator or `--`.
-    let cursor = end;
-    let quote: "'" | '"' | undefined;
-    let token = '';
-    const args: Array<string> = [];
-    const flush = () => {
-      if (token.length > 0) {
-        args.push(token);
-        token = '';
-      }
-    };
-    while (cursor < script.length) {
-      const ch = script[cursor];
-      if (quote !== undefined) {
-        if (ch === quote) {
-          quote = undefined;
-        } else {
-          token += ch;
-        }
-        cursor++;
-        continue;
-      }
-      if (ch === "'" || ch === '"') {
-        quote = ch;
-        cursor++;
-        continue;
-      }
-      if (ch === '|' || ch === '&' || ch === ';' || ch === '\n' || ch === '\r') {
-        break;
-      }
-      if (ch === ' ' || ch === '\t') {
-        flush();
-      } else {
-        token += ch;
-      }
-      cursor++;
-    }
-    flush();
-    if (hasUnsupportedTsdownConfigFlag(args)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-const FALLBACK_DIR_CHANGE_COMMANDS = new Set([
-  'cd',
-  'pushd',
-  'popd',
-  'chdir',
-  '.',
-  'source',
-  'eval',
-]);
-
-const FALLBACK_SHELL_PREFIX_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', '!']);
-
-interface FallbackScanToken {
-  value: string;
-  quoted: boolean;
-  assignmentPrefixQuoted: boolean;
-}
-
-interface FallbackScanFrame {
-  kind: 'root' | 'cmdsub' | 'backtick';
-  inDoubleQuote: boolean;
-  parenDepth: number;
-  sawDirChange: boolean;
-  tokens: Array<FallbackScanToken>;
-  currentToken: string;
-  hasToken: boolean;
-  tokenQuoted: boolean;
-  assignmentPrefixQuoted: boolean;
-  seenEquals: boolean;
-}
-
-function createFallbackScanFrame(
-  kind: 'root' | 'cmdsub' | 'backtick',
-  sawDirChange = false,
-): FallbackScanFrame {
-  return {
-    kind,
-    inDoubleQuote: false,
-    parenDepth: kind === 'cmdsub' ? 1 : 0,
-    sawDirChange,
-    tokens: [],
-    currentToken: '',
-    hasToken: false,
-    tokenQuoted: false,
-    assignmentPrefixQuoted: false,
-    seenEquals: false,
-  };
-}
-
-function flushFallbackToken(frame: FallbackScanFrame): void {
-  if (!frame.hasToken) {
-    return;
-  }
-  frame.tokens.push({
-    value: frame.currentToken,
-    quoted: frame.tokenQuoted,
-    assignmentPrefixQuoted: frame.assignmentPrefixQuoted,
-  });
-  frame.currentToken = '';
-  frame.hasToken = false;
-  frame.tokenQuoted = false;
-  frame.assignmentPrefixQuoted = false;
-  frame.seenEquals = false;
-}
-
-function segmentMayChangeDirectory(tokens: ReadonlyArray<FallbackScanToken>): boolean {
-  let idx = 0;
-  while (
-    idx < tokens.length &&
-    !tokens[idx].quoted &&
-    FALLBACK_SHELL_PREFIX_KEYWORDS.has(tokens[idx].value)
-  ) {
-    idx++;
-  }
-  while (
-    idx < tokens.length &&
-    !tokens[idx].assignmentPrefixQuoted &&
-    isEnvAssignment(tokens[idx].value)
-  ) {
-    idx++;
-  }
-  if (idx >= tokens.length) {
-    return false;
-  }
-  return FALLBACK_DIR_CHANGE_COMMANDS.has(tokens[idx].value);
-}
-
-function segmentContainsTsdown(tokens: ReadonlyArray<FallbackScanToken>): boolean {
-  return tokens.some((token) => containsStandaloneTsdownToken(token.value));
-}
-
-function finishFallbackSegment(frame: FallbackScanFrame): boolean {
-  flushFallbackToken(frame);
-  if (frame.tokens.length === 0) {
-    return false;
-  }
-  const tokens = frame.tokens;
-  frame.tokens = [];
-  if (segmentMayChangeDirectory(tokens)) {
-    frame.sawDirChange = true;
-  }
-  return frame.sawDirChange && segmentContainsTsdown(tokens);
-}
-
-function markFallbackTokenQuoted(frame: FallbackScanFrame): void {
-  frame.hasToken = true;
-  frame.tokenQuoted = true;
-  if (!frame.seenEquals) {
-    frame.assignmentPrefixQuoted = true;
-  }
-}
-
-function appendFallbackChar(frame: FallbackScanFrame, ch: string): void {
-  frame.currentToken += ch;
-  frame.hasToken = true;
-  if (ch === '=') {
-    frame.seenEquals = true;
-  }
-}
-
-function fallbackScriptMayChangeDirectory(script: string): boolean {
-  if (!containsStandaloneTsdownToken(script)) {
-    return false;
-  }
-
-  const stack: Array<FallbackScanFrame> = [createFallbackScanFrame('root')];
-  let i = 0;
-
-  while (i < script.length) {
-    const frame = stack.at(-1);
-    if (!frame) {
-      break;
-    }
-    const ch = script[i];
-
-    if (frame.inDoubleQuote) {
-      if (ch === '\\' && i + 1 < script.length) {
-        const next = script[i + 1];
-        if (next === '\n') {
-          i += 2;
-          continue;
-        }
-        if (next === '\r' && script[i + 2] === '\n') {
-          i += 3;
-          continue;
-        }
-        if (next === '"' || next === '\\' || next === '$' || next === '`') {
-          appendFallbackChar(frame, next);
-          i += 2;
-          continue;
-        }
-        appendFallbackChar(frame, '\\');
-        appendFallbackChar(frame, next);
-        i += 2;
-        continue;
-      }
-      if (ch === '$' && script[i + 1] === '(') {
-        frame.hasToken = true;
-        stack.push(createFallbackScanFrame('cmdsub', frame.sawDirChange));
-        i += 2;
-        continue;
-      }
-      if (ch === '`') {
-        frame.hasToken = true;
-        stack.push(createFallbackScanFrame('backtick', frame.sawDirChange));
-        i++;
-        continue;
-      }
-      if (ch === '"') {
-        frame.inDoubleQuote = false;
-        i++;
-        continue;
-      }
-      appendFallbackChar(frame, ch);
-      i++;
-      continue;
-    }
-
-    if (ch === ' ' || ch === '\t') {
-      flushFallbackToken(frame);
-      i++;
-      continue;
-    }
-
-    if (ch === '#' && !frame.hasToken) {
-      while (i < script.length && script[i] !== '\n' && script[i] !== '\r') {
-        i++;
-      }
-      continue;
-    }
-
-    if (ch === "'") {
-      markFallbackTokenQuoted(frame);
-      i++;
-      while (i < script.length && script[i] !== "'") {
-        appendFallbackChar(frame, script[i]);
-        i++;
-      }
-      if (i < script.length) {
-        i++;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      markFallbackTokenQuoted(frame);
-      frame.inDoubleQuote = true;
-      i++;
-      continue;
-    }
-
-    if (ch === '\\' && i + 1 < script.length) {
-      const next = script[i + 1];
-      if (next === '\n') {
-        i += 2;
-        continue;
-      }
-      if (next === '\r' && script[i + 2] === '\n') {
-        i += 3;
-        continue;
-      }
-      markFallbackTokenQuoted(frame);
-      appendFallbackChar(frame, next);
-      i += 2;
-      continue;
-    }
-
-    if (ch === '$' && script[i + 1] === '(') {
-      frame.hasToken = true;
-      stack.push(createFallbackScanFrame('cmdsub', frame.sawDirChange));
-      i += 2;
-      continue;
-    }
-
-    if (ch === '$' && script[i + 1] === '{') {
-      appendFallbackChar(frame, '$');
-      appendFallbackChar(frame, '{');
-      i += 2;
-      continue;
-    }
-
-    if (ch === '`') {
-      if (frame.kind === 'backtick') {
-        if (finishFallbackSegment(frame)) {
-          return true;
-        }
-        stack.pop();
-        i++;
-        continue;
-      }
-      frame.hasToken = true;
-      stack.push(createFallbackScanFrame('backtick', frame.sawDirChange));
-      i++;
-      continue;
-    }
-
-    if (ch === '(') {
-      if (finishFallbackSegment(frame)) {
-        return true;
-      }
-      if (frame.kind === 'cmdsub') {
-        frame.parenDepth++;
-      }
-      i++;
-      continue;
-    }
-
-    if (ch === ')') {
-      if (finishFallbackSegment(frame)) {
-        return true;
-      }
-      if (frame.kind === 'cmdsub') {
-        frame.parenDepth--;
-        if (frame.parenDepth === 0) {
-          stack.pop();
-        }
-      }
-      i++;
-      continue;
-    }
-
-    if (
-      ch === ';' ||
-      ch === '\n' ||
-      ch === '\r' ||
-      ch === '|' ||
-      ch === '&' ||
-      ((ch === '{' || ch === '}') && !frame.hasToken)
-    ) {
-      if (finishFallbackSegment(frame)) {
-        return true;
-      }
-      if ((ch === '|' && script[i + 1] === '|') || (ch === '&' && script[i + 1] === '&')) {
-        i += 2;
-      } else {
-        i++;
-      }
-      continue;
-    }
-
-    appendFallbackChar(frame, ch);
-    i++;
-  }
-
-  for (let s = stack.length - 1; s >= 0; s--) {
-    if (finishFallbackSegment(stack[s])) {
-      return true;
-    }
-  }
-  return false;
+function fallbackScriptMayChangeDirectory(script: string, projectPath: string): boolean {
+  return scanFallbackTsdownSegments(script, projectPath).some(
+    ({ values, cwd }) => cwd !== projectPath && values.some(containsStandaloneTsdownToken),
+  );
 }
 
 const PNPM_DIR_FLAGS = new Set(['-C', '--dir', '--prefix']);
@@ -1404,15 +1070,9 @@ const PNPM_OTHER_VALUE_FLAGS = new Set([
   '--loglevel',
   '--reporter',
 ]);
-const PNPM_VALUE_FLAGS = new Set([
-  ...PNPM_DIR_FLAGS,
-  ...PNPM_FILTER_FLAGS,
-  ...PNPM_OTHER_VALUE_FLAGS,
-]);
 
 const NPM_DIR_FLAGS = new Set(['-C', '--prefix']);
 const NPM_WORKSPACE_FLAGS = new Set(['-w', '--workspace']);
-const NPM_VALUE_FLAGS = new Set([...NPM_WORKSPACE_FLAGS, ...NPM_DIR_FLAGS]);
 const NPM_EXEC_OTHER_VALUE_FLAGS = new Set([
   '-p',
   '--package',
@@ -1453,7 +1113,6 @@ const CONCURRENTLY_VALUE_FLAGS = new Set([
   '--hide',
 ]);
 const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']);
-const BUN_SCOPE_VALUE_FLAGS = new Set(['--cwd', '--filter', '-F']);
 const VP_EXEC_BOOL_FLAGS = new Set([
   '--parallel',
   '--reverse',
@@ -1476,7 +1135,6 @@ const TIME_VALUE_FLAGS = new Set(['-f', '--format', '-o', '--output']);
 const CAFFEINATE_VALUE_FLAGS = new Set(['-t', '-w']);
 const NICE_VALUE_FLAGS = new Set(['-n', '--adjustment']);
 const TIMEOUT_VALUE_FLAGS = new Set(['-k', '--kill-after', '-s', '--signal']);
-const NON_CWD_SHELL_STATE_COMMANDS = new Set(['export', 'set', 'unset']);
 const TSDOWN_FALLBACK_PREFIX_KEYWORDS = new Set([
   'if',
   'then',
@@ -1489,47 +1147,6 @@ const TSDOWN_FALLBACK_PREFIX_KEYWORDS = new Set([
 ]);
 const EMPTY_SCRIPT_NAMES: ReadonlySet<string> = new Set();
 const MAX_TSDOWN_SCRIPT_RECURSION_DEPTH = 8;
-const MAX_STATIC_AST_STRING_LENGTH = 4096;
-
-interface BunFlagsScanResult {
-  next: number;
-  hasScopeFlag: boolean;
-}
-
-function skipBunFlags(values: ReadonlyArray<string>, startIndex: number): BunFlagsScanResult {
-  let next = startIndex;
-  let hasScopeFlag = false;
-  while (next < values.length) {
-    const arg = values[next];
-    if (arg === '--') {
-      next++;
-      break;
-    }
-    if (BUN_SCOPE_VALUE_FLAGS.has(arg)) {
-      hasScopeFlag = true;
-      next += 2;
-      continue;
-    }
-    if (BUN_VALUE_FLAGS.has(arg)) {
-      next += 2;
-      continue;
-    }
-    if (arg.startsWith('-')) {
-      if (
-        arg === '--workspaces' ||
-        arg.startsWith('--cwd=') ||
-        arg.startsWith('--filter=') ||
-        arg.startsWith('-F=')
-      ) {
-        hasScopeFlag = true;
-      }
-      next++;
-      continue;
-    }
-    break;
-  }
-  return { next, hasScopeFlag };
-}
 
 function skipWrapperFlags(
   values: ReadonlyArray<string>,
@@ -1753,572 +1370,6 @@ function parseVpExecInvocation(
   };
 }
 
-function segmentRequiresTsdown(
-  values: ReadonlyArray<string>,
-  scriptNames: ReadonlySet<string>,
-  depth: number,
-): boolean {
-  let index = 0;
-  let effectiveScriptNames = scriptNames;
-
-  while (index < values.length) {
-    const startIndex = index;
-
-    while (index < values.length && isEnvAssignment(values[index])) {
-      index++;
-    }
-    if (index >= values.length) {
-      return false;
-    }
-
-    const token = values[index];
-    const baseName = commandBaseName(token);
-
-    if (baseName === 'cross-env-shell') {
-      index++;
-      while (index < values.length && isEnvAssignment(values[index])) {
-        index++;
-      }
-      const remaining = values.slice(index);
-      return (
-        remaining.some((cmd) => scriptRequiresTsdown(cmd, effectiveScriptNames, depth + 1)) ||
-        (remaining.length > 1 &&
-          scriptRequiresTsdown(remaining.join(' '), effectiveScriptNames, depth + 1))
-      );
-    }
-
-    if (baseName === 'cross-env') {
-      index++;
-      continue;
-    }
-
-    if (baseName === 'env') {
-      index++;
-      while (index < values.length) {
-        const arg = values[index];
-        if (arg === '--') {
-          index++;
-          break;
-        }
-        if (ENV_VALUE_FLAGS.has(arg)) {
-          if (arg === '-C' || arg === '--chdir') {
-            effectiveScriptNames = EMPTY_SCRIPT_NAMES;
-          }
-          index += 2;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          if (arg.startsWith('--chdir=')) {
-            effectiveScriptNames = EMPTY_SCRIPT_NAMES;
-          }
-          index++;
-          continue;
-        }
-        break;
-      }
-      continue;
-    }
-
-    if (baseName === 'pnpm') {
-      let next = index + 1;
-      let hasScopeFlag = false;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if (PNPM_VALUE_FLAGS.has(arg)) {
-          hasScopeFlag = true;
-          next += 2;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          if (
-            arg === '-r' ||
-            arg === '--recursive' ||
-            arg.startsWith('--filter=') ||
-            arg.startsWith('-F=') ||
-            arg.startsWith('--dir=') ||
-            arg.startsWith('-C=')
-          ) {
-            hasScopeFlag = true;
-          }
-          next++;
-          continue;
-        }
-        break;
-      }
-      const sub = values[next];
-      if (sub === undefined || sub === 'dlx' || sub === 'run' || sub === 'run-script') {
-        return false;
-      }
-      if (sub === 'exec') {
-        next++;
-        let shellMode = false;
-        while (next < values.length) {
-          const arg = values[next];
-          if (arg === '--') {
-            next++;
-            break;
-          }
-          if (arg === '-c' || arg === '--shell-mode') {
-            shellMode = true;
-            next++;
-            continue;
-          }
-          if (arg.startsWith('-')) {
-            next++;
-            continue;
-          }
-          break;
-        }
-        if (shellMode) {
-          const remaining = values.slice(next);
-          return (
-            remaining.some((cmd) => scriptRequiresTsdown(cmd, effectiveScriptNames, depth + 1)) ||
-            (remaining.length > 1 &&
-              scriptRequiresTsdown(remaining.join(' '), effectiveScriptNames, depth + 1))
-          );
-        }
-        index = next;
-        continue;
-      }
-      if (matchesCommandName(sub, 'tsdown')) {
-        return hasScopeFlag || !effectiveScriptNames.has('tsdown');
-      }
-      return false;
-    }
-
-    if (baseName === 'npm') {
-      let next = index + 1;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if (NPM_VALUE_FLAGS.has(arg)) {
-          next += 2;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          next++;
-          continue;
-        }
-        break;
-      }
-      if (values[next] !== 'exec') {
-        return false;
-      }
-      next++;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if ((arg === '-c' || arg === '--call') && next + 1 < values.length) {
-          return scriptRequiresTsdown(values[next + 1], effectiveScriptNames, depth + 1);
-        }
-        if (arg.startsWith('--call=')) {
-          return scriptRequiresTsdown(arg.slice('--call='.length), effectiveScriptNames, depth + 1);
-        }
-        if (arg === '-p' || arg === '--package' || NPM_VALUE_FLAGS.has(arg)) {
-          next += 2;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          next++;
-          continue;
-        }
-        break;
-      }
-      index = next;
-      continue;
-    }
-
-    if (baseName === 'yarn') {
-      let next = index + 1;
-      let hasScopeFlag = false;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if (arg === '--cwd') {
-          hasScopeFlag = true;
-          next += 2;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          if (arg.startsWith('--cwd=')) {
-            hasScopeFlag = true;
-          }
-          next++;
-          continue;
-        }
-        break;
-      }
-      if (values[next] === 'workspace' && next + 2 < values.length) {
-        hasScopeFlag = true;
-        next += 2;
-      } else if (values[next] === 'workspaces' && values[next + 1] === 'foreach') {
-        hasScopeFlag = true;
-        next += 2;
-        while (next < values.length) {
-          const arg = values[next];
-          if (arg === '--') {
-            next++;
-            break;
-          }
-          if (YARN_FOREACH_VALUE_FLAGS.has(arg)) {
-            next += 2;
-            continue;
-          }
-          if (arg.startsWith('-')) {
-            next++;
-            continue;
-          }
-          break;
-        }
-      }
-      const sub = values[next];
-      if (sub === undefined || sub === 'dlx') {
-        return false;
-      }
-      if (sub === 'run') {
-        next++;
-        let forceBinary = false;
-        while (next < values.length) {
-          const arg = values[next];
-          if (arg === '--') {
-            next++;
-            break;
-          }
-          if (arg === '--cwd') {
-            hasScopeFlag = true;
-            next += 2;
-            continue;
-          }
-          if (
-            arg === '-B' ||
-            arg === '--binaries-only' ||
-            arg === '-T' ||
-            arg === '--top-level' ||
-            arg === '-BT' ||
-            arg === '-TB'
-          ) {
-            forceBinary = true;
-            next++;
-            continue;
-          }
-          if (arg.startsWith('-')) {
-            if (arg.startsWith('--cwd=')) {
-              hasScopeFlag = true;
-            }
-            next++;
-            continue;
-          }
-          break;
-        }
-        const target = values[next];
-        if (target !== undefined && matchesCommandName(target, 'tsdown')) {
-          return forceBinary || hasScopeFlag || !effectiveScriptNames.has('tsdown');
-        }
-        return false;
-      }
-      if (sub === 'exec') {
-        next++;
-        if (values[next] === '--') {
-          next++;
-        }
-        index = next;
-        continue;
-      }
-      if (matchesCommandName(sub, 'tsdown')) {
-        return hasScopeFlag || !effectiveScriptNames.has('tsdown');
-      }
-      return false;
-    }
-
-    if (baseName === 'bun') {
-      const beforeSub = skipBunFlags(values, index + 1);
-      let next = beforeSub.next;
-      let hasScopeFlag = beforeSub.hasScopeFlag;
-      const sub = values[next];
-      if (sub === undefined) {
-        return false;
-      }
-      if (sub === 'run') {
-        const afterRun = skipBunFlags(values, next + 1);
-        next = afterRun.next;
-        hasScopeFlag = hasScopeFlag || afterRun.hasScopeFlag;
-        const target = values[next];
-        if (target !== undefined && matchesCommandName(target, 'tsdown')) {
-          return hasScopeFlag || !effectiveScriptNames.has('tsdown');
-        }
-        return false;
-      }
-      if (sub === 'x') {
-        next++;
-        while (values[next] === '--bun' || values[next] === '-b') {
-          next++;
-        }
-        if (values[next] === '--') {
-          next++;
-        }
-        index = next;
-        continue;
-      }
-      if (matchesCommandName(sub, 'tsdown')) {
-        return hasScopeFlag || !effectiveScriptNames.has('tsdown');
-      }
-      return false;
-    }
-
-    if (baseName === 'npx' || baseName === 'pnpx' || baseName === 'bunx') {
-      let next = index + 1;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if ((arg === '-c' || arg === '--call') && next + 1 < values.length) {
-          return scriptRequiresTsdown(values[next + 1], effectiveScriptNames, depth + 1);
-        }
-        if (arg.startsWith('--call=')) {
-          return scriptRequiresTsdown(arg.slice('--call='.length), effectiveScriptNames, depth + 1);
-        }
-        if (arg === '-p' || arg === '--package' || NPM_VALUE_FLAGS.has(arg)) {
-          next += 2;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          next++;
-          continue;
-        }
-        break;
-      }
-      index = next;
-      continue;
-    }
-
-    if (matchesCommandName(token, 'vp')) {
-      const invocation = parseVpExecInvocation(values, index + 1);
-      if (!invocation) {
-        return false;
-      }
-      if (
-        invocation.dirArgs.length > 0 ||
-        invocation.filters.length > 0 ||
-        invocation.recursive ||
-        invocation.workspaceRoot ||
-        invocation.transitive ||
-        invocation.uncertain
-      ) {
-        effectiveScriptNames = EMPTY_SCRIPT_NAMES;
-      }
-      if (invocation.shellMode) {
-        const remaining = values.slice(invocation.commandIndex);
-        return (
-          remaining.length > 0 &&
-          scriptRequiresTsdown(remaining.join(' '), effectiveScriptNames, depth + 1)
-        );
-      }
-      index = invocation.commandIndex;
-      continue;
-    }
-
-    if (baseName === 'sh' || baseName === 'bash' || baseName === 'zsh') {
-      for (let i = index + 1; i < values.length; i++) {
-        if (values[i] === '--') {
-          break;
-        }
-        if (isShellCommandFlag(values[i]) && i + 1 < values.length) {
-          return scriptRequiresTsdown(values[i + 1], effectiveScriptNames, depth + 1);
-        }
-      }
-      return false;
-    }
-
-    if (baseName === 'concurrently') {
-      for (let i = index + 1; i < values.length; i++) {
-        if (scriptRequiresTsdown(values[i], effectiveScriptNames, depth + 1)) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    if (baseName === 'nodemon') {
-      for (let i = index + 1; i < values.length; i++) {
-        const arg = values[i];
-        if ((arg === '-x' || arg === '--exec') && i + 1 < values.length) {
-          if (scriptRequiresTsdown(values[i + 1], effectiveScriptNames, depth + 1)) {
-            return true;
-          }
-          i++;
-        } else if (arg.startsWith('--exec=')) {
-          if (scriptRequiresTsdown(arg.slice('--exec='.length), effectiveScriptNames, depth + 1)) {
-            return true;
-          }
-        }
-      }
-      return false;
-    }
-
-    if (matchesCommandName(token, 'tsdown')) {
-      return true;
-    }
-
-    if (matchesCommandName(token, 'dotenv') || matchesCommandName(token, 'dotenv-cli')) {
-      const next = skipWrapperFlags(values, index + 1, DOTENV_VALUE_FLAGS);
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'command') {
-      let next = index + 1;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if (
-          arg === '-v' ||
-          arg === '-V' ||
-          arg === '-pv' ||
-          arg === '-vp' ||
-          arg === '-pV' ||
-          arg === '-Vp'
-        ) {
-          return false;
-        }
-        if (arg.startsWith('-')) {
-          next++;
-          continue;
-        }
-        break;
-      }
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'exec') {
-      const next = skipWrapperFlags(values, index + 1, EXEC_VALUE_FLAGS);
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'nohup') {
-      const next = skipWrapperFlags(values, index + 1);
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'time') {
-      const next = skipWrapperFlags(values, index + 1, TIME_VALUE_FLAGS);
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'caffeinate') {
-      const next = skipWrapperFlags(values, index + 1, CAFFEINATE_VALUE_FLAGS);
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'nice') {
-      const next = skipWrapperFlags(values, index + 1, NICE_VALUE_FLAGS);
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'timeout') {
-      const durationIndex = skipWrapperFlags(values, index + 1, TIMEOUT_VALUE_FLAGS);
-      const next = durationIndex + 1;
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName !== 'echo' && baseName !== 'printf') {
-      const sep = values.indexOf('--', index + 1);
-      if (sep !== -1 && sep + 1 < values.length) {
-        index = sep + 1;
-        continue;
-      }
-    }
-
-    if (index === startIndex) {
-      break;
-    }
-  }
-
-  return false;
-}
-
-function segmentChangesShellState(values: ReadonlyArray<string>): boolean {
-  let start = 0;
-  while (start < values.length && isEnvAssignment(values[start])) {
-    start++;
-  }
-  const command = values[start];
-  return command !== undefined && (SHELL_STATE_COMMANDS.includes(command) || command === 'chdir');
-}
-
-function scriptRequiresTsdown(
-  script: string,
-  scriptNames: ReadonlySet<string>,
-  depth = 0,
-): boolean {
-  if (depth > MAX_TSDOWN_SCRIPT_RECURSION_DEPTH || !script.includes('tsdown')) {
-    return false;
-  }
-  const segments = parseLiteralCommands(script, true);
-  if (!segments) {
-    return containsStandaloneTsdownToken(script);
-  }
-  let effectiveScriptNames = scriptNames;
-  for (const tokens of segments) {
-    const values = tokens.map((token) => token.value);
-    if (segmentRequiresTsdown(values, effectiveScriptNames, depth)) {
-      return true;
-    }
-    if (segmentChangesShellState(values)) {
-      effectiveScriptNames = EMPTY_SCRIPT_NAMES;
-    }
-  }
-  return false;
-}
-
 function extractLintStagedCommands(
   lintStaged: PackageManifestWithScripts['lint-staged'],
 ): Array<string> {
@@ -2338,23 +1389,6 @@ function extractLintStagedCommands(
     }
   }
   return commands;
-}
-
-function packageRequiresTsdown(pkg: PackageManifestWithScripts): boolean {
-  const scriptNames = new Set(isObjectValue(pkg.scripts) ? Object.keys(pkg.scripts) : []);
-  if (isObjectValue(pkg.scripts)) {
-    for (const script of Object.values(pkg.scripts)) {
-      if (typeof script === 'string' && scriptRequiresTsdown(script, scriptNames)) {
-        return true;
-      }
-    }
-  }
-  for (const command of extractLintStagedCommands(pkg['lint-staged'])) {
-    if (scriptRequiresTsdown(command, scriptNames)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function packageDeclaresAnyTsdownDependency(pkg: DependencyBag): boolean {
@@ -2421,508 +1455,9 @@ type WorkspaceFilterResolution =
   | { kind: 'dirs'; dirs: ReadonlyArray<string> }
   | { kind: 'none' };
 
-interface ViteConfigRunTaskCommand {
-  command: string;
-  cwd: string | undefined;
-}
-
-function isExistingDirectory(targetPath: string): boolean {
-  try {
-    return fs.statSync(targetPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function isAllAsciiDigits(value: string): boolean {
-  if (value.length === 0) {
-    return false;
-  }
-  for (let i = 0; i < value.length; i++) {
-    if (!isAsciiDigit(value.charCodeAt(i))) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function unwrapStaticAstExpression(node: JsonValue | undefined): JsonValue | undefined {
-  let current = node;
-  while (
-    isObjectValue(current) &&
-    (current.type === 'TSAsExpression' ||
-      current.type === 'TSSatisfiesExpression' ||
-      current.type === 'TSNonNullExpression' ||
-      current.type === 'TSTypeAssertion' ||
-      current.type === 'ParenthesizedExpression')
-  ) {
-    current = current.expression;
-  }
-  return current;
-}
-
-function getAstTemplateQuasiText(quasi: JsonValue | undefined): string | undefined {
-  if (!isObjectValue(quasi) || !isObjectValue(quasi.value)) {
-    return undefined;
-  }
-  if (typeof quasi.value.cooked === 'string') {
-    return quasi.value.cooked;
-  }
-  if (typeof quasi.value.raw === 'string') {
-    return quasi.value.raw;
-  }
-  return undefined;
-}
-
-function getStaticAstStringValue(
-  node: JsonValue | undefined,
-  stringBindings?: ReadonlyMap<string, string>,
-): string | undefined {
-  const current = unwrapStaticAstExpression(node);
-  if (!isObjectValue(current)) {
-    return undefined;
-  }
-  if (current.type === 'Literal' && typeof current.value === 'string') {
-    return current.value;
-  }
-  if (current.type === 'Identifier' && typeof current.name === 'string') {
-    return stringBindings?.get(current.name);
-  }
-  if (current.type === 'BinaryExpression' && current.operator === '+') {
-    const left = getStaticAstStringValue(current.left, stringBindings);
-    if (left === undefined) {
-      return undefined;
-    }
-    const right = getStaticAstStringValue(current.right, stringBindings);
-    if (right === undefined || left.length + right.length > MAX_STATIC_AST_STRING_LENGTH) {
-      return undefined;
-    }
-    return left + right;
-  }
-  if (
-    current.type === 'TemplateLiteral' &&
-    Array.isArray(current.quasis) &&
-    Array.isArray(current.expressions) &&
-    current.quasis.length === current.expressions.length + 1
-  ) {
-    let result = '';
-    for (let i = 0; i < current.quasis.length; i++) {
-      const quasiText = getAstTemplateQuasiText(current.quasis[i]);
-      if (quasiText === undefined) {
-        return undefined;
-      }
-      result += quasiText;
-      if (i < current.expressions.length) {
-        const exprText = getStaticAstStringValue(current.expressions[i], stringBindings);
-        if (exprText === undefined) {
-          return undefined;
-        }
-        result += exprText;
-      }
-      if (result.length > MAX_STATIC_AST_STRING_LENGTH) {
-        return undefined;
-      }
-    }
-    return result;
-  }
-  return undefined;
-}
-
-function getStaticAstCommandValue(
-  node: JsonValue | undefined,
-  stringBindings: ReadonlyMap<string, string>,
-): string | undefined {
-  const direct = getStaticAstStringValue(node, stringBindings);
-  if (direct !== undefined) {
-    return direct;
-  }
-  const unwrapped = unwrapStaticAstExpression(node);
-  if (
-    !isObjectValue(unwrapped) ||
-    unwrapped.type !== 'ArrayExpression' ||
-    !Array.isArray(unwrapped.elements)
-  ) {
-    return undefined;
-  }
-  const parts: Array<string> = [];
-  for (const element of unwrapped.elements) {
-    const value = getStaticAstStringValue(element, stringBindings);
-    if (value === undefined) {
-      return undefined;
-    }
-    parts.push(value);
-  }
-  return parts.length > 0 ? parts.join(' && ') : undefined;
-}
-
-function getStaticAstPropertyKeyName(prop: JsonObject): string | undefined {
-  if (prop.computed === true || !isObjectValue(prop.key)) {
-    return undefined;
-  }
-  if (prop.key.type === 'Identifier' && typeof prop.key.name === 'string') {
-    return prop.key.name;
-  }
-  if (prop.key.type === 'Literal' && typeof prop.key.value === 'string') {
-    return prop.key.value;
-  }
-  return undefined;
-}
-
-function findObjectAstPropValue(obj: JsonObject, key: string): JsonValue | undefined {
-  if (!Array.isArray(obj.properties)) {
-    return undefined;
-  }
-  for (let i = obj.properties.length - 1; i >= 0; i--) {
-    const prop = obj.properties[i];
-    if (
-      isObjectValue(prop) &&
-      prop.type === 'Property' &&
-      getStaticAstPropertyKeyName(prop) === key
-    ) {
-      return prop.value;
-    }
-  }
-  return undefined;
-}
-
-function collectAstPatternIdentifierNames(node: JsonValue | undefined, target: Set<string>): void {
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      collectAstPatternIdentifierNames(item, target);
-    }
-    return;
-  }
-  if (!isObjectValue(node)) {
-    return;
-  }
-  switch (node.type) {
-    case 'Identifier': {
-      if (typeof node.name === 'string') {
-        target.add(node.name);
-      }
-      return;
-    }
-    case 'AssignmentPattern': {
-      collectAstPatternIdentifierNames(node.left, target);
-      return;
-    }
-    case 'RestElement': {
-      collectAstPatternIdentifierNames(node.argument, target);
-      return;
-    }
-    case 'ArrayPattern': {
-      collectAstPatternIdentifierNames(node.elements, target);
-      return;
-    }
-    case 'ObjectPattern': {
-      if (Array.isArray(node.properties)) {
-        for (const prop of node.properties) {
-          if (!isObjectValue(prop)) {
-            continue;
-          }
-          if (prop.type === 'RestElement') {
-            collectAstPatternIdentifierNames(prop.argument, target);
-          } else if (prop.type === 'Property') {
-            collectAstPatternIdentifierNames(prop.value, target);
-          }
-        }
-      }
-      return;
-    }
-    default:
-      return;
-  }
-}
-
-interface StaticAstBindings {
-  stringBindings: Map<string, string>;
-  objectBindings: Map<string, JsonObject>;
-}
-
-function collectStaticAstBindings(rootNode: JsonValue | undefined): StaticAstBindings {
-  const candidates: Array<{ name: string; init: JsonValue }> = [];
-  const seenDeclarators = new Set<string>();
-  const disqualified = new Set<string>();
-  const objectBindings = new Map<string, JsonObject>();
-
-  const visit = (node: JsonValue | undefined): void => {
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        visit(item);
-      }
-      return;
-    }
-    if (!isObjectValue(node)) {
-      return;
-    }
-    switch (node.type) {
-      case 'VariableDeclarator': {
-        if (
-          isObjectValue(node.id) &&
-          node.id.type === 'Identifier' &&
-          typeof node.id.name === 'string'
-        ) {
-          const name = node.id.name;
-          if (seenDeclarators.has(name)) {
-            disqualified.add(name);
-            objectBindings.delete(name);
-          } else {
-            seenDeclarators.add(name);
-            if (node.init !== undefined && node.init !== null) {
-              candidates.push({ name, init: node.init });
-              const initObj = unwrapStaticAstExpression(node.init);
-              if (isObjectValue(initObj) && initObj.type === 'ObjectExpression') {
-                objectBindings.set(name, initObj);
-              }
-            } else {
-              disqualified.add(name);
-            }
-          }
-        } else {
-          collectAstPatternIdentifierNames(node.id, disqualified);
-        }
-        visit(node.init);
-        return;
-      }
-      case 'AssignmentExpression': {
-        collectAstPatternIdentifierNames(node.left, disqualified);
-        visit(node.left);
-        visit(node.right);
-        return;
-      }
-      case 'UpdateExpression': {
-        collectAstPatternIdentifierNames(node.argument, disqualified);
-        visit(node.argument);
-        return;
-      }
-      case 'ForInStatement':
-      case 'ForOfStatement': {
-        collectAstPatternIdentifierNames(node.left, disqualified);
-        visit(node.left);
-        visit(node.right);
-        visit(node.body);
-        return;
-      }
-      case 'FunctionDeclaration':
-      case 'FunctionExpression':
-      case 'ArrowFunctionExpression': {
-        if (
-          isObjectValue(node.id) &&
-          node.id.type === 'Identifier' &&
-          typeof node.id.name === 'string'
-        ) {
-          disqualified.add(node.id.name);
-        }
-        if (Array.isArray(node.params)) {
-          for (const param of node.params) {
-            collectAstPatternIdentifierNames(param, disqualified);
-            visit(param);
-          }
-        }
-        visit(node.body);
-        return;
-      }
-      case 'CatchClause': {
-        collectAstPatternIdentifierNames(node.param, disqualified);
-        visit(node.body);
-        return;
-      }
-      case 'ImportDefaultSpecifier':
-      case 'ImportSpecifier':
-      case 'ImportNamespaceSpecifier': {
-        if (
-          isObjectValue(node.local) &&
-          node.local.type === 'Identifier' &&
-          typeof node.local.name === 'string'
-        ) {
-          disqualified.add(node.local.name);
-        }
-        return;
-      }
-      default: {
-        for (const [key, value] of Object.entries(node)) {
-          if (
-            key === 'type' ||
-            key === 'start' ||
-            key === 'end' ||
-            key === 'loc' ||
-            key === 'raw'
-          ) {
-            continue;
-          }
-          visit(value);
-        }
-      }
-    }
-  };
-
-  visit(rootNode);
-
-  for (const name of disqualified) {
-    objectBindings.delete(name);
-  }
-
-  const stringBindings = new Map<string, string>();
-  let changed = true;
-  let passes = 0;
-  while (changed && passes < 8) {
-    changed = false;
-    passes++;
-    for (const candidate of candidates) {
-      if (disqualified.has(candidate.name) || stringBindings.has(candidate.name)) {
-        continue;
-      }
-      const value = getStaticAstStringValue(candidate.init, stringBindings);
-      if (value !== undefined) {
-        stringBindings.set(candidate.name, value);
-        changed = true;
-      }
-    }
-  }
-  return { stringBindings, objectBindings };
-}
-
-function extractViteConfigRunTaskCommands(dir: string): Array<ViteConfigRunTaskCommand> {
-  let viteConfigPath: string | undefined;
-  for (const filename of VITE_CONFIG_FILES) {
-    const candidate = path.join(dir, filename);
-    if (fs.existsSync(candidate)) {
-      viteConfigPath = candidate;
-      break;
-    }
-  }
-  if (!viteConfigPath) {
-    return [];
-  }
-  let source: string;
-  try {
-    source = fs.readFileSync(viteConfigPath, 'utf8');
-  } catch {
-    return [];
-  }
-  if (!source.includes('tasks')) {
-    return [];
-  }
-  let astNode: JsonValue | undefined;
-  try {
-    const analysis = parseJsonValue(analyzeMigrationSource(viteConfigPath, source));
-    astNode =
-      isObjectValue(analysis) && isObjectValue(analysis.ast) ? analysis.ast.node : undefined;
-  } catch {
-    return [];
-  }
-
-  const baseDir = safeRealpath(dir);
-  const { stringBindings, objectBindings } = collectStaticAstBindings(astNode);
-
-  const resolveObjectExpr = (node: JsonValue | undefined): JsonObject | undefined => {
-    const unwrapped = unwrapStaticAstExpression(node);
-    if (!isObjectValue(unwrapped)) {
-      return undefined;
-    }
-    if (unwrapped.type === 'ObjectExpression') {
-      return unwrapped;
-    }
-    if (unwrapped.type === 'Identifier' && typeof unwrapped.name === 'string') {
-      return objectBindings.get(unwrapped.name);
-    }
-    return undefined;
-  };
-
-  const results: Array<ViteConfigRunTaskCommand> = [];
-
-  const collectTasksFromObject = (tasksObj: JsonObject, visited: Set<JsonObject>): void => {
-    if (visited.has(tasksObj) || !Array.isArray(tasksObj.properties)) {
-      return;
-    }
-    visited.add(tasksObj);
-    for (const prop of tasksObj.properties) {
-      if (!isObjectValue(prop)) {
-        continue;
-      }
-      if (prop.type === 'SpreadElement') {
-        const spreadObj = resolveObjectExpr(prop.argument);
-        if (spreadObj) {
-          collectTasksFromObject(spreadObj, visited);
-        }
-        continue;
-      }
-      if (prop.type !== 'Property') {
-        continue;
-      }
-      const directCommand = getStaticAstCommandValue(prop.value, stringBindings);
-      if (directCommand !== undefined) {
-        results.push({ command: directCommand, cwd: baseDir });
-        continue;
-      }
-      const taskObj = resolveObjectExpr(prop.value);
-      if (!taskObj) {
-        continue;
-      }
-      const command = getStaticAstCommandValue(
-        findObjectAstPropValue(taskObj, 'command'),
-        stringBindings,
-      );
-      if (command === undefined) {
-        continue;
-      }
-      const cwdProp = findObjectAstPropValue(taskObj, 'cwd');
-      let taskCwd: string | undefined = baseDir;
-      if (cwdProp !== undefined) {
-        const cwdUnwrapped = unwrapStaticAstExpression(cwdProp);
-        const isExplicitNullish =
-          isObjectValue(cwdUnwrapped) &&
-          ((cwdUnwrapped.type === 'Identifier' && cwdUnwrapped.name === 'undefined') ||
-            (cwdUnwrapped.type === 'Literal' && cwdUnwrapped.value === null));
-        if (!isExplicitNullish) {
-          const cwdStr = getStaticAstStringValue(cwdUnwrapped, stringBindings);
-          if (cwdStr === undefined) {
-            taskCwd = undefined;
-          } else {
-            const trimmed = cwdStr.trim();
-            if (trimmed.length === 0) {
-              taskCwd = baseDir;
-            } else if (trimmed.startsWith('~') || isDynamicShellPath(trimmed)) {
-              taskCwd = undefined;
-            } else {
-              taskCwd = path.resolve(baseDir, trimmed.replaceAll('\\', '/'));
-            }
-          }
-        }
-      }
-      results.push({ command, cwd: taskCwd });
-    }
-  };
-
-  const visit = (node: JsonValue | undefined): void => {
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        visit(item);
-      }
-      return;
-    }
-    if (!isObjectValue(node)) {
-      return;
-    }
-    if (node.type === 'ObjectExpression') {
-      const runObj = resolveObjectExpr(findObjectAstPropValue(node, 'run'));
-      const tasksObj = runObj
-        ? resolveObjectExpr(findObjectAstPropValue(runObj, 'tasks'))
-        : undefined;
-      if (tasksObj) {
-        collectTasksFromObject(tasksObj, new Set());
-      }
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'raw') {
-        continue;
-      }
-      visit(value);
-    }
-  };
-
-  visit(astNode);
-  return results;
+function readDirTasks(dir: string) {
+  const file = VITE_CONFIG_FILES.map((name) => path.join(dir, name)).find((p) => fs.existsSync(p));
+  return file ? readViteConfigTasks(file, dir) : [];
 }
 
 function findOwningWorkspaceDir(
@@ -3755,64 +2290,6 @@ function resolveVpExecScope(
   return baseScope;
 }
 
-function advanceTsdownScriptCwd(
-  rawValues: ReadonlyArray<string>,
-  currentCwd: string | undefined,
-): ScriptCwdTransition {
-  let start = 0;
-  while (start < rawValues.length && TSDOWN_FALLBACK_PREFIX_KEYWORDS.has(rawValues[start])) {
-    start++;
-  }
-  while (start < rawValues.length && isEnvAssignment(rawValues[start])) {
-    start++;
-  }
-  const command = rawValues[start];
-  if (!command) {
-    return { nextCwd: currentCwd, changedState: false };
-  }
-  if (command === 'cd') {
-    const args = rawValues.slice(start + 1);
-    let i = 0;
-    while (i < args.length) {
-      const arg = args[i];
-      if (arg === '--') {
-        i++;
-        break;
-      }
-      if (arg === '-L' || arg === '-P') {
-        i++;
-        continue;
-      }
-      break;
-    }
-    const dirArg = args[i];
-    if (
-      dirArg === undefined ||
-      i + 1 < args.length ||
-      dirArg === '-' ||
-      dirArg.startsWith('~') ||
-      isDynamicShellPath(dirArg)
-    ) {
-      return { nextCwd: undefined, changedState: true };
-    }
-    const normalized = dirArg.replaceAll('\\', '/');
-    if (path.isAbsolute(normalized) || path.isAbsolute(dirArg)) {
-      return { nextCwd: path.resolve(normalized), changedState: true };
-    }
-    if (currentCwd === undefined) {
-      return { nextCwd: undefined, changedState: true };
-    }
-    return { nextCwd: path.resolve(currentCwd, normalized), changedState: true };
-  }
-  if (NON_CWD_SHELL_STATE_COMMANDS.has(command)) {
-    return { nextCwd: currentCwd, changedState: false };
-  }
-  if (SHELL_STATE_COMMANDS.includes(command) || command === 'chdir') {
-    return { nextCwd: undefined, changedState: true };
-  }
-  return { nextCwd: currentCwd, changedState: false };
-}
-
 interface FallbackTsdownSegment {
   values: Array<string>;
   cwd: string | undefined;
@@ -3883,6 +2360,13 @@ function scanFallbackTsdownSegments(
     frame.tokenQuoted = false;
   };
 
+  const pushSubstitution = (frame: FallbackTsdownFrame, kind: 'cmdsub' | 'backtick') => {
+    frame.hasToken = true;
+    // The output is not known, so `cd $(dirname "$0")` leads to an unknown directory.
+    frame.currentToken += '$';
+    stack.push(createFallbackTsdownFrame(kind, effectiveFallbackFrameCwd(frame)));
+  };
+
   const finishSegment = (frame: FallbackTsdownFrame, nextSeparator: string | undefined) => {
     flushToken(frame);
     frame.skipRedirectTarget = false;
@@ -3891,7 +2375,7 @@ function scanFallbackTsdownSegments(
       const values = frame.tokens;
       frame.tokens = [];
       segments.push({ values, cwd });
-      const transition = advanceTsdownScriptCwd(values, cwd);
+      const transition = advanceScriptCwd(values, cwd);
       if (transition.changedState) {
         frame.hasDirectoryChange = true;
       }
@@ -3934,14 +2418,12 @@ function scanFallbackTsdownSegments(
         continue;
       }
       if (ch === '$' && script[i + 1] === '(') {
-        frame.hasToken = true;
-        stack.push(createFallbackTsdownFrame('cmdsub', effectiveFallbackFrameCwd(frame)));
+        pushSubstitution(frame, 'cmdsub');
         i += 2;
         continue;
       }
       if (ch === '`') {
-        frame.hasToken = true;
-        stack.push(createFallbackTsdownFrame('backtick', effectiveFallbackFrameCwd(frame)));
+        pushSubstitution(frame, 'backtick');
         i++;
         continue;
       }
@@ -3957,8 +2439,7 @@ function scanFallbackTsdownSegments(
     }
 
     if (ch === '$' && script[i + 1] === '(') {
-      frame.hasToken = true;
-      stack.push(createFallbackTsdownFrame('cmdsub', effectiveFallbackFrameCwd(frame)));
+      pushSubstitution(frame, 'cmdsub');
       i += 2;
       continue;
     }
@@ -4025,8 +2506,7 @@ function scanFallbackTsdownSegments(
         i++;
         continue;
       }
-      frame.hasToken = true;
-      stack.push(createFallbackTsdownFrame('backtick', effectiveFallbackFrameCwd(frame)));
+      pushSubstitution(frame, 'backtick');
       i++;
       continue;
     }
@@ -4936,6 +3416,8 @@ function collectTsdownTargetsFromScript(
   const unknownCwdScope: TsdownExecScope = unknownCwdPreservesRootOnly
     ? { kind: 'dirs', dirs: [], preserveRoot: true }
     : { kind: 'all' };
+  const getScope = (cwd: string | undefined): TsdownExecScope =>
+    cwd !== undefined ? { kind: 'dirs', dirs: [cwd] } : unknownCwdScope;
   const parsedSegments = parseLiteralCommands(script, true);
   if (parsedSegments) {
     let currentCwd = initialCwd;
@@ -4954,10 +3436,8 @@ function collectTsdownTargetsFromScript(
         }
       }
       const values = tokens.map((token) => token.value);
-      const segmentScope: TsdownExecScope =
-        currentCwd !== undefined ? { kind: 'dirs', dirs: [currentCwd] } : unknownCwdScope;
-      segmentCollectTsdownTargets(values, segmentScope, wsIndex, targets, depth);
-      const transition = advanceTsdownScriptCwd(values, currentCwd);
+      segmentCollectTsdownTargets(values, getScope(currentCwd), wsIndex, targets, depth);
+      const transition = advanceScriptCwd(values, currentCwd);
       if (transition.changedState) {
         hasDirectoryChange = true;
       }
@@ -4967,14 +3447,28 @@ function collectTsdownTargetsFromScript(
     return;
   }
 
-  const fallbackSegments = scanFallbackTsdownSegments(script, initialCwd);
-  for (const segment of fallbackSegments) {
-    if (targets.all) {
-      return;
-    }
-    const segmentScope: TsdownExecScope =
-      segment.cwd !== undefined ? { kind: 'dirs', dirs: [segment.cwd] } : unknownCwdScope;
-    segmentCollectTsdownTargets(segment.values, segmentScope, wsIndex, targets, depth);
+  const found: TsdownTargetSet = { all: false, dirs: new Set(), configFiles: new Set() };
+  for (const { values, cwd } of scanFallbackTsdownSegments(script, initialCwd)) {
+    segmentCollectTsdownTargets(values, getScope(cwd), wsIndex, found, depth);
+  }
+  if (
+    !found.all &&
+    found.dirs.size + found.configFiles.size === 0 &&
+    containsStandaloneTsdownToken(script)
+  ) {
+    // Another program can run it, as in `c8 tsdown > $LOG`.
+    addScopeTsdownTargets(getScope(initialCwd), found, wsIndex, false);
+  }
+  addTsdownTargets(found, targets);
+}
+
+function addTsdownTargets(found: TsdownTargetSet, targets: TsdownTargetSet): void {
+  targets.all ||= found.all;
+  for (const dir of found.dirs) {
+    targets.dirs.add(dir);
+  }
+  for (const file of found.configFiles) {
+    targets.configFiles.add(file);
   }
 }
 
@@ -5067,45 +3561,29 @@ function buildTsdownWorkspaceIndex(
   };
 }
 
+/**
+ * The packages with commands that run tsdown (`users`), and all packages where it can run and read
+ * a config (`directories`). The scripts must be migrated first.
+ */
+function findTsdownUsers(projectPaths: ReadonlyArray<string>) {
+  const users = new Set<string>();
+  const directories = new Set<string>();
+  const tools = new Set(['tsdown']);
+  for (const run of collectRemainingRuns(projectPaths, tools, { rewritesScripts: false })) {
+    const user = path.dirname(run.file);
+    users.add(user);
+    // An unknown name in `pnpm --filter` selects each package.
+    for (const directory of [user, ...run.packages]) {
+      directories.add(directory);
+    }
+  }
+  return { users, directories };
+}
+
 interface WorkspaceTsdownUsage {
   requiredDepDirs: ReadonlySet<string>;
   targetedDirs: ReadonlySet<string>;
   referencedConfigFiles: ReadonlySet<string>;
-}
-
-function collectScriptTargetsWithFallback(
-  script: string,
-  sourceRealDir: string | undefined,
-  scriptNames: ReadonlySet<string>,
-  index: TsdownWorkspaceIndex,
-  targets: TsdownTargetSet,
-): void {
-  const scriptTargets: TsdownTargetSet = {
-    all: false,
-    dirs: new Set<string>(),
-    configFiles: new Set<string>(),
-  };
-  collectTsdownTargetsFromScript(script, sourceRealDir, index, scriptTargets, 0);
-  if (scriptTargets.all) {
-    targets.all = true;
-    return;
-  }
-  if (scriptTargets.dirs.size > 0 || scriptTargets.configFiles.size > 0) {
-    for (const dir of scriptTargets.dirs) {
-      targets.dirs.add(dir);
-    }
-    for (const configFile of scriptTargets.configFiles) {
-      targets.configFiles.add(configFile);
-    }
-    return;
-  }
-  if (scriptRequiresTsdown(script, scriptNames)) {
-    if (sourceRealDir === undefined) {
-      targets.all = true;
-    } else {
-      targets.dirs.add(sourceRealDir);
-    }
-  }
 }
 
 function collectWorkspaceTsdownUsage(
@@ -5124,43 +3602,25 @@ function collectWorkspaceTsdownUsage(
     configFiles: new Set<string>(),
   };
 
+  // The packages with these commands. Their `node_modules/.bin` stays on the `PATH` after a `cd`.
+  const users = new Set<string>();
+
   for (const dir of allWorkspaceDirs) {
-    if (targets.all) {
-      break;
-    }
     const realDir = safeRealpath(dir);
     const pkg = manifestsByDir.get(realDir);
-    const scriptNames = index.scriptNamesByDir.get(realDir) ?? EMPTY_SCRIPT_NAMES;
-    if (pkg) {
-      if (isObjectValue(pkg.scripts)) {
-        for (const script of Object.values(pkg.scripts)) {
-          if (typeof script === 'string') {
-            collectScriptTargetsWithFallback(script, realDir, scriptNames, index, targets);
-          }
-          if (targets.all) {
-            break;
-          }
-        }
-      }
-      if (!targets.all) {
-        for (const command of extractLintStagedCommands(pkg['lint-staged'])) {
-          collectScriptTargetsWithFallback(command, realDir, scriptNames, index, targets);
-          if (targets.all) {
-            break;
-          }
-        }
-      }
-    }
-    if (!targets.all) {
-      for (const task of extractViteConfigRunTaskCommands(dir)) {
-        const taskScriptNames =
-          task.cwd !== undefined
-            ? (index.scriptNamesByDir.get(task.cwd) ?? EMPTY_SCRIPT_NAMES)
-            : EMPTY_SCRIPT_NAMES;
-        collectScriptTargetsWithFallback(task.command, task.cwd, taskScriptNames, index, targets);
-        if (targets.all) {
-          break;
-        }
+    const scripts = [
+      ...(isObjectValue(pkg?.scripts) ? Object.values(pkg.scripts) : []),
+      ...extractLintStagedCommands(pkg?.['lint-staged']),
+    ].filter((script) => typeof script === 'string');
+    for (const { command, cwd } of [
+      ...scripts.map((command) => ({ command, cwd: realDir })),
+      ...readDirTasks(dir),
+    ]) {
+      const found: TsdownTargetSet = { all: false, dirs: new Set(), configFiles: new Set() };
+      collectTsdownTargetsFromScript(command, cwd, index, found);
+      addTsdownTargets(found, targets);
+      if (found.dirs.size > 0) {
+        users.add(realDir);
       }
     }
   }
@@ -5187,26 +3647,24 @@ function collectWorkspaceTsdownUsage(
     }
   }
 
-  return { requiredDepDirs, targetedDirs, referencedConfigFiles: targets.configFiles };
-}
+  for (const user of users) {
+    requiredDepDirs.add(index.declaresTsdownByDir.get(user) === true ? user : rootRealPath);
+  }
 
-function packageDirRequiresTsdown(projectPath: string): boolean {
-  const pkg: PackageManifestWithScripts | undefined = readPackageJsonIfExists(
-    path.join(projectPath, 'package.json'),
-  );
-  return pkg !== undefined && (packageRequiresTsdown(pkg) || scriptsNeedTsdown(pkg));
+  return { requiredDepDirs, targetedDirs, referencedConfigFiles: targets.configFiles };
 }
 
 function rewriteTsdownPackageScripts(
   pkg: PackageManifestWithScripts,
   projectPath: string,
   connectedTargetRealPaths: ReadonlySet<string>,
+  keptTools?: ReadonlySet<string>,
 ): boolean {
   if (!pkg.scripts || declaresRuntimeDependency(pkg, 'tsdown')) {
     return false;
   }
   const hasTsdownScript = Object.hasOwn(pkg.scripts, 'tsdown');
-  const fullRulesYaml = scriptRulesYamlForPackage(pkg, true);
+  const fullRulesYaml = scriptRulesYamlForPackage(pkg, true, keptTools);
   let rulesWithoutTsdown: string | undefined;
   const getRulesWithoutTsdown = () => {
     rulesWithoutTsdown ??= splitRuleDocuments(fullRulesYaml)
@@ -5251,7 +3709,7 @@ function rewriteTsdownPackageScripts(
         bulkCandidates[name] = rewritten;
         hasBulkCandidates = true;
       }
-    } else if (fallbackScriptMayChangeDirectory(original)) {
+    } else if (fallbackScriptMayChangeDirectory(original, projectPath)) {
       const rewrittenMap = rewriteScriptMap({ [name]: original }, (serialized) =>
         rewriteScripts(serialized, getRulesWithoutTsdown()),
       );
@@ -5290,6 +3748,7 @@ function rewriteTsdownPackageScripts(
 function rewriteMigratedTsdownScripts(
   projectPath: string,
   connectedTargetRealPaths: ReadonlySet<string>,
+  keptTools?: ReadonlySet<string>,
 ): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -5297,7 +3756,7 @@ function rewriteMigratedTsdownScripts(
   }
   let changed = false;
   editJsonFile<PackageManifestWithScripts>(packageJsonPath, (pkg) => {
-    if (rewriteTsdownPackageScripts(pkg, projectPath, connectedTargetRealPaths)) {
+    if (rewriteTsdownPackageScripts(pkg, projectPath, connectedTargetRealPaths, keptTools)) {
       changed = true;
       return pkg;
     }
@@ -5306,19 +3765,13 @@ function rewriteMigratedTsdownScripts(
   return changed;
 }
 
-function finalizeMigratedTsdownDevDependency(
-  projectPath: string,
-  keepTsdownForWorkspace = false,
-): boolean {
+function finalizeMigratedTsdownDevDependency(projectPath: string): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return false;
   }
   let changed = false;
   editJsonFile<PackageManifestWithScripts>(packageJsonPath, (pkg) => {
-    if (keepTsdownForWorkspace || packageRequiresTsdown(pkg)) {
-      return undefined;
-    }
     if (removeReplacedDevDependency(pkg, 'tsdown')) {
       changed = true;
       return pkg;
@@ -5356,10 +3809,13 @@ export interface ExistingVitePlusFullConfigOptions {
   prettierMigrated: boolean;
   tsupMigrated: boolean;
   mergeStandaloneOxc?: boolean;
+  /** Set to `false` when Vite+ hooks replace the current Git hooks. */
+  keepsHooks?: boolean;
   report?: MigrationReport;
   // null defers import rewriting until dynamic lint settings can be resolved.
   importRuleConfig?: string | null;
   oxlintOwnerDirs?: Array<string>;
+  keptTools?: KeptOxcTools;
   silent?: boolean;
 }
 
@@ -5382,9 +3838,11 @@ export function finalizeExistingVitePlusFullConfigs(
     prettierMigrated,
     tsupMigrated,
     mergeStandaloneOxc = false,
+    keepsHooks,
     report,
     importRuleConfig,
     oxlintOwnerDirs,
+    keptTools,
     silent = true,
   } = options;
   const rootDir = workspaceInfo.rootDir;
@@ -5421,7 +3879,17 @@ export function finalizeExistingVitePlusFullConfigs(
       oxlintConfigs,
       mergeOptions,
     );
-    cleanUpMergedOxcConfigs(rootDir, workspaceInfo.packages, merged, report, oxlintConfigs);
+    cleanUpMergedOxcConfigs(rootDir, workspaceInfo.packages, merged, report, {
+      prepared: oxlintConfigs,
+      keepsHooks,
+    });
+    if (keptTools) {
+      // After the config of a package merges, the root config that it extends can merge too.
+      const kept = findKeptOxcTools(workspaceInfo);
+      for (const projectPath of projectPaths) {
+        rewriteCorePackageScripts(projectPath, { kept, onlyOxc: true });
+      }
+    }
     // A merged config can stay on disk, so a missing file does not show each merge.
     oxcConfigChanged = merged.size > 0 || (report?.createdViteConfigCount ?? 0) > createdBefore;
   }
@@ -5455,7 +3923,12 @@ export function finalizeExistingVitePlusFullConfigs(
     if (connectedTsdownTargets.length > 0) {
       const connectedTargetRealPaths = new Set(connectedTsdownTargets.map(safeRealpath));
       for (const projectPath of connectedTsdownTargets) {
-        rewriteMigratedTsdownScripts(projectPath, connectedTargetRealPaths);
+        rewriteMigratedTsdownScripts(
+          projectPath,
+          connectedTargetRealPaths,
+          // The steps before this one replaced the commands of Oxlint and Oxfmt.
+          keptTools && OXC_TOOL_NAMES,
+        );
       }
       const allWorkspaceDirs = collectTsdownWorkspaceDirs(workspaceInfo);
       const rootRealPath = safeRealpath(rootDir);
@@ -5464,16 +3937,28 @@ export function finalizeExistingVitePlusFullConfigs(
         rootRealPath,
         allWorkspaceDirs,
       );
+      const tsdownUsers = findTsdownUsers(projectPaths);
+      // A package without its own tsdown runs the one of the root.
+      const usesRootTsdown = [...tsdownUsers.users].some((dir) => {
+        const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+        return !pkg || !packageDeclaresAnyTsdownDependency(pkg);
+      });
       for (const projectPath of connectedTsdownTargets) {
-        const keepForWorkspace = tsdownUsage.requiredDepDirs.has(safeRealpath(projectPath));
-        finalizeMigratedTsdownDevDependency(projectPath, keepForWorkspace);
+        if (
+          !tsdownUsage.requiredDepDirs.has(safeRealpath(projectPath)) &&
+          !tsdownUsers.users.has(projectPath) &&
+          !(usesRootTsdown && projectPath === rootDir)
+        ) {
+          finalizeMigratedTsdownDevDependency(projectPath);
+        }
       }
       for (const { projectPath, filePath } of deferredJsonTsdownConfigs) {
         const projectRealPath = safeRealpath(projectPath);
         if (
           !tsdownUsage.targetedDirs.has(projectRealPath) &&
           !tsdownUsage.referencedConfigFiles.has(safeRealpath(filePath)) &&
-          !packageDirRequiresTsdown(projectPath) &&
+          !tsdownUsers.directories.has(projectPath) &&
+          !isAfterSpread(projectPath, 'pack') &&
           fs.existsSync(filePath)
         ) {
           fs.unlinkSync(filePath);

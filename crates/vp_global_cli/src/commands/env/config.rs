@@ -9,7 +9,7 @@ use vp_js_runtime::{
     NodeProvider, NodeVersionEntry, ProjectNodeVersion, select_project_node_version,
 };
 use vp_pm_cli::PackageManagerType;
-pub use vp_pm_cli::{Config, ShimMode, get_config_path, load_config, save_config};
+pub use vp_pm_cli::{Config, ShimMode, VpxDownload, get_config_path, load_config, save_config};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use crate::{error::Error, shim::system_node};
@@ -75,6 +75,29 @@ pub fn get_node_modules_dir(prefix: &AbsolutePath, package_name: &str) -> Absolu
     {
         unix_path
     }
+}
+
+/// Returns the package that npm linked this global command for, and the file of the
+/// package that the command launches.
+pub(crate) fn npm_command_target(
+    command: &std::path::Path,
+) -> Option<(String, std::path::PathBuf)> {
+    #[cfg(windows)]
+    let (node_modules, file) = {
+        let shim =
+            (command.extension()? == "cmd").then(|| std::fs::read_to_string(command))?.ok()?;
+        let (file, _) = shim.split_once(r"\node_modules\")?.1.split_once('"')?;
+        ("node_modules", file.replace('\\', "/"))
+    };
+    #[cfg(not(windows))]
+    let (node_modules, file) = {
+        let link = std::fs::read_link(command).ok()?;
+        let file = link.to_str()?.strip_prefix("../lib/node_modules/")?;
+        ("../lib/node_modules", file.to_owned())
+    };
+    let (end, _) = file.match_indices('/').nth(usize::from(file.starts_with('@')))?;
+    let path = command.parent()?.join(node_modules).join(&file);
+    Some((file[..end].to_owned(), path))
 }
 
 /// Environment variable for per-shell session Node.js version override.
@@ -504,10 +527,11 @@ pub(crate) async fn with_mock_node_index<Fut: Future<Output = ()>>(
             then.status(200).body(NODE_INDEX);
         })
         .await;
-    let vars = vars
-        .into_iter()
-        .map(|(name, value)| (name, value.to_os_string()))
-        .chain([(vp_shared::env_vars::VP_NODE_DIST_MIRROR, server.base_url().into())]);
+    let vars = vars.into_iter().map(|(name, value)| (name, Some(value.to_os_string()))).chain([
+        (vp_shared::env_vars::VP_NODE_DIST_MIRROR, Some(server.base_url().into())),
+        // The variable stops every request, also to the mock server.
+        (vp_shared::env_vars::VP_ENV_FORBIDDEN, None),
+    ]);
     vp_shared::EnvConfig::with_vars_async(vars, |_| test()).await;
 }
 
@@ -789,8 +813,9 @@ mod tests {
         });
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, temp_dir.path().as_os_str()),
-                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_HOME, Some(temp_dir.path().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(&server.base_url()))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let resolution = resolve_version(&temp_path).await.unwrap();
@@ -823,8 +848,14 @@ mod tests {
         std::fs::write(pinned.join("package.json"), engines).unwrap();
         let config =
             Config { default_node_version: Some(SYSTEM_DEFAULT.into()), ..Config::default() };
-        let vars =
-            |name, value| [(env_vars::VP_HOME, Some(home.as_path().as_os_str())), (name, value)];
+        let vars = |name, value| {
+            [
+                (env_vars::VP_HOME, Some(home.as_path().as_os_str())),
+                // The last entry wins, so the case below can set this variable.
+                (env_vars::VP_ENV_FORBIDDEN, None),
+                (name, value),
+            ]
+        };
 
         vp_shared::EnvConfig::with_vars_async(vars(VERSION_ENV_VAR, None), |_| async {
             assert!(uses_system_default(&config, &project).await.unwrap());

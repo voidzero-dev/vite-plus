@@ -49,7 +49,7 @@ pub use package_manager::{
     ensure_package_manager_bin, fetch_package_manager_versions,
     get_package_manager_type_and_version, is_package_manager_dist_tag,
     is_package_manager_version_installed, npm_version_from_package_json, package_manager_bin_path,
-    resolve_environment_package_manager, resolve_environment_package_manager_spec,
+    query_version, resolve_environment_package_manager, resolve_environment_package_manager_spec,
     resolve_package_manager_from_package_json, resolve_package_manager_install_dir,
     resolve_package_manager_version, resolve_package_manager_version_for_cwd,
     system_version_for_project,
@@ -64,7 +64,8 @@ pub use resolution::{
     UnlinkArgs, UpdateArgs, VersionArgs, ViewArgs, WhoamiArgs, WhyArgs,
 };
 pub use spec::{
-    PackageManagerSpec, package_manager_override, parse_package_manager_spec, version_for_lockfile,
+    PackageManagerSpec, package_manager_override, parse_package_manager_spec,
+    semver_integrity_hash, version_for_lockfile,
 };
-pub use user_config::{Config, ShimMode, get_config_path, load_config, save_config};
+pub use user_config::{Config, ShimMode, VpxDownload, get_config_path, load_config, save_config};
 pub use yarn_path::{effective_version, project_may_delegate};

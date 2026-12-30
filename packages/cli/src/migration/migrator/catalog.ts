@@ -25,8 +25,7 @@ import {
 } from '../../utils/constants.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
 import type { JsonObject, JsonValue } from '../../utils/json.ts';
-import { isJsonObject } from '../../utils/json.ts';
-import { editJsonFile, readJsonFile } from '../../utils/json.ts';
+import { editJsonFile, isJsonObject, readJsonFile } from '../../utils/json.ts';
 import type { NpmWorkspaces } from '../../utils/workspace.ts';
 import type { YamlMapping } from '../../utils/yaml-value.ts';
 import { isYamlMapping } from '../../utils/yaml-value.ts';
@@ -58,17 +57,15 @@ import type {
   PackageJsonDependencyField,
   PnpmPackageJsonSettings,
 } from './shared.ts';
-import { lookupSetting } from './shared.ts';
 import {
   LEGACY_WRAPPER_FALLBACK_VERSIONS,
   PROVIDER_OVERRIDE_DROP_NAMES,
   OPT_IN_BROWSER_PROVIDERS,
   bundledPackagesToRemove,
   findDeclaredSpec,
-  RELEASE_AGE_EXEMPT_PACKAGES,
   VITEST_IS_MANAGED_OVERRIDE,
-  releaseAgeEnabled,
   isPlainRecord,
+  lookupSetting,
   pinnedPackageManagerVersion,
   pnpmOverrideKey,
   readPackageJsonIfExists,
@@ -467,23 +464,6 @@ export function rewritePnpmWorkspaceYaml(
       allowedVersions.set(scalarString(key), scalarString('*'));
     }
     setPeerDependencyRulesField(doc, 'allowedVersions', allowedVersions);
-
-    // minimumReleaseAgeExclude: exempt the Vite+-managed packages (vite-plus,
-    // @voidzero-dev/*, the Oxc family, and the vitest family) from the age gate.
-    if (releaseAgeEnabled(doc.get('minimumReleaseAge'))) {
-      const existingExclude = doc.getIn(['minimumReleaseAgeExclude']);
-      if (existingExclude && !isSeq(existingExclude)) {
-        throw new Error('pnpm-workspace.yaml: minimumReleaseAgeExclude must be a sequence');
-      }
-      const minimumReleaseAgeExclude = isSeq(existingExclude) ? existingExclude : new YAMLSeq();
-      const existing = yamlSequenceValues(minimumReleaseAgeExclude);
-      for (const exclude of RELEASE_AGE_EXEMPT_PACKAGES) {
-        if (!existing.has(exclude)) {
-          minimumReleaseAgeExclude.add(scalarString(exclude));
-        }
-      }
-      doc.setIn(['minimumReleaseAgeExclude'], minimumReleaseAgeExclude);
-    }
   });
 }
 
@@ -1387,30 +1367,6 @@ export function readPnpmWorkspaceOverrides(
   return doc?.overrides;
 }
 
-// True when pnpm-workspace.yaml enables the `minimumReleaseAge` gate but its
-// `minimumReleaseAgeExclude` is missing any Vite+-managed exemption that
-// `rewritePnpmWorkspaceYaml` would add. Used by the bootstrap pending check so an
-// otherwise-current workspace is not reported "already using Vite+" while the
-// freshly pinned versions would still be quarantined by the age gate. Uses the
-// same gate check as the writer.
-export function pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath: string): boolean {
-  const pnpmWorkspaceYamlPath = path.join(projectPath, 'pnpm-workspace.yaml');
-  if (!fs.existsSync(pnpmWorkspaceYamlPath)) {
-    return false;
-  }
-  const doc = readYamlFile(pnpmWorkspaceYamlPath) as {
-    minimumReleaseAge?: unknown;
-    minimumReleaseAgeExclude?: Array<string>;
-  } | null;
-  if (!doc || !releaseAgeEnabled(doc.minimumReleaseAge)) {
-    return false;
-  }
-  const existing = new Set(
-    Array.isArray(doc.minimumReleaseAgeExclude) ? doc.minimumReleaseAgeExclude : [],
-  );
-  return RELEASE_AGE_EXEMPT_PACKAGES.some((exclude) => !existing.has(exclude));
-}
-
 // Write one pnpm-workspace.yaml `peerDependencyRules` field, or delete it when
 // no entry remains. An emptied `peerDependencyRules` map is deleted too.
 function setPeerDependencyRulesField(
@@ -1504,6 +1460,9 @@ export function ensurePnpmWorkspacePackages(
     return false;
   }
   const pnpmWorkspaceYamlPath = path.join(projectPath, 'pnpm-workspace.yaml');
+  if (!fs.existsSync(pnpmWorkspaceYamlPath)) {
+    fs.writeFileSync(pnpmWorkspaceYamlPath, '');
+  }
   let changed = false;
   editYamlFile(pnpmWorkspaceYamlPath, (doc) => {
     if (doc.has('packages')) {
