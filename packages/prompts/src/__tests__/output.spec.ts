@@ -3,7 +3,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 import stringWidth from 'fast-string-width';
 import color from 'picocolors';
-import { cursor } from 'sisteransi';
+import { cursor, erase } from 'sisteransi';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import { box } from '../box.ts';
@@ -150,10 +150,11 @@ describe('output identity', () => {
     const c = capture(52, true);
     const s = spinner({ output: c.output });
     s.start('Building');
+    s.message('Uploading');
     vi.advanceTimersByTime(80);
     s.stop('Built');
     expect(c.text()).toContain('◒ Building');
-    expect(c.text()).toContain('◐ Building');
+    expect(c.text()).toContain('◐ Uploading');
     expect(c.text()).not.toMatch(/[◒◐] {2}/);
   });
 
@@ -200,6 +201,47 @@ describe('output identity', () => {
 });
 
 describe('spinner', () => {
+  it('updates just the spinner and replaces changed or wrapped text in one write', () => {
+    vi.stubEnv('CI', '');
+    vi.useFakeTimers();
+    const c = capture(16, true);
+    const s = spinner({ output: c.output });
+    const write = vi.spyOn(c.output, 'write');
+    const tick = () => {
+      write.mockClear();
+      vi.advanceTimersByTime(80);
+      expect(write).toHaveBeenCalledTimes(1);
+      return String(write.mock.calls[0]?.[0]);
+    };
+
+    try {
+      s.start('Building');
+      const frame = tick();
+      expect(frame).not.toContain(erase.down());
+      expect(stripVTControlCharacters(frame)).toBe('◐');
+      s.message('Preparing the database');
+      expect(tick()).toContain('\n');
+      s.message('Uploading');
+      const next = tick();
+      expect(next).toContain(cursor.up(1));
+      expect(next).toContain(erase.down());
+      expect(stripVTControlCharacters(next)).toBe('◑ Uploading');
+    } finally {
+      s.clear();
+    }
+  });
+
+  it('moves the label when the frame width changes', () => {
+    vi.stubEnv('CI', '');
+    vi.useFakeTimers();
+    const c = capture(52, true);
+    const s = spinner({ output: c.output, frames: ['>', '>>>'] });
+    s.start('Building');
+    vi.advanceTimersByTime(160);
+    s.stop('Built');
+    expect(c.text()).toContain('> Building>>> Building> Building');
+  });
+
   it.each(['pipe', 'CI', 'accessible'])('uses static output in %s mode', (mode) => {
     const c = capture(52, mode !== 'pipe');
     if (mode === 'CI') {
