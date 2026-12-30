@@ -2419,9 +2419,9 @@ impl PackageRewriteContext {
         file_path: &Path,
     ) -> SkipPackages {
         let mut skip_packages = self.skip_packages;
-        // A Vite config is not published, and migration adds options that only the
-        // `defineConfig` of `vite-plus` accepts.
-        if is_vite_config_file(file_path) {
+        // Migration adds options to a Vite config that only the `defineConfig` of `vite-plus`
+        // accepts.
+        if file_path.file_stem().is_some_and(|name| name == "vite.config") {
             skip_packages.skip_vitest = false;
         }
         if !import_rule.is_enabled_for(root, file_path) {
@@ -6343,6 +6343,7 @@ export default defineConfig({});"#
             let manifest = format!(r#"{{ "{field}": {{ "vitest": "^4.0.0" }} }}"#);
             write_pack_fixture(temp.path(), "package.json", &manifest);
             write_pack_fixture(temp.path(), "vite.config.ts", config);
+            write_pack_fixture(temp.path(), "vitest.config.ts", config);
             write_pack_fixture(temp.path(), "src/index.ts", source);
             let import_rule = ImportRuleConfig::from_json(&format!(
                 r#"{{ "enabled": {enabled}, "overrides": [] }}"#
@@ -6356,6 +6357,7 @@ export default defineConfig({});"#
             let expected =
                 if enabled { config.replace("vitest/config", "vite-plus") } else { config.into() };
             assert_eq!(read("vite.config.ts"), expected, "{field} {enabled}");
+            assert_eq!(read("vitest.config.ts"), config);
             assert_eq!(read("src/index.ts"), source);
         }
     }

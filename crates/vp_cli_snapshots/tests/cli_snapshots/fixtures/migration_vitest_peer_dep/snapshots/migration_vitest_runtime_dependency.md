@@ -33,7 +33,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ## `vpt print-file package.json src/index.ts vite.config.ts`
 
-the Vite config is not published, so its imports move to vite-plus
+the options that migration adds to the Vite config need the defineConfig of vite-plus
 
 ```
 {
