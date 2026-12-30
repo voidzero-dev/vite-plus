@@ -168,7 +168,11 @@ function manualConnection(file: string, viteConfig: string, tool: OxcTool): stri
 function createResolver(condition: 'import' | 'require'): ResolverFactory {
   return new ResolverFactory({
     extensions: ['.ts', '.mts', '.js', '.mjs', '.json'],
-    extensionAlias: { '.js': ['.ts', '.js'], '.mjs': ['.mts', '.mjs'] },
+    extensionAlias: {
+      '.js': ['.ts', '.js'],
+      '.mjs': ['.mts', '.mjs'],
+      '.cjs': ['.cts', '.cjs'],
+    },
     conditionNames: ['node', condition, 'module-sync', 'default'],
   });
 }
@@ -207,7 +211,8 @@ function readLocalModules(
   return files;
 }
 
-function readTypeScriptModules(config: string): TypeScriptModules {
+/** The TypeScript and JSON files that a file starts to import if it imports this config. */
+export function readTypeScriptModules(config: string): TypeScriptModules {
   const extensionImports = new Map<string, string>();
   const files = readLocalModules(config, true, ({ ast, file }) => {
     // TypeScript accepts any extension if the whole statement imports or exports types.
@@ -223,7 +228,7 @@ function readTypeScriptModules(config: string): TypeScriptModules {
   });
   const modules = new Map<string, string | undefined>();
   for (const file of files) {
-    if (/\.(?:m?ts|json)$/.test(file)) {
+    if (/\.(?:[cm]?ts|json)$/.test(file)) {
       modules.set(file, extensionImports.get(file));
     }
   }
