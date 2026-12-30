@@ -250,7 +250,6 @@ async fn print_env(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitSt
             && let Some(bin_dir) = tool.parent()
         {
             bin_dirs.insert(0, bin_dir.as_path().display().to_string());
-            // This directory can also contain `node`, so the selected Node.js goes before it.
             if let Some(runtime) = &managed_node {
                 let path = std::env::join_paths(&bin_dirs)
                     .map_err(|error| Error::Other(error.to_string().into()))?;
