@@ -108,15 +108,16 @@ test('lazyPlugins wraps sync function returning a Promise into array', async () 
   expect(await Promise.all(result)).toEqual([[{ name: 'sync-promise-plugin' }]]);
 });
 
-// defineConfig auto-injects four internal plugins before user-supplied
+// defineConfig auto-injects five internal plugins before user-supplied
 // plugins: vite-plus:vitest-resolver, vite-plus:auto-inline-matcher-deps,
-// vite-plus:coverage-version-guard, and vite-plus:vitest-cache-paths. The
-// helper below strips those prefix entries so tests can assert on
-// user-supplied plugins only.
+// vite-plus:coverage-version-guard, vite-plus:vitest-cache-paths, and
+// vite-plus:test-compile-cache. The helper below strips those prefix entries
+// so tests can assert on user-supplied plugins only.
 const RESOLVER_PLUGIN_NAME = 'vite-plus:vitest-resolver';
 const AUTO_INLINE_PLUGIN_NAME = 'vite-plus:auto-inline-matcher-deps';
 const COVERAGE_GUARD_PLUGIN_NAME = 'vite-plus:coverage-version-guard';
 const CACHE_PATHS_PLUGIN_NAME = 'vite-plus:vitest-cache-paths';
+const COMPILE_CACHE_PLUGIN_NAME = 'vite-plus:test-compile-cache';
 const userPlugins = (plugins: unknown): Array<unknown> => {
   expect(Array.isArray(plugins)).toBe(true);
   if (!Array.isArray(plugins)) {
@@ -127,7 +128,8 @@ const userPlugins = (plugins: unknown): Array<unknown> => {
   expect(arr[1]).toHaveProperty('name', AUTO_INLINE_PLUGIN_NAME);
   expect(arr[2]).toHaveProperty('name', COVERAGE_GUARD_PLUGIN_NAME);
   expect(arr[3]).toHaveProperty('name', CACHE_PATHS_PLUGIN_NAME);
-  return arr.slice(4);
+  expect(arr[4]).toHaveProperty('name', COMPILE_CACHE_PLUGIN_NAME);
+  return arr.slice(5);
 };
 
 // lazyPlugins type compatibility tests — these verify at compile time that

@@ -193,7 +193,7 @@ export default defineConfig([
     },
   },
 
-  // CJS — dual-format entries
+  // CJS — dual-format entries and the preload of the test workers
   {
     name: 'cli-cjs',
     plugins: [bundleSbom('cli-cjs')],
@@ -203,6 +203,8 @@ export default defineConfig([
       // Match @oxlint/plugins' CJS support for compiled plugins. plugins-dev
       // uses its ESM entry for both import and require, matching upstream.
       'lint-plugins': './src/lint-plugins.ts',
+      // CommonJS only: the test workers load it with `--require`.
+      'test-worker-preload': './src/test-worker-preload.ts',
     },
     outDir: 'dist',
     format: 'cjs',
