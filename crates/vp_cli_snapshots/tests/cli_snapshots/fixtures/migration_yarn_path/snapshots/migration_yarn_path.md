@@ -7,7 +7,7 @@ the lockfile selects Yarn, and `yarnPath` selects Yarn 3
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
+▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Add `"packageManager": "yarn@<version>"` to package.json to declare it.
 ◇ Migrated . to Vite+ <version>
 • Node <version>  yarn <version>
 • 2 config updates applied
@@ -49,6 +49,6 @@ one migration completes the project
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
+▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Add `"packageManager": "yarn@<version>"` to package.json to declare it.
 This project is already using Vite+! Happy coding!
 ```

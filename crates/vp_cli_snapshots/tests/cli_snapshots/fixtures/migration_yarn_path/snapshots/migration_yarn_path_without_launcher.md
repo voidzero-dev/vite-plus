@@ -15,7 +15,7 @@ an up-to-date project needs no Yarn
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
+▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Add `"packageManager": "yarn@<version>"` to package.json to declare it.
 This project is already using Vite+! Happy coding!
 ```
 
@@ -31,7 +31,7 @@ an upgrade needs the version of the `yarnPath` release
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
+▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Add `"packageManager": "yarn@<version>"` to package.json to declare it.
 ■ No usable yarn was found on PATH. Install it, or install the global `vp` CLI so Vite+ can manage it.
 [Error: No usable yarn was found on PATH. Install it, or install the global `vp` CLI so Vite+ can manage it.] {
   code: 'GenericFailure'

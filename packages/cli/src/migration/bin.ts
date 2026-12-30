@@ -1274,7 +1274,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     | null;
   if (workspaceInfoOptional.packageManager && !hasPackageManagerDeclaration(rootPkg)) {
     promptLog.warn(
-      `No package manager is declared in package.json; using ${workspaceInfoOptional.packageManager} for this migration without adding a pin. Run \`vp env pin\` to declare it explicitly.`,
+      `No package manager is declared in package.json; using ${workspaceInfoOptional.packageManager} for this migration without adding a pin. Add \`"packageManager": "${workspaceInfoOptional.packageManager}@<version>"\` to package.json to declare it.`,
     );
   }
   const alreadyUsesVitePlus = hasVitePlusDependency(rootPkg);

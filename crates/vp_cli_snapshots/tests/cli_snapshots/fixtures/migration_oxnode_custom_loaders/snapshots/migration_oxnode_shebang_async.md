@@ -36,7 +36,7 @@ $ ./bin/build-assets ⊘ cache disabled
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
+▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Add `"packageManager": "pnpm@<version>"` to package.json to declare it.
 ● oxnode scripts detected. Auto-migrating to Vite+...
 ◇ Updated . to Vite+ <version>
 • Node <version>  pnpm <version>

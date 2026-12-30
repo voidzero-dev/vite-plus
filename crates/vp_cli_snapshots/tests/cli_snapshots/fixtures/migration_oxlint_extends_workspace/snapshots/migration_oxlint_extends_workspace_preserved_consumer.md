@@ -29,7 +29,7 @@ Root and package a migrate; package b keeps its JSON because extra.ts exists
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
+▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Add `"packageManager": "pnpm@<version>"` to package.json to declare it.
 ● Formatting code...
 ● Code formatted
 ◇ Migrated . to Vite+ <version>
