@@ -1,0 +1,6 @@
+#!/bin/sh
+# Like Corepack before 0.33, pins a project that declares no package manager.
+if [ "$COREPACK_ENABLE_AUTO_PIN" != 0 ]; then
+  echo '{ "name": "app", "packageManager": "pnpm@10.18.0" }' >package.json
+fi
+echo 10.18.0

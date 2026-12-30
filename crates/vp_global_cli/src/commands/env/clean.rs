@@ -423,6 +423,7 @@ mod tests {
                 (env_vars::VP_NODE_DIST_MIRROR, Some(server.base_url().into())),
                 (env_vars::VP_NODE_VERSION, None),
                 ("PATH", Some(system.as_path().as_os_str().to_os_string())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |env| async move {
                 PackageMetadata::new(

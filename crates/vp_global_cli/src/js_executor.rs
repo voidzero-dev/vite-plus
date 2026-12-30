@@ -644,7 +644,11 @@ async fn prepare_child_path(
         // As in `find_system_node_runtime`, an unreadable config selects no system tool.
         _ => None,
     };
-    if system_npm.is_some() {
+    let bin_dir = runtime.get_bin_prefix();
+    // If the directory of a managed Node.js is on PATH behind another `node`, only its
+    // `node` goes first. Its other tools must not replace the ones that PATH selects.
+    let is_on_path = std::env::split_paths(env.path()).any(|dir| dir == bin_dir.as_path());
+    if system_npm.is_some() || (is_on_path && !runtime.is_system()) {
         shim::dispatch::keep_selected_node_first(
             &mut env,
             runtime,
@@ -652,7 +656,7 @@ async fn prepare_child_path(
             project_path,
         )?;
     } else {
-        env.prepend(runtime.get_bin_prefix(), &["node"], PrependOptions { dedupe_anywhere: true })?;
+        env.prepend(bin_dir, &["node"], PrependOptions { dedupe_anywhere: true })?;
     }
     Ok(env)
 }
@@ -814,11 +818,51 @@ mod tests {
         assert_eq!(cmd.as_std().get_current_dir(), Some(project_path.as_path()));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_node_moves_only_ahead_of_another_node() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let node_home = root.join("js_runtime/node/22.23.4");
+        let [tools, managed, managed_node, other] = [
+            root.join("tools"),
+            node_home.join("bin"),
+            node_home.join("binary-only"),
+            root.join("other"),
+        ]
+        .map(|dir| dir.as_path().to_path_buf());
+        std::fs::create_dir_all(&tools).unwrap();
+        for dir in [&managed, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("node"), "").unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(dir.join("node"), mode).unwrap();
+        }
+        for (path, expected) in [
+            (vec![&tools, &other], vec![&managed, &tools, &other]),
+            (vec![&tools, &other, &managed], vec![&managed_node, &tools, &other, &managed]),
+            (vec![&managed_node, &other, &managed], vec![&managed_node, &other, &managed]),
+            (vec![&tools, &managed, &other], vec![&tools, &managed, &other]),
+        ] {
+            let path = std::env::join_paths(path).unwrap();
+            let vars =
+                [(env_vars::VP_HOME, root.as_path().as_os_str()), ("PATH", path.as_os_str())];
+            vp_shared::EnvConfig::with_vars_async(vars, |_| async {
+                let runtime = JsRuntime::managed(JsRuntimeType::Node, "22.23.4");
+                let env = prepare_child_path(&runtime, &root).await.unwrap();
+                assert_eq!(env.path(), std::env::join_paths(expected).unwrap());
+            })
+            .await;
+        }
+    }
+
     #[tokio::test]
     async fn test_delegate_to_local_cli_prints_node_version() {
         let vp_home = shared_vp_home();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
+            [(env_vars::VP_HOME, Some(vp_home.as_os_str())), (env_vars::VP_ENV_FORBIDDEN, None)],
             |_| async {
                 use std::io::Write;
 
@@ -878,9 +922,10 @@ mod tests {
             tokio::fs::write(project.join(".node-version"), "24.11.0\n").await.unwrap();
             vp_shared::EnvConfig::with_vars_async(
                 [
-                    (env_vars::VP_HOME, temp.path().as_os_str()),
-                    (env_vars::VP_NODE_VERSION, OsStr::new(selector)),
-                    (env_vars::VP_NODE_DIST_MIRROR, OsStr::new(&mirror)),
+                    (env_vars::VP_HOME, Some(temp.path().as_os_str())),
+                    (env_vars::VP_NODE_VERSION, Some(OsStr::new(selector))),
+                    (env_vars::VP_NODE_DIST_MIRROR, Some(OsStr::new(&mirror))),
+                    (env_vars::VP_ENV_FORBIDDEN, None),
                 ],
                 |env| async move {
                     // Only the resolved release is cached, so raw selectors cannot succeed.
@@ -980,7 +1025,7 @@ mod tests {
         // shared root keeps the downloaded runtime warm across tests and runs.
         let vp_home = shared_vp_home();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
+            [(env_vars::VP_HOME, Some(vp_home.as_os_str())), (env_vars::VP_ENV_FORBIDDEN, None)],
             |_| async {
                 // Node 20.20.2 remains below the declared floor and shares the
                 // runtime already used by the explicit-version execution test.

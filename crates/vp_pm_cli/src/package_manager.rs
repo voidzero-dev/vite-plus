@@ -571,8 +571,8 @@ fn version_from_package_json(
     Version::parse(&manifest.version).ok()
 }
 
-/// Run a package manager only to read its version, which must not change the project.
-pub(crate) async fn query_version(command: &mut tokio::process::Command) -> io::Result<Output> {
+/// Run a tool only to read its version, which must not change the project.
+pub async fn query_version(command: &mut tokio::process::Command) -> io::Result<Output> {
     command
         .arg("--version")
         // User preloads can print to stdout; only the actual command should run them.
@@ -2569,11 +2569,19 @@ mod tests {
 
     use super::*;
 
+    fn vp_home_env(home: &Path) -> [(&'static str, Option<&OsStr>); 2] {
+        [(env_vars::VP_HOME, Some(home.as_os_str())), (env_vars::VP_ENV_FORBIDDEN, None)]
+    }
+
     fn package_manager_registry_env<'a>(
         home: &'a Path,
         registry: &'a str,
-    ) -> [(&'static str, &'a OsStr); 2] {
-        [(env_vars::VP_HOME, home.as_os_str()), (env_vars::VP_PM_REGISTRY, OsStr::new(registry))]
+    ) -> [(&'static str, Option<&'a OsStr>); 3] {
+        [
+            (env_vars::VP_HOME, Some(home.as_os_str())),
+            (env_vars::VP_PM_REGISTRY, Some(OsStr::new(registry))),
+            (env_vars::VP_ENV_FORBIDDEN, None),
+        ]
     }
 
     fn create_temp_dir() -> TempDir {
@@ -3173,6 +3181,7 @@ mod tests {
                 ("NPM_CONFIG_USERCONFIG", Some(user.as_os_str())),
                 ("npm_config_globalconfig", None),
                 ("NPM_CONFIG_GLOBALCONFIG", Some(global.as_os_str())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let resolution = resolve_environment_package_manager(
@@ -3674,7 +3683,7 @@ mod tests {
         let config =
             NpmConfig { values: HashMap::from([("registry".to_string(), server.base_url())]) };
         let vp_home = create_temp_dir();
-        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
+        EnvConfig::with_vars_async(vp_home_env(vp_home.path()), |_| async {
             // The legacy cache has no registry provenance and must not be reused.
             let legacy_path =
                 EnvConfig::get().dirs.cache.join("package_manager_latest").join("pnpm");
@@ -3730,7 +3739,7 @@ mod tests {
         };
 
         let vp_home = create_temp_dir();
-        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
+        EnvConfig::with_vars_async(vp_home_env(vp_home.path()), |_| async {
             assert_eq!(
                 resolve_dist_tag(PackageManagerType::Pnpm, "latest", &first_config).await.unwrap(),
                 "10.1.0"
@@ -3891,7 +3900,7 @@ mod tests {
         let second_config = config_for(&second_registry);
 
         let vp_home = create_temp_dir();
-        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
+        EnvConfig::with_vars_async(vp_home_env(vp_home.path()), |_| async {
             assert_eq!(
                 resolve_dist_tag(PackageManagerType::Yarn, "berry", &first_config).await.unwrap(),
                 "2.4.2"
@@ -3959,7 +3968,7 @@ mod tests {
         };
 
         let vp_home = create_temp_dir();
-        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
+        EnvConfig::with_vars_async(vp_home_env(vp_home.path()), |_| async {
             assert_eq!(
                 resolve_dist_tag(PackageManagerType::Pnpm, "latest", &config("FIRST"))
                     .await
@@ -4011,7 +4020,7 @@ mod tests {
         };
 
         let vp_home = create_temp_dir();
-        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
+        EnvConfig::with_vars_async(vp_home_env(vp_home.path()), |_| async {
             assert_eq!(
                 resolve_dist_tag(PackageManagerType::Pnpm, "latest", &config("FIRST"))
                     .await
@@ -4036,7 +4045,7 @@ mod tests {
         let vp_home = create_temp_dir();
         let cwd = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
         crate::config::with_isolated_npm_config(|| {
-            EnvConfig::with_vars([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| {
+            EnvConfig::with_vars(vp_home_env(vp_home.path()), |_| {
                 assert_eq!(cached_dist_tag_version(PackageManagerType::Pnpm, "latest"), None);
 
                 let urls = dist_tag_urls(
@@ -4097,7 +4106,7 @@ mod tests {
             )]),
         };
         let vp_home = create_temp_dir();
-        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
+        EnvConfig::with_vars_async(vp_home_env(vp_home.path()), |_| async {
             let cache_path = dist_tag_cache_path(
                 PackageManagerType::Pnpm,
                 &["https://registry.npmjs.org/pnpm/latest".into()],
@@ -4655,6 +4664,7 @@ mod tests {
                     (env_vars::VP_PM_REGISTRY, Some(TEST_REGISTRY)),
                     ("NPM_CONFIG_USERCONFIG", Some("./empty.npmrc")),
                     ("NPM_CONFIG_GLOBALCONFIG", Some("./empty.npmrc")),
+                    (env_vars::VP_ENV_FORBIDDEN, None),
                 ])
                 .chain(extra.map(|(name, value)| (name, Some(value))))
         }
@@ -5606,17 +5616,21 @@ mod tests {
         // Versions containing path separators or traversal components must be
         // rejected before any filesystem operations: `AbsolutePath::join` does
         // not normalize `..`, so a bad version would escape the home dir.
-        for bad in ["../../../escape", "..", "1.0.0/../../escape", "/foo/bar", "1.0.0\0", ""] {
-            let result = download_package_manager(PackageManagerType::Pnpm, bad, None).await;
-            match result {
-                Err(Error::InvalidArgument(_)) => {}
-                other => panic!("expected InvalidArgument for {bad:?}, got {other:?}"),
+        EnvConfig::with_vars_async([(env_vars::VP_ENV_FORBIDDEN, None::<&OsStr>)], |_| async {
+            for bad in ["../../../escape", "..", "1.0.0/../../escape", "/foo/bar", "1.0.0\0", ""] {
+                let result = download_package_manager(PackageManagerType::Pnpm, bad, None).await;
+                match result {
+                    Err(Error::InvalidArgument(_)) => {}
+                    other => panic!("expected InvalidArgument for {bad:?}, got {other:?}"),
+                }
             }
-        }
 
-        // Bun takes a separate code path but shares the same pre-validation.
-        let result = download_package_manager(PackageManagerType::Bun, "../../escape", None).await;
-        assert!(matches!(result, Err(Error::InvalidArgument(_))));
+            // Bun takes a separate code path but shares the same pre-validation.
+            let result =
+                download_package_manager(PackageManagerType::Bun, "../../escape", None).await;
+            assert!(matches!(result, Err(Error::InvalidArgument(_))));
+        })
+        .await;
     }
 
     /// The Bun and pnpm 12+ cases of the native-manager tests: the manager, its
@@ -5659,7 +5673,8 @@ mod tests {
                 NpmConfig { values: HashMap::from([("registry".into(), first.base_url())]) };
             let mut scoped = config.clone();
             scoped.values.insert(format!("{scope}:registry"), second.base_url());
-            EnvConfig::scoped_async(|_| async {
+            let vp_home = create_temp_dir();
+            EnvConfig::with_vars_async(vp_home_env(vp_home.path()), |_| async {
                 // Waiters on the same version lock must recheck their own registry.
                 let ((a, ..), (b, ..)) = tokio::try_join!(
                     download_package_manager_with_config(None, kind, version, None, &config),
@@ -6409,7 +6424,7 @@ mod tests {
         let config =
             NpmConfig { values: HashMap::from([("registry".to_string(), server.base_url())]) };
         let vp_home = create_temp_dir();
-        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
+        EnvConfig::with_vars_async(vp_home_env(vp_home.path()), |_| async {
             assert_eq!(
                 resolve_dist_tag(PackageManagerType::Yarn, "latest", &config).await.unwrap(),
                 "4.9.2"
@@ -6436,7 +6451,7 @@ mod tests {
         let config =
             NpmConfig { values: HashMap::from([("registry".to_string(), server.base_url())]) };
         let vp_home = create_temp_dir();
-        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| async {
+        EnvConfig::with_vars_async(vp_home_env(vp_home.path()), |_| async {
             for (requirement, expected) in [("^1", "1.22.22"), (">=1", "4.9.2")] {
                 let range = js_semver::Range::parse(requirement).unwrap();
                 let version = resolve_latest_satisfying_version(
@@ -7018,7 +7033,7 @@ mod tests {
     async fn cached_native_managers_gain_executable_aliases_without_download() {
         let temp_dir = create_temp_dir();
         let vp_home = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-        EnvConfig::with_vars_async([(env_vars::VP_HOME, vp_home.as_path())], |_| async {
+        EnvConfig::with_vars_async(vp_home_env(vp_home.as_path()), |_| async {
             for (kind, version) in
                 [(PackageManagerType::Bun, "1.4.2"), (PackageManagerType::Pnpm, "12.8.1")]
             {

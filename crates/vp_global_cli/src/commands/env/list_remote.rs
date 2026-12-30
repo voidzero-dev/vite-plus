@@ -446,8 +446,9 @@ mod tests {
         };
         EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, home.path().as_os_str()),
-                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
+                (env_vars::VP_HOME, Some(home.path().as_os_str())),
+                (env_vars::VP_PM_REGISTRY, Some(std::ffi::OsStr::new(&registry))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let resolve =

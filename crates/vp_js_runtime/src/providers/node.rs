@@ -794,8 +794,9 @@ mod tests {
             .await;
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(&server.base_url()))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| test(NodeProvider::new()),
         )
@@ -1416,8 +1417,9 @@ fedcba987654  node-v22.13.1-win-x64.zip";
             .await;
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(&server.base_url()))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let provider = NodeProvider::new();
@@ -1467,8 +1469,9 @@ fedcba987654  node-v22.13.1-win-x64.zip";
             async move {
                 vp_shared::EnvConfig::with_vars_async(
                     [
-                        (env_vars::VP_HOME, vp_home.as_os_str()),
-                        (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&mirror)),
+                        (env_vars::VP_HOME, Some(vp_home.as_os_str())),
+                        (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(&mirror))),
+                        (env_vars::VP_ENV_FORBIDDEN, None),
                     ],
                     |_| async {
                         let resolved = NodeProvider::new().resolve_version("*").await.unwrap();

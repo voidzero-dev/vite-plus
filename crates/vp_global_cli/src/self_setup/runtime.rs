@@ -91,6 +91,7 @@ mod tests {
                 (env_vars::VP_HOME, root.path().to_str()),
                 (env_vars::VP_SETUP_NODE_VERSION, selector),
                 (env_vars::VP_NODE_VERSION, Some("20.18.0")),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async move {
                 config::write_session_version("20.18.0").await.unwrap();
