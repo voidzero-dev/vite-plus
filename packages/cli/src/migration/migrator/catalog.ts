@@ -564,10 +564,6 @@ function applyBuildAllowanceToWorkspaceYaml(
   }
 }
 
-/**
- * Rewrite .yarnrc.yml to add vite-plus dependencies
- * @param projectPath - The path to the project
- */
 // Under Yarn's `node-modules` linker, `nmHoistingLimits: workspaces` STOPS a
 // dependency from being hoisted past the workspace that declares it — so every
 // workspace that gets a direct `vite-plus` dep receives its OWN physical
