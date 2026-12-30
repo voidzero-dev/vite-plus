@@ -1128,10 +1128,11 @@ mod tests {
         let server = MockServer::start_async().await;
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(&server.base_url()))),
                 // The mirror publishes no signature, and probing for one retries with backoff.
-                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, Some(std::ffi::OsStr::new("1"))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 server
@@ -1500,7 +1501,7 @@ mod tests {
         let vp_home = std::env::temp_dir().join("vp-node-runtime-tests-vp-home");
         std::fs::create_dir_all(&vp_home).unwrap();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
+            [(env_vars::VP_HOME, Some(vp_home.as_os_str())), (env_vars::VP_ENV_FORBIDDEN, None)],
             |_| async {
                 let version = "20.20.2";
 
@@ -1573,9 +1574,10 @@ mod tests {
         let server = MockServer::start_async().await;
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
-                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(&server.base_url()))),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, Some(std::ffi::OsStr::new("1"))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let version = "20.17.0";
@@ -1665,9 +1667,10 @@ mod tests {
         let server = MockServer::start_async().await;
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
-                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(&server.base_url()))),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, Some(std::ffi::OsStr::new("1"))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let (staging, info, _) = mock_staged_install(&server, <[u8]>::to_vec).await;
@@ -1701,9 +1704,10 @@ mod tests {
         let server = MockServer::start_async().await;
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
-                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(&server.base_url()))),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, Some(std::ffi::OsStr::new("1"))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let (staging, info, archive) =
@@ -1747,9 +1751,10 @@ mod tests {
         let server = MockServer::start_async().await;
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
-                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(&server.base_url()))),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, Some(std::ffi::OsStr::new("1"))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let version = "20.17.0";
@@ -1889,8 +1894,9 @@ mod tests {
         let server = MockServer::start_async().await;
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(&server.base_url()))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let version = "20.17.0";
@@ -1950,10 +1956,11 @@ mod tests {
             .await;
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(&server.base_url()))),
                 // Probing for the missing signature retries with backoff, eating into the timeout.
-                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, std::ffi::OsStr::new("1")),
+                (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, Some(std::ffi::OsStr::new("1"))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 for _ in 0..2 {
@@ -2786,7 +2793,10 @@ mod tests {
     async fn test_managed_runtime_matches_downloaded_runtime() {
         let vp_home = TempDir::new().unwrap();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, Some(vp_home.path().as_os_str()))],
+            [
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
             |_| async {
                 let managed = JsRuntime::managed(JsRuntimeType::Node, "24.0.0");
                 let binary = managed.get_binary_path();
@@ -3058,6 +3068,7 @@ mod tests {
             [
                 (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
                 (env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY, None),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| download_runtime_with_provider(&provider, JsRuntimeType::Node, SIGNED_VERSION),
         )

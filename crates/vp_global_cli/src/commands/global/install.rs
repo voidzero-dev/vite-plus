@@ -1630,7 +1630,11 @@ mod tests {
         use tokio::process::Command;
 
         let temp = tempfile::tempdir().unwrap();
-        let vars = [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)];
+        let vars = [
+            (env_vars::VP_HOME, Some(temp.path())),
+            (env_vars::VP_NPM_VERSION, None),
+            (env_vars::VP_ENV_FORBIDDEN, None),
+        ];
         vp_shared::EnvConfig::with_vars_async(vars, |env| async move {
             // A local npm stand-in exercises activation without downloads or lifecycle scripts.
             let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
@@ -1700,7 +1704,11 @@ touch "$npm_config_prefix/prepared"
 
         let temp = tempfile::tempdir().unwrap();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)],
+            [
+                (env_vars::VP_HOME, Some(temp.path())),
+                (env_vars::VP_NPM_VERSION, None),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
             |env| async move {
                 // A local npm stand-in installs `pkg-a` with `shared`, and `pkg-b` with `shared` and `foreign`.
                 let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
@@ -2751,6 +2759,30 @@ printf '#!/bin/sh\n' > "$package/cli"
         assert!(is_local_package_spec("./pkg"));
         assert!(is_local_package_spec("../pkg"));
         assert!(is_local_package_spec("file:../pkg"));
+    }
+
+    #[test]
+    fn test_is_local_package_spec_absolute_paths() {
+        assert!(is_local_package_spec("/usr/local/pkg"));
+        if cfg!(windows) {
+            assert!(is_local_package_spec("C:\\pkg"));
+            assert!(is_local_package_spec("D:/projects/my-pkg"));
+            assert!(!is_local_package_spec("C"));
+        }
+    }
+
+    #[test]
+    fn test_is_local_package_spec_tarballs() {
+        assert!(is_local_package_spec("pkg-1.0.0.tgz"));
+        assert!(is_local_package_spec("dist/packages/pkg.tar.gz"));
+        assert!(is_local_package_spec("dist/pkg@1.0.0.tgz"));
+        assert!(is_local_package_spec("dist/pkg@1.0.0/pkg-1.0.0.tgz"));
+        // A GitHub repository, URLs, and a package with a name
+        assert!(!is_local_package_spec("owner/repo.tgz"));
+        assert!(!is_local_package_spec("https://example.org/pkg.tgz"));
+        assert!(!is_local_package_spec("git@example.org:repo.tar"));
+        assert!(!is_local_package_spec("pkg@pkg-1.0.0.tgz"));
+        assert!(!is_local_package_spec("@scope/pkg@a/b/pkg.tgz"));
     }
 
     #[test]

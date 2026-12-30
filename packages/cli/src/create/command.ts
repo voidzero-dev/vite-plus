@@ -142,6 +142,7 @@ export async function runCommandAndDetectProjectDir(
   // A new package inside a replaced one, such as an example, is not the project.
   const [newDir] = newDirs
     .filter((dir) => !replacedDirs.some((replaced) => dir.startsWith(`${replaced}/`)))
+    .toSorted()
     .toSorted((a, b) => a.split('/').length - b.split('/').length);
   const projectDir =
     [...newDirs, ...replacedDirs].find((dir) => path.resolve(cwd, dir) === requestedPath) ??

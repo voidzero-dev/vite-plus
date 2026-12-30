@@ -72,12 +72,10 @@ if (scenario === 'managed-node-later') {
   const otherNode = join(root, 'other-node-bin');
   mkdirSync(otherNode);
   executable(join(otherNode, 'node'), '#!/bin/sh\necho shadowed-by-other-node\nexit 1\n');
-  const result = spawnSync('vp', ['install'], {
-    env: { ...env, PATH: [otherNode, managedNode, env.PATH].join(delimiter) },
-    encoding: 'utf8',
-  });
-  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-  assert.match(result.stdout, /selected Node and original PATH precedence preserved/);
+  env.PATH = [otherNode, managedNode, env.PATH].join(delimiter);
+  for (const args of [['install'], ['exec', 'node', 'probe.mjs']]) {
+    assert.match(run(args), /selected Node and original PATH precedence preserved/);
+  }
 } else if (scenario === 'no-system-npm') {
   // Without a system npm, system-first mode keeps the npm of the managed Node.js
   // instead of downloading the pinned npm.

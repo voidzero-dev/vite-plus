@@ -247,7 +247,9 @@ fn rewrite_managed_script_command(command: &mut ScriptCommand) {
     if !resolved.as_path().starts_with(&vp_shared::EnvConfig::get().dirs.data) {
         return;
     }
-    let Some((host, prefix_args)) = vp_command::rewrite_cmd_to_powershell(&resolved) else {
+    let Some((host, prefix_args)) =
+        vp_command::rewrite_cmd_to_powershell(&resolved, command.args.iter())
+    else {
         return;
     };
     let Some(program) = host.as_path().to_str() else { return };

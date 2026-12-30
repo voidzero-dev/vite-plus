@@ -1,4 +1,4 @@
-//! Check for running executables before an explicit uninstall starts deleting files.
+//! Check for running executables before uninstall or cleanup starts deleting files.
 
 use std::{
     fs, io,
@@ -25,24 +25,7 @@ use crate::error::Error;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 pub(super) fn check_executable(path: &Path) -> Result<(), Error> {
-    // A launcher can be a symlink to the running vp.exe. Only the link is removed.
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => return Ok(()),
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
-    }
-    // Mapped images deny writes. Other handles can share writes but deny deletion.
-    // Request both rights without modifying the file or marking it for deletion.
-    let busy = match fs::OpenOptions::new().access_mode(GENERIC_WRITE | DELETE).open(path) {
-        Ok(_) => return Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed()) => Ok(true),
-        // A read-only file or ACL can deny writes even when deletion is allowed.
-        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED.cast_signed()) => in_use(path),
-        Err(e) => Err(e),
-    }
-    .map_err(|e| {
+    let busy = executable_in_use(path).map_err(|e| {
         Error::Other(format!("Could not check {} before uninstall: {e}", path.display()).into())
     })?;
     if busy {
@@ -52,6 +35,26 @@ pub(super) fn check_executable(path: &Path) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+pub(super) fn executable_in_use(path: &Path) -> io::Result<bool> {
+    // A launcher can be a symlink to the running vp.exe. Only the link is removed.
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => return Ok(false),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    // Mapped images deny writes. Other handles can share writes but deny deletion.
+    // Request both rights without modifying the file or marking it for deletion.
+    match fs::OpenOptions::new().access_mode(GENERIC_WRITE | DELETE).open(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed()) => Ok(true),
+        // A read-only file or ACL can deny writes even when deletion is allowed.
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED.cast_signed()) => in_use(path),
+        Err(e) => Err(e),
+    }
 }
 
 /// Ask Restart Manager for the number of processes using this file. Never

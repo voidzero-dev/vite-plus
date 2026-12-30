@@ -171,8 +171,7 @@ export function hasPackageManagerDeclaration(
  * Returns false only if the registry definitively responds with 404.
  */
 export async function checkNpmPackageExists(packageName: string): Promise<boolean> {
-  const atIndex = packageName.indexOf('@', 2);
-  const name = atIndex === -1 ? packageName : packageName.slice(0, atIndex);
+  const { name } = splitPackageSpecifier(packageName);
   const scope = getScopeFromPackageName(name);
   try {
     const response = await fetchNpmResource(`${getNpmRegistry(scope)}/${name}`, {
