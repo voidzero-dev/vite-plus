@@ -2,6 +2,7 @@ import readline from 'node:readline';
 import type { Writable } from 'node:stream';
 
 import { getColumns, isAccessible, settings } from '@clack/core';
+import stringWidth from 'fast-string-width';
 import { wrapAnsi } from 'fast-wrap-ansi';
 import color from 'picocolors';
 import { cursor, erase } from 'sisteransi';
@@ -149,7 +150,7 @@ export const spinner = ({
   let isCancelled = false;
   /* oxlint-disable no-underscore-dangle */
   let _message = '';
-  let _prevMessage: string | undefined;
+  let previousRows = 0;
   let _origin: number = performance.now();
   let _elapsedMs = 0;
   /* oxlint-enable no-underscore-dangle */
@@ -242,23 +243,11 @@ export const spinner = ({
     }
   };
 
-  const clearPrevMessage = () => {
-    if (_prevMessage === undefined) {
-      return;
+  const clearSequence = () => {
+    if (previousRows === 0 || isCI) {
+      return '';
     }
-    if (isCI) {
-      return;
-    }
-    const wrapped = wrapAnsi(_prevMessage, columns, {
-      hard: true,
-      trim: false,
-    });
-    const prevLines = wrapped.split('\n');
-    if (prevLines.length > 1) {
-      output.write(cursor.up(prevLines.length - 1));
-    }
-    output.write(cursor.to(0));
-    output.write(erase.down());
+    return (previousRows > 1 ? cursor.up(previousRows - 1) : '') + cursor.to(0) + erase.down();
   };
 
   const hasGuide = getGuide(opts);
@@ -267,15 +256,16 @@ export const spinner = ({
     isSpinnerActive = true;
     unblock = isCI ? () => {} : blockInput(output, interrupt);
     _origin = performance.now();
-    _prevMessage = undefined;
+    previousRows = 0;
     if (hasGuide) {
       output.write(`${color.gray(S_BAR)}\n`);
     }
     let frameIndex = 0;
     let indicatorTimer = 0;
+    let previousLabel: string | undefined;
     registerHooks();
     const renderFrame = (): void => {
-      if (isCI && _prevMessage !== undefined) {
+      if (isCI && previousRows > 0) {
         return;
       }
       const frame = styleFn(frames[frameIndex] ?? (unicode ? '◒' : 'o'));
@@ -283,25 +273,27 @@ export const spinner = ({
       if (!isSpinnerActive) {
         return;
       }
-      clearPrevMessage();
-
-      let outputMessage: string;
-
+      let label: string;
       if (isCI) {
-        outputMessage = `${frame} ${_message}...`;
+        label = `${_message}...`;
       } else if (indicator === 'timer') {
-        outputMessage = `${frame} ${_message} ${formatTimer(getElapsedMs())}`;
+        label = `${_message} ${formatTimer(getElapsedMs())}`;
       } else {
         const loadingDots = '.'.repeat(Math.floor(indicatorTimer)).slice(0, 3);
-        outputMessage = `${frame} ${_message}${loadingDots}`;
+        label = _message + loadingDots;
       }
 
-      const wrapped = wrapAnsi(outputMessage, columns, {
-        hard: true,
-        trim: false,
-      });
-      output.write(isCI ? `${wrapped}\n` : wrapped);
-      _prevMessage = wrapped;
+      const singleCell = !frame.includes('\n') && stringWidth(frame) === 1;
+      if (singleCell && label === previousLabel) {
+        // Keep the cursor after the label so typing during a spin doesn't erase it.
+        output.write(cursor.save + cursor.to(0) + frame + cursor.restore);
+      } else {
+        const wrapped = wrapAnsi(`${frame} ${label}`, columns, { hard: true, trim: false });
+        // A separate erase can leave a blank line on screen between writes.
+        output.write(isCI ? `${wrapped}\n` : clearSequence() + wrapped);
+        previousRows = wrapped.split('\n').length;
+        previousLabel = singleCell && previousRows === 1 ? label : undefined;
+      }
 
       frameIndex = frameIndex + 1 < frames.length ? frameIndex + 1 : 0;
       // indicator increase by 1 every 8 frames
@@ -341,7 +333,13 @@ export const spinner = ({
     isCancelled = code === 1;
     clearInterval(loop);
     try {
-      clearPrevMessage();
+      const clear = clearSequence();
+      if (silent) {
+        if (clear) {
+          output.write(clear);
+        }
+        return;
+      }
       const step =
         code === 0
           ? completeColor(S_STEP_SUBMIT)
@@ -349,18 +347,13 @@ export const spinner = ({
             ? color.red(S_STEP_CANCEL)
             : color.red(S_STEP_ERROR);
       _message = msg ?? _message;
-      if (!silent) {
-        if (indicator === 'timer') {
-          output.write(`${step} ${_message} ${formatTimer(elapsedMs)}\n`);
-        } else {
-          output.write(`${step} ${_message}\n`);
-        }
-      }
+      const timer = indicator === 'timer' ? ` ${formatTimer(elapsedMs)}` : '';
+      output.write(`${clear}${step} ${_message}${timer}\n`);
     } finally {
       if (!preserveElapsed) {
         _elapsedMs = 0;
       }
-      _prevMessage = undefined;
+      previousRows = 0;
       clearHooks();
       unblock?.();
     }
