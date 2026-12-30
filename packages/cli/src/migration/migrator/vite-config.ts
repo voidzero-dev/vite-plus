@@ -6860,6 +6860,14 @@ function isConfigProperty(editor: SourceEditor, property: Node): boolean {
   return false;
 }
 
+/** Whether consumers of the package can load the file. They do not get `vite-plus`. */
+function publishesFile(projectPath: string, filename: string): boolean {
+  const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json')) as
+    | JsonObject
+    | undefined;
+  return JSON.stringify([pkg?.main, pkg?.exports]).includes(filename);
+}
+
 /**
  * Wrap safe inline Vite plugin arrays with lazyPlugins so check/lint/fmt do not
  * eagerly execute plugin factories while loading vite.config.ts.
@@ -6870,7 +6878,7 @@ export function wrapLazyPluginsInViteConfig(
   report?: MigrationReport,
 ): void {
   const configs = detectConfigs(projectPath);
-  if (!configs.viteConfig) {
+  if (!configs.viteConfig || publishesFile(projectPath, configs.viteConfig)) {
     return;
   }
 
