@@ -83,6 +83,18 @@ steps = [
 ]
 
 [[case]]
+name = "migration_from_tsdown_kept_command"
+vp = "global"
+comment = "Keep tsdown for a command that migration does not rewrite, also on a second migration."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "scripts.release", "env NODE_ENV=production tsdown"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
 name = "migration_from_tsdown_named_exports"
 vp = "global"
 steps = [

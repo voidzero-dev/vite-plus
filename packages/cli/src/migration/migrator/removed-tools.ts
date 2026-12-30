@@ -30,11 +30,12 @@ import { isNode } from '../vitest-v5/ast.ts';
 import type { DependencyBag } from './shared.ts';
 import {
   COMMAND_LAUNCHERS,
-  OXC_TOOL_NAMES,
   readCommandRecords,
   readPackageJsonIfExists,
+  safeRealpath,
   warnMigration,
 } from './shared.ts';
+import { readViteConfigTasks } from './static-ast.ts';
 import { findConfigArgs, hasStagedConfigInViteConfig } from './vite-config.ts';
 
 /** The fields of `package.json` with the commands of lint-staged and of hook tools. */
@@ -82,13 +83,14 @@ const EXECUTORS = new Set(['npx', 'bunx', 'pnpx', 'vpx']);
 const RUNNERS = new Set([...EXECUTORS, 'npm', 'pnpm', 'yarn', 'bun']);
 // Programs that run the command in their arguments. `RUN` is a Dockerfile instruction.
 const WRAPPERS = new Set(
-  'CMD command corepack cross-env cross-env-shell docker docker-compose dotenv ENTRYPOINT env exec find nice nohup RUN sudo time timeout xargs xvfb-run'.split(
+  'caffeinate CMD command corepack cross-env cross-env-shell docker docker-compose dotenv ENTRYPOINT env exec find nice nohup RUN sudo time timeout xargs xvfb-run'.split(
     ' ',
   ),
 );
 // Programs that run commands given as quoted arguments.
 const LAUNCHERS = new Map([
   ...COMMAND_LAUNCHERS,
+  ['chokidar', (previous: string) => previous === '-c' || previous === '--command'] as const,
   ...['cross-env-shell', 'eval', 'run-p', 'run-s', 'start-server-and-test'].map(
     (name): [string, () => boolean] => [name, () => true],
   ),
@@ -211,6 +213,20 @@ function isWithoutCommands({ key, value }: Extract<Node, { type: 'Property' }>):
     (/^(?:lint|fmt)$/.test(name) &&
       value.type === 'ObjectExpression' &&
       !objectProperty(value, 'command'))
+  );
+}
+
+/**
+ * Whether a script ends with a program that runs the arguments it gets, such as `env -u DEBUG`.
+ * `vp run build -- eslint` only passes the name to the task.
+ */
+function runsItsArguments(script: string): boolean {
+  const words = listShellCommands(script).at(-1) ?? [];
+  const [program = '', ...args] = words.slice(words.findIndex((word) => !isAssignment(word)));
+  return (
+    (WRAPPERS.has(programName(program)) || EXECUTORS.has(programName(program))) &&
+    // Each word is an option or its value, so the command does not have a program yet.
+    args.every((arg, index) => /^-|^\d|^\w+=/.test(arg) || /^-(?!-$)/.test(args[index - 1] ?? ''))
   );
 }
 
@@ -453,6 +469,10 @@ class ToolUses {
       this.readRunner('vpx', args.slice(1), place);
       return;
     }
+    if (name === 'vp' && args[0] === 'run') {
+      this.readRunner('vp', args, place);
+      return;
+    }
     if (place.hasBin && (isTool(name) || SCRIPT_TOOLS.has(name))) {
       this.use(name, place.tools ?? place, args, place);
       if (isTool(name)) {
@@ -465,14 +485,27 @@ class ToolUses {
     const isCommand = LAUNCHERS.get(name);
     for (const [index, arg] of args.entries()) {
       // A single word in `run-s lint` is the name of a script.
-      const isShell = /\s/.test(arg) || (isTool(arg) && COMMAND_LAUNCHERS.has(name));
+      const isShell =
+        /\s/.test(arg) || (isTool(arg) && (COMMAND_LAUNCHERS.has(name) || name === 'chokidar'));
       if (isShell && isCommand?.(args[index - 1] ?? '')) {
         this.readShell(arg, place);
+      } else if (arg.includes('.bin')) {
+        // A path is clear in any program, as in `tsc-watch --onSuccess "./node_modules/.bin/tsdown"`.
+        for (const command of /\s/.test(arg) ? listShellCommands(arg) : []) {
+          for (const [index, word] of command.entries()) {
+            this.readPath(word, place, command.slice(index + 1));
+          }
+        }
       }
     }
-    // The name of an image or of a file, as in `docker stop vitest` and `find . -name eslint`, runs nothing.
+    // The name of an image or of a file, as in `docker stop vitest` and `find . -name eslint`, runs
+    // nothing. `command -v eslint` only searches for it.
     const canRunTool = (index: number) =>
-      name === 'find' ? /^-(?:exec|ok)/.test(args[index - 1]) : !/^(?:command|docker)/.test(name);
+      name === 'find'
+        ? /^-(?:exec|ok)/.test(args[index - 1])
+        : name === 'command'
+          ? !args.slice(0, index).some((arg) => /^-\w*v/i.test(arg))
+          : !name.startsWith('docker');
     // Behind `timeout 30` or `docker run --rm node`, look for the next program that is known here.
     const next = args.findIndex((arg, index) => {
       const names = [RUNNERS, WRAPPERS, LAUNCHERS, INERT];
@@ -549,7 +582,8 @@ class ToolUses {
       } else if (
         /^(?:-p|--(?:package|loglevel|registry|reporter|workspace-concurrency|include|exclude|from))$/.test(
           option,
-        )
+        ) ||
+        (runner === 'vp' && /^--(?:concurrency-limit|log|remote-cache)$/.test(option))
       ) {
         value();
       } else if (script !== undefined || option.startsWith('-') || /^\$\w+$/.test(option)) {
@@ -569,6 +603,12 @@ class ToolUses {
           break;
         }
       }
+    }
+    // `vp run app#build`
+    const [, project, task] = /^(.+)#(.+)$/.exec((runner === 'vp' && script) || '') ?? [];
+    if (task) {
+      selectors.push(project);
+      script = task;
     }
     const selected =
       selectors.length > 0
@@ -613,7 +653,7 @@ class ToolUses {
     // `pnpm eslint` and `yarn run eslint` run a script of that name first.
     const isShorthand =
       runner !== 'npm' &&
-      !(isRun && runner === 'pnpm') &&
+      !(isRun && /^(?:pnpm|vp)$/.test(runner)) &&
       !packages.some((dir) => this.manifests.get(dir)?.scripts?.[name] !== undefined);
     if (isExec || isShorthand) {
       for (const place of places) {
@@ -637,11 +677,33 @@ class ToolUses {
         const script =
           scripts?.[key] && (names.includes(key) ? scripts[key] + forwarded : scripts[key]);
         const id = `${cwd}\0${key}`;
+        const isCommand =
+          names.includes(key) && forwarded && runsItsArguments(scripts?.[key] ?? '');
         // A script can start itself with more arguments each time.
-        if (script && !this.running.has(id) && this.isNewScript(`${key} ${script}`, { cwd })) {
+        if (
+          script &&
+          !this.running.has(id) &&
+          (isCommand || (runner !== 'vp' && this.isNewScript(`${key} ${script}`, { cwd })))
+        ) {
           this.running.add(id);
           this.readShell(script, { cwd, hasBin: true });
           this.running.delete(id);
+        }
+      }
+      // `vp run` also runs the tasks in the Vite config.
+      const { viteConfig } = runner === 'vp' && forwarded ? detectConfigs(cwd) : {};
+      if (viteConfig) {
+        const file = path.join(cwd, viteConfig);
+        // The caller names the tool, but the tool is a dependency of the package with the task.
+        this.file = path.dirname(caller) === cwd ? caller : file;
+        for (const { name = '', command, cwd: dir } of readViteConfigTasks(file, cwd)) {
+          const id = `${file}\0${name}`;
+          if (pattern.test(name) && runsItsArguments(command) && !this.running.has(id)) {
+            const start = dir === undefined ? '$x' : path.relative(safeRealpath(cwd), dir);
+            this.running.add(id);
+            this.readShell(command + forwarded, this.enter({ cwd, hasBin: true }, start));
+            this.running.delete(id);
+          }
         }
       }
       this.file = caller;
@@ -1060,16 +1122,47 @@ export function collectHookUses(projectPaths: ReadonlyArray<string>): {
   };
 }
 
+interface RemainingRunOptions {
+  /** The hook setup moves the lint-staged rules of the root to its Vite config. */
+  movesStaged?: boolean;
+  /** Set to `false` after the migration of the scripts, which can leave a command of its own. */
+  rewritesScripts?: boolean;
+}
+
+const TSDOWN_CONFIG_ARG_RE =
+  /(?<![\w@/.-])tsdown(?:\.cmd|\.exe)?\s(?:[^;&|]*?\s)?["']?(?:-c|--config)(?![\w-])/;
+
 /**
- * Each run of Oxlint or Oxfmt that the migration leaves in a `package.json` script, a lint-staged
- * rule, or a Vite config. It writes `oxlint` in a script as `vp lint`, but it does not change
- * `npx oxlint` or the `staged` block of a Vite config. See `collectKeptScriptTools` for the scripts
- * that keep `oxlint` because its config cannot merge. With `movesStaged`, the hook setup moves the
- * lint-staged rules of the root to its Vite config, so their runs have the name of that file.
+ * Whether a command gives tsdown a config. Migration does not move such a command, so it also counts
+ * behind a program that is not known here, as in `tsc-watch --onSuccess "tsdown -c umd.config.ts"`.
  */
-export function collectRemainingOxcRuns(
+function hasTsdownConfigArg(command: string): boolean {
+  return (
+    TSDOWN_CONFIG_ARG_RE.test(command) ||
+    // Quotes can have a separator, as in `env-cmd tsdown --on-success "node a.js && node b.js" -c c.json`.
+    listShellCommands(command).some((words) => {
+      const index = words.findIndex((word) => /^tsdown(?:\.cmd|\.exe)?$/.test(word));
+      return (
+        (index >= 0 && findConfigArgs(words.slice(index + 1)).length > 0) ||
+        words.some(
+          (word) => /\s/.test(word) && word.length < command.length && hasTsdownConfigArg(word),
+        )
+      );
+    })
+  );
+}
+
+/**
+ * Each run of one of the `tools` that the migration leaves in a `package.json` script, a
+ * lint-staged rule, or a Vite config. It writes `oxlint` in a script as `vp lint`, but it does not
+ * change `npx oxlint` or the `staged` block of a Vite config. See `collectKeptScriptTools` for the
+ * scripts that keep `oxlint` because its config cannot merge. With `movesStaged`, the hook setup
+ * moves the lint-staged rules of the root to its Vite config, so their runs have the name of that file.
+ */
+export function collectRemainingRuns(
   projectPaths: ReadonlyArray<string>,
-  { movesStaged = false }: { movesStaged?: boolean } = {},
+  tools: ReadonlySet<string>,
+  { movesStaged = false, rewritesScripts = true }: RemainingRunOptions = {},
 ): Array<ToolRun> {
   const manifests = readManifests(projectPaths);
   const [rootDir] = projectPaths;
@@ -1082,22 +1175,28 @@ export function collectRemainingOxcRuns(
     const moves = movesStaged && dir === rootDir && !hasStagedConfigInViteConfig(dir);
     for (const { file, field, record } of readCommandRecords(dir)) {
       const scripts = Object.fromEntries(stringsIn(record).entries());
-      const updated = rewriteCoreScriptsObject({ ...pkg, scripts }, dir) ?? scripts;
+      const updated =
+        (rewritesScripts && rewriteCoreScriptsObject({ ...pkg, scripts }, dir)) || scripts;
       collect(moves && field !== 'scripts' ? viteConfig : file, (uses) => {
         for (const command of Object.values(updated)) {
+          const known = uses.runs.length;
           uses.readShell(command, place);
+          const isRead = uses.runs.slice(known).some(({ tool }) => tool === 'tsdown');
+          if (!isRead && command.includes('tsdown') && hasTsdownConfigArg(command)) {
+            uses.runs.push({ tool: 'tsdown', file, packages: [dir], directory: dir, args: [] });
+          }
         }
       });
     }
     const content = fs.existsSync(viteConfig) ? fs.readFileSync(viteConfig, 'utf8') : '';
-    if ([...OXC_TOOL_NAMES].some((name) => content.includes(name))) {
+    if ([...tools].some((name) => content.includes(name))) {
       // A rule can be in a variable or a function, so each string counts as a command.
       collect(viteConfig, (uses) => {
         uses.readFile(viteConfig, content, { ...place, isCommands: true });
       });
     }
   }
-  return runs.filter(({ tool }) => OXC_TOOL_NAMES.has(tool));
+  return runs.filter(({ tool }) => tools.has(tool));
 }
 
 export function createToolRunCheck(projectPaths: ReadonlyArray<string>, tool: string) {
