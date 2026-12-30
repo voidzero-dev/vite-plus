@@ -81,9 +81,13 @@ impl Npm {
 
         cmd.arg("uninstall").repeated("--workspace", args.filter.iter());
         if args.workspace_root || args.recursive {
+            cmd.npm_workspace_prefix(args.filter.is_empty());
             cmd.arg("--include-workspace-root");
         }
-        cmd.arg_if("--workspaces", args.recursive)
+        // Reset `workspaces=true` from npmrc. `false` would conflict with a forwarded `--workspace`.
+        let root_only = args.workspace_root && !args.recursive && args.filter.is_empty();
+        cmd.arg_if("--workspaces=null", root_only)
+            .arg_if("--workspaces", args.recursive)
             .arg_if("--save-dev", args.save_dev)
             .arg_if("--save-optional", args.save_optional)
             .arg_if("--save-prod", args.save_prod)
@@ -389,7 +393,10 @@ mod tests {
         let command = expect_run(resolution.outcome);
 
         assert_eq!(command.program, "npm");
-        assert_eq!(command.args, vec!["uninstall", "--include-workspace-root", "typescript"]);
+        assert_eq!(
+            command.args,
+            vec!["uninstall", "--include-workspace-root", "--workspaces=null", "typescript"]
+        );
     }
 
     #[test]

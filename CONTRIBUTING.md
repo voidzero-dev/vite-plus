@@ -107,7 +107,7 @@ pnpm bootstrap-cli
 vp --version
 ```
 
-This builds all packages, compiles the Rust `vp` binary, and installs the CLI to `~/.vite-plus`.
+This builds all packages, compiles the Rust `vp` binary, and installs the CLI. The location depends on your platform and on any existing installation. See [`VP_HOME`](docs/guide/global-cli.md#vp_home) for the default directories.
 
 To switch back to a release version, use `vp upgrade --force` (`current` points to `local-dev-*` but the binary version may still match the release, so `--force` is needed)
 
@@ -159,7 +159,7 @@ Setup reads `ZDOTDIR` and `XDG_CONFIG_HOME` only when they hold absolute paths.
 
 Automated tests don't cover everything. Complex flows such as prompts, pickers, and scaffolding are also worth validating by running your work-in-progress CLI inside a real Vite+ project.
 
-First, understand how `vp` picks which `vite-plus` to run: for JS-backed commands (such as `vp create`), the global `vp` binary resolves `vite-plus` from the project's `node_modules` first and only falls back to the global installation in `~/.vite-plus`. If your test project has `vite-plus` installed from npm, `pnpm bootstrap-cli` alone will not make it run your local code.
+First, understand how `vp` picks which `vite-plus` to run: for JS-backed commands (such as `vp create`), the global `vp` binary resolves `vite-plus` from the project's `node_modules` first and only falls back to the global installation. If your test project has `vite-plus` installed from npm, `pnpm bootstrap-cli` alone will not make it run your local code.
 
 Build the local CLI package after each change:
 
@@ -248,9 +248,9 @@ If one change depends on another, you can submit both for review before the firs
 
 > [!NOTE]
 >
-> Upstream dependencies only need to be updated when an ["upgrade upstream dependencies"](https://github.com/voidzero-dev/vite-plus/pulls?q=is%3Apr+feat%28deps%29%3A+upgrade+upstream+dependencies+merged) pull request is merged.
+> Sync upstream dependencies only when an ["upgrade upstream dependencies"](https://github.com/voidzero-dev/vite-plus/pulls?q=is%3Apr+feat%28deps%29%3A+upgrade+upstream+dependencies+merged) pull request is merged, or when you change a pin in `packages/tools/.upstream-versions.json`.
 
-To sync the latest upstream dependencies such as Rolldown and Vite, run:
+To sync upstream dependencies such as Rolldown and Vite to their pinned commits, run:
 
 ```bash
 pnpm tool sync-remote
