@@ -5,4 +5,4 @@
 // turns the compile cache on: a script that runs in this process has a folder of its own.
 import { createRequire } from 'node:module';
 
-createRequire(import.meta.url)('../dist/vpx-bin.cjs');
+await createRequire(import.meta.url)('../dist/vpx-bin.cjs').running;

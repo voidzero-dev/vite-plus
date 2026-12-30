@@ -79,3 +79,33 @@ from the hook
 ```
 from the hook
 ```
+
+## `NODE_OPTIONS=--no-warnings vpx ./register-commonjs.ts`
+
+On the thread of the hooks, require() compiles TypeScript too, also when the local vpx runs the script without a second process
+
+```
+commonjs: from the file
+imported: from the file
+```
+
+## `NODE_OPTIONS=--no-warnings VP_NODE_VERSION=24.11.0 vpx ./register-commonjs.ts`
+
+```
+commonjs: from the file
+imported: from the file
+```
+
+## `NODE_OPTIONS=--no-warnings VP_NODE_VERSION=24.22.1 vpx ./register-commonjs.ts`
+
+```
+commonjs: from the file
+imported: from the file
+```
+
+## `NODE_OPTIONS=--no-warnings VP_NODE_VERSION=26.12.1 vpx ./register-commonjs.ts`
+
+```
+commonjs: from the file
+imported: from the file
+```
