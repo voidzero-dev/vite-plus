@@ -1,5 +1,9 @@
 {
   "name": "migration-standalone-pnpm",
+  "scripts": {
+    "build": "pnpm exec vite build",
+    "docs": "cd docs && pnpm vite build"
+  },
   "devDependencies": {
     "vite": "^7.0.0",
     "vitest": "^4.0.0"

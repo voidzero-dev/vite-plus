@@ -7,6 +7,7 @@ import {
   canPickAnotherPackage,
   listShellCommands,
   parseLiteralCommands,
+  rewritePackageScripts,
   rewriteScripts,
 } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
@@ -211,8 +212,9 @@ export function rewriteCoreScriptsObject(
   const rules = onlyOxc
     ? splitRuleDocuments(yaml).filter(isOxcRule).join('\n')
     : readWorkspaceRootRulesYaml(pkg.scripts, projectPath) + yaml;
+  const rewriteSerialized = onlyOxc ? rewriteScripts : rewritePackageScripts;
   const rewrite = (scripts: Record<string, string>) =>
-    rewriteScriptMap(scripts, (serialized) => rewriteScripts(serialized, rules));
+    rewriteScriptMap(scripts, (serialized) => rewriteSerialized(serialized, rules));
   if (!kept?.byProject.size) {
     return rewrite(pkg.scripts);
   }

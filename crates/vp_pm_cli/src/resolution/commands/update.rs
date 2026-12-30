@@ -95,7 +95,10 @@ impl Resolve<UpdateArgs> for Pnpm {
 impl Resolve<UpdateArgs> for Npm {
     fn resolve(&self, args: &UpdateArgs, _diag: &mut Diagnostics) -> CommandResolution {
         let mut cmd = CommandBuilder::new("npm");
-        cmd.arg("update").repeated("--workspace", args.filter.iter());
+        // `-w` adds the root to the current member. With the prefix, npm would update every member.
+        cmd.npm_workspace_prefix(args.recursive && args.filter.is_empty())
+            .arg("update")
+            .repeated("--workspace", args.filter.iter());
         if args.workspace_root || args.recursive {
             cmd.arg("--include-workspace-root");
         }

@@ -383,7 +383,7 @@ Related rules:
 
 - A direct `vite` declaration is never removed merely because a root override exists.
 - Plain or stale aliases are normalized; named catalog references are kept.
-- VitePress 1 does not support Vite 8, so migration adds an override that keeps Vite 5 for it: `vitepress@1>vite` with pnpm, or `vite` under `vitepress` with npm and Bun. The npm and Bun override applies to every VitePress version, so remove it when you upgrade to VitePress 2. Migration only warns with Yarn, with Bun before 1.4.0 (upgrade Bun and migrate again), when an npm project depends on `@vitejs/plugin-vue` 5 itself (upgrade it to 6 and migrate again), and when an npm or Bun workspace also has another major version of VitePress. When only VitePress brings in Vite, Yarn and hoisted Bun or pnpm installs put Vite 5 at the root, so migration [stops](#before-you-migrate) in a project that doesn't use Vite+ yet. Add Vite 7+ to `devDependencies` first.
+- VitePress 1 does not support Vite 8, so migration adds an override that keeps Vite 5 for it: `vitepress@1>vite` with pnpm, or `vite` under `vitepress` with npm and Bun. pnpm's `trustPolicy` can reject the last releases of Vite 5. If the install fails for that reason and you trust the release that pnpm names, such as `vite@5.4.21`, allow it with `trustPolicyExclude` (pnpm 10.22 or later) and run `vp install`. The npm and Bun override applies to every VitePress version, so remove it when you upgrade to VitePress 2. Migration only warns with Yarn, with Bun before 1.4.0 (upgrade Bun and migrate again), when an npm project depends on `@vitejs/plugin-vue` 5 itself (upgrade it to 6 and migrate again), and when an npm or Bun workspace also has another major version of VitePress. When only VitePress brings in Vite, Yarn and hoisted Bun or pnpm installs put Vite 5 at the root, so migration [stops](#before-you-migrate) in a project that doesn't use Vite+ yet. Add Vite 7+ to `devDependencies` first.
 - When migration sets or removes a package's own pin (`"."`) in an npm or Bun override, child entries such as `overrides.vite.postcss` stay in `package.json`.
 - Under pnpm the managed override keys use an explicit `@*` range (`vite@*`, `vitest@*`). pnpm applies an override by replacing the declared spec on every manifest, importer manifests included. A bare key matches any spec, including `catalog:`, and `vp up` then rewrites that reference to a concrete version. The `@*` range keeps the override on the semver ranges that transitive and peer declarations use. It leaves `catalog:` references to the catalog, which already resolves them to Vite+ core. Migration re-keys a project that still holds the bare key, and keeps its named-catalog choice.
 - Bun mirrors its core alias as a direct dependency for its peer resolver, and npm browser-provider layouts may need a top-level `vite` edge so nested Vitest packages can resolve `vite`.
@@ -586,7 +586,27 @@ For commands launched through `bunx`, migration preserves `bunx` and its `--bun`
 | `portless --tailscale run bunx --bun vite`              | `portless --tailscale run bunx --bun vp dev`             |
 | `dotenv -e .env.test -- bunx --bun oxlint --type-aware` | `dotenv -e .env.test -- bunx --bun vp lint --type-aware` |
 
-Unrelated `bunx` commands and other package-executor forms remain unchanged.
+Vite+ has no `vite` command, so in `package.json` scripts, migration also rewrites `vite` when `pnpm` or `yarn` starts it:
+
+| Before                                          | After                                         |
+| ----------------------------------------------- | --------------------------------------------- |
+| `pnpm vite`                                     | `pnpm vp dev`                                 |
+| `cross-env NODE_ENV=production pnpm vite build` | `cross-env NODE_ENV=production pnpm vp build` |
+| `pnpm --filter app exec vite build`             | `pnpm --filter app exec vp build`             |
+| `yarn run vite preview`                         | `yarn run vp preview`                         |
+
+`pnpm vite`, `yarn vite`, and `yarn run vite` stay if the package has a script named `previte` or `postvite`, or a script named `vite` with another command than `vite`, because the package manager runs these scripts. `pnpm` and `yarn` commands inside such a `vite` script stay too. The three forms also stay if the package has a script named `vp`, because the package manager would run it after the rewrite.
+
+Migration also keeps:
+
+- a command after `cd` or a sourced file, or behind `pnpm -C` or `pnpm --dir`, because the other folder can be a separate project that still has Vite
+- a command behind `pnpm -w`, because `vp` can need `-C .` in the workspace root
+- `pnpm` with options but without `exec`, such as `pnpm --filter app vite build`, because it can run a script of `app`
+- a script with other shell syntax than `&&`, `||`, and `;`, such as a variable, a pipe, or a redirection
+- a command with a wildcard or a brace outside quotes between `pnpm` and `vite`, such as `pnpm --filter ./apps/* exec vite build`
+- a command with a `--` after `vite`
+
+Unrelated `bunx` commands and other package-executor forms, such as `yarn exec vite`, remain unchanged.
 
 When migration looks for tsx, oxnode, and ts-node uses to migrate, and when it rewrites their shebangs, it skips directories that `.gitignore` excludes, such as a vendored `bower_components`. It still reads them before it removes a runner's devDependency, because ignored files such as build output can load the runner.
 
