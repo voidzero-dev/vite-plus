@@ -405,6 +405,10 @@ export function addVitePlusForYarnScripts(
   return changed;
 }
 
+/**
+ * Rewrite .yarnrc.yml to add vite-plus dependencies
+ * @param projectPath - The path to the project
+ */
 export function rewriteYarnrcYml(
   projectPath: string,
   usesVitest: boolean,
