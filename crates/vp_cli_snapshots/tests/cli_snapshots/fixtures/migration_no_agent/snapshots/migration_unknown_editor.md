@@ -10,7 +10,7 @@ VITE+ - The Unified Toolchain for the Web
 ▲ Unknown editor "vscod". Use vscode, zed, or jetbrains.
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
-• 1 config update applied, 1 file had imports rewritten
+• 1 config update applied
 ```
 
 ## `vpt stat-file .vscode --assert missing`
