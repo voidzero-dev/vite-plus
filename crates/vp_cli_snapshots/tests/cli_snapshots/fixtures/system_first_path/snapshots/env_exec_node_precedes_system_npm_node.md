@@ -54,6 +54,15 @@ VITE+ - The Unified Toolchain for the Web
 system npm, running on: node selected with --node
 ```
 
+## `PATH=${workspace}/system-bin${PATH_SEPARATOR}${PATH} VP_NODE_VERSION=22.23.4 sh -c 'eval "$(vp env print)" && node && npm run'`
+
+The printed PATH selects the same tools.
+
+```
+node selected with --node
+system npm, running on: node selected with --node
+```
+
 ## `vpt rm -rf $VP_HOME/js_runtime/node/22.23.4/binary-only`
 
 
