@@ -280,6 +280,9 @@ async fn execute_with_version(
             )
         }
     };
+    let (cmd, args) = command.split_first().unwrap();
+    #[cfg(windows)]
+    let mut managed_alias = None;
     let resolved_package_manager = if system_package_manager.is_some() {
         system_package_manager
     } else if let Some((kind, version, hash)) = selected_package_manager {
@@ -302,10 +305,19 @@ async fn execute_with_version(
         } else {
             let (install_dir, _, _) =
                 download_package_manager_for_cwd(cwd, kind, &version, hash.as_deref()).await?;
-            path_prefixes.insert(
-                0,
-                (install_dir.join("bin").into_path_buf(), kind.bin_names().to_vec(), false),
-            );
+            let bin_dir = install_dir.join("bin");
+            // Managed pnpm provides pnpm and pnpx. Resolve pn and pnx here
+            // before an unrelated batch file on PATH can shadow the selection.
+            #[cfg(windows)]
+            if PackageManagerType::from_tool(cmd) == Some(kind) {
+                let name = kind.bin_name_for_tool(cmd);
+                if name != cmd.as_str() {
+                    managed_alias =
+                        vp_command::resolve_bin(name, Some(bin_dir.as_path().as_os_str()), cwd)
+                            .ok();
+                }
+            }
+            path_prefixes.insert(0, (bin_dir.into_path_buf(), kind.bin_names().to_vec(), false));
             Some(format!("{kind}@{version}"))
         }
     } else {
@@ -336,18 +348,39 @@ async fn execute_with_version(
     }
 
     // 5. Execute command
-    let (cmd, args) = command.split_first().unwrap();
-
     // Start a system package manager by path. On Windows, a spawn by name finds
     // only `.exe` files, so it skips `npm.cmd` and starts a Vite+ shim.
-    let system_tool = system_bin_dirs
+    let program = system_bin_dirs
         .into_iter()
         .find(|(kind, _)| PackageManagerType::from_tool(cmd) == Some(*kind))
         .and_then(|(_, dir)| {
             vp_command::resolve_bin(cmd, Some(dir.as_path().as_os_str()), cwd).ok()
         });
-    let mut child = match system_tool {
-        Some(path) => tokio::process::Command::new(path.as_path()),
+    // For other bare commands, use PATHEXT on the child's PATH. A spawn by
+    // name would miss batch files, including those in the selected runtime.
+    #[cfg(windows)]
+    let program = program.or(managed_alias).or_else(|| {
+        if cmd.contains(['/', '\\', ':']) {
+            return None;
+        }
+        vp_command::resolve_bin(cmd, Some(child_env.path()), cwd).ok()
+    });
+    let mut child = match program {
+        Some(path) => {
+            // Avoid the Ctrl+C prompt for bare commands, but honor an explicit .cmd launcher.
+            let explicit_cmd = std::path::Path::new(cmd)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"));
+            let (program, prefix_args) = if explicit_cmd {
+                (path, Vec::new())
+            } else {
+                vp_command::rewrite_cmd_to_powershell(&path, args)
+                    .unwrap_or_else(|| (path, Vec::new()))
+            };
+            let mut child = tokio::process::Command::new(program.as_path());
+            child.args(prefix_args);
+            child
+        }
         None => tokio::process::Command::new(cmd),
     };
     child.args(args).envs(child_env.into_envs());
@@ -414,6 +447,36 @@ mod tests {
                 let result = execute(&cwd, Some("20.20.2"), None, None, &command).await;
                 let status = result.expect("Node execution should succeed");
                 assert!(status.success(), "Node should run with the requested version");
+            },
+        )
+        .await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn explicit_node_resolves_batch_commands_on_the_child_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home with spaces");
+        vp_shared::EnvConfig::with_vars_async(
+            [(env_vars::VP_HOME, Some(home.as_os_str())), (env_vars::VP_ENV_FORBIDDEN, None)],
+            |env| async move {
+                let cwd = vt_path::AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+                std::fs::create_dir(cwd.join(".git")).unwrap();
+                std::fs::write(cwd.join("package.json"), "{}").unwrap();
+                let bin = env.dirs.data.join("js_runtime/node/22.18.0");
+                std::fs::create_dir_all(&bin).unwrap();
+                std::fs::write(bin.join("node.exe"), "").unwrap();
+                for ext in ["cmd", "bat"] {
+                    let name = format!("vp-test-{ext}");
+                    std::fs::write(
+                        bin.join(format!("{name}.{ext}")),
+                        "@if \"%~1\"==\"hello world\" exit /b 42\r\n@exit /b 1\r\n",
+                    )
+                    .unwrap();
+                    let args = [name, "hello world".to_string()];
+                    let status = execute(&cwd, Some("22.18.0"), None, None, &args).await.unwrap();
+                    assert_eq!(status.code(), Some(42));
+                }
             },
         )
         .await;

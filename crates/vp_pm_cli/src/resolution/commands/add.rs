@@ -95,15 +95,15 @@ pub struct AddArgs {
     pub(crate) workspace: bool,
 
     /// Install globally
-    #[arg(short = 'g', long)]
+    #[arg(short = 'g', long, group = "managed_global")]
     pub(crate) global: bool,
 
     /// Node.js version to use for global installation (only with -g)
-    #[arg(long, requires = "global")]
+    #[arg(long, requires = "managed_global")]
     pub(crate) node: Option<String>,
 
     /// Number of global package installs to run in parallel (only with -g)
-    #[arg(long, requires = "global", value_parser = parse_positive_usize)]
+    #[arg(long, requires = "managed_global", value_parser = parse_positive_usize)]
     pub(crate) concurrency: Option<usize>,
 
     /// Packages to add
@@ -111,7 +111,7 @@ pub struct AddArgs {
     pub(crate) packages: Vec<String>,
 
     /// Additional arguments to pass through to the package manager
-    #[arg(last = true, allow_hyphen_values = true)]
+    #[arg(last = true, allow_hyphen_values = true, conflicts_with = "global")]
     pub(crate) pass_through_args: Vec<String>,
 }
 

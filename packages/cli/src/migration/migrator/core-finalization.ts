@@ -493,12 +493,10 @@ export function mergeWorkspaceTsdownConfigs(
       continue;
     }
     changed =
-      mergeTsdownConfigFile(
-        projectPath,
-        silent,
-        report,
-        keepJsonTsdown ? { deferJsonRemoval: true } : undefined,
-      ) || changed;
+      mergeTsdownConfigFile(projectPath, silent, report, {
+        deferJsonRemoval: keepJsonTsdown,
+        rootDir: workspaceInfo.rootDir,
+      }) || changed;
   }
   return changed;
 }
@@ -3906,6 +3904,7 @@ export function finalizeExistingVitePlusFullConfigs(
       const connected = mergeTsdownConfigFile(projectPath, silent, report, {
         preserveExisting: true,
         deferJsonRemoval: true,
+        rootDir,
       });
       if (connected) {
         connectedTsdownTargets.push(projectPath);

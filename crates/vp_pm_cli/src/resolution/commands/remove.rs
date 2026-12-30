@@ -32,11 +32,11 @@ pub struct RemoveArgs {
     pub(crate) recursive: bool,
 
     /// Remove global packages
-    #[arg(short = 'g', long)]
+    #[arg(short = 'g', long, group = "managed_global")]
     pub(crate) global: bool,
 
     /// Preview what would be removed without actually removing (only with -g)
-    #[arg(long, requires = "global")]
+    #[arg(long, requires = "managed_global")]
     pub(crate) dry_run: bool,
 
     /// Packages to remove
@@ -44,7 +44,7 @@ pub struct RemoveArgs {
     pub(crate) packages: Vec<String>,
 
     /// Additional arguments to pass through to the package manager
-    #[arg(last = true, allow_hyphen_values = true)]
+    #[arg(last = true, allow_hyphen_values = true, conflicts_with = "global")]
     pub(crate) pass_through_args: Vec<String>,
 }
 
