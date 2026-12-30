@@ -2405,7 +2405,6 @@ struct SkipPackages {
 struct PackageRewriteContext {
     skip_packages: SkipPackages,
     uses_nuxt_test_utils: bool,
-    /// Consumers of the package can load its Vite config without `vite-plus`.
     publishes_vite_config: bool,
     /// The package has its own dependencies, and migration does not edit them.
     installed_separately: bool,
