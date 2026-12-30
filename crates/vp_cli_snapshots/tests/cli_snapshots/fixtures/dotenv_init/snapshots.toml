@@ -1,0 +1,398 @@
+# Each case installs the real varlock package, which `vp dotenv init` runs,
+# with its optional platform helper.
+[[case]]
+name = "dotenv_init_client_app"
+vp = "local"
+cwd = "shop"
+comment = "vp dotenv init in an app with env files: the values decide which items are secrets and which types fit, and the report names each group of items."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n.env*\n!.env.example\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], envs = [["SESSION_SECRET", "a-real-secret-of-the-shell"]], comment = "no value is in the output" },
+  { argv = ["vpt", "print-file", ".env.schema"], comment = "the examples are the texts of .env.example, and not the values of the shell" },
+  { argv = ["vpt", "print-file", ".gitignore"], comment = "Git must not ignore the schema" },
+  { argv = ["vpt", "print-file", "tsconfig.json"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+  { argv = ["vpt", "replace-file-content", ".env.production", "pa$word", "'postgres://shop:pa$word@db/shop'"], snapshot = false },
+  { argv = ["vp", "dotenv", "check", "--env", "production"] },
+]
+
+[[case]]
+name = "dotenv_init_ignored_example"
+vp = "local"
+cwd = "shop"
+comment = "vp dotenv init in an app whose .env.example Git ignores: its values and comments stay out of the schema, which Git has."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n.env*\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.example", "# The key of Jane\nSTRIPE_KEY=sk_live_51H8x9k2eZvKYlo2C\nVITE_BETA=true\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.production", "DATABASE_URL='postgres://shop:hunter2@db/shop'\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"] },
+  { argv = ["vpt", "print-file", ".env.schema"] },
+  { argv = ["vpt", "rm", ".env.schema"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n.env*\n!.env.example\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.example", "# Shows the next version\nVITE_BETA=true\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.development", "VITE_BETA=true\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "with the values of the file: init names the environment that has no value of its own" },
+]
+
+[[case]]
+name = "dotenv_init_server"
+vp = "local"
+cwd = "server"
+comment = "vp dotenv init in a server without client code: every item is public unless it looks like a secret, and dynamic, so no build puts it into the output."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vp", "dotenv", "init"], cwd = "server/src", comment = "a directory of the project is not the place for the schema", continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env", "PORT=3000\nAPI_TOKEN abcdef\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "an env file that varlock cannot read: init names the position, not the line, and creates no schema", continue-on-failure = true },
+  { argv = ["vpt", "stat-file", ".env.schema"] },
+  { argv = ["vpt", "write-file", ".env", "PORT=3000\nAPI_TOKEN=abcdef-123456\n"], snapshot = false },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "the code also reads NODE_ENV, and Git does not ignore the secret in .env" },
+  { argv = ["vpt", "print-file", ".env.schema"] },
+  { argv = ["vp", "dotenv", "exec", "--", "node", "src/main.js"], tty = false, comment = "the server gets the values, and varlock masks the secret in piped output" },
+  { argv = ["vpt", "replace-file-content", "package.json", "\"varlock\":", "\"next\": \"16.0.0\", \"varlock\":"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "a framework that does not read the Vite config" },
+]
+
+[[case]]
+name = "dotenv_init_app_below_package"
+vp = "local"
+cwd = "server"
+comment = "vp dotenv init in an app next to a server, with one package.json above both: the Vite config and the tsconfigs of the app decide, and the types hide no module of it."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "write-file", "client/index.html", "<script type=\"module\" src=\"/src/main.ts\"></script>\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/.env", "APP_TITLE=Shop\nAPI_TOKEN=sk_test_1234567890abcdef\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({ envPrefix: 'APP_' });\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/env/index.ts", "export const title: string = import.meta.env.APP_TITLE;\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/src/main.ts", "import { title } from '../env';\n\ndocument.title = title;\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/tsconfig.json", "{ \"files\": [], \"references\": [{ \"path\": \"./tsconfig.app.json\" }, { \"path\": \"./tsconfig.vitest.json\" }] }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/tsconfig.app.json", "{ \"include\": [\"src\", \"env\"], \"exclude\": [\"src/**/__tests__/*\"] }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "client/tsconfig.vitest.json", "{ \"extends\": \"./tsconfig.app.json\", \"include\": [\"src/**/__tests__/*\"], \"exclude\": [] }\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], cwd = "server/client" },
+  { argv = ["vpt", "print-file", "client/.env.schema"], comment = "APP_ is the prefix of the app" },
+  { argv = ["vpt", "print-file", "client/tsconfig.app.json"] },
+  { argv = ["vpt", "print-file", "client/tsconfig.vitest.json"] },
+  { argv = ["vp", "build", "client", "--logLevel", "warn"], comment = "the value of APP_TITLE is public, so the build goes on" },
+  { argv = ["vpt", "write-file", "client/.env.schema", "# @defaultSensitive=inferFromPrefix('APP_')\n# @generateTsTypes(path=env.d.ts, importMetaEnv=none)\n# ---\n\nAPP_TITLE=\n\nAPI_TOKEN=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], cwd = "server/client", comment = "a schema whose types hide the module" },
+]
+
+[[case]]
+name = "dotenv_init_env_dir"
+vp = "local"
+cwd = "shop"
+comment = "vp dotenv init in an app whose config sets envDir: the schema belongs next to the env files, and the files of the project get the setup."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({ envDir: 'env' });\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "env"], snapshot = false },
+  { argv = ["vpt", "write-file", "env/.env", "VITE_API_URL=https://api.example.com\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "src/main.ts", "console.log(import.meta.env.VITE_API_URL, import.meta.env.VITE_CODE_ONLY, process.env.SERVER_NAME);\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "init names the directory to use", continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env.schema", "# example env variable injected by `varlock init` ⚠️ DELETE THIS ITEM! ⚠️\n# @required @sensitive @example=\"example value\"\nEXAMPLE_ITEM=\"delete me!\"\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "a draft of varlock init in the root changes nothing", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "init"], cwd = "shop/env", comment = "the Vite commands would load that draft in place of a schema here", continue-on-failure = true },
+  { argv = ["vpt", "rm", ".env.schema"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], cwd = "shop/env", comment = "the schema also has the names that only the code of the app has" },
+  { argv = ["vpt", "print-file", "env/.env.schema"] },
+  { argv = ["vpt", "print-file", "tsconfig.json"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+]
+
+[[case]]
+name = "dotenv_init_no_items"
+vp = "local"
+cwd = "workspace"
+comment = "vp dotenv init in a package without env files, whose code reads no variable: the schema has only its header, and the check does not pretend to check something."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "rm", "apps/web/.env", "apps/web/.env.schema"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], cwd = "workspace/apps/web" },
+  { argv = ["vpt", "print-file", "apps/web/.env.schema"] },
+  { argv = ["vp", "dotenv", "check"], cwd = "workspace/apps/web" },
+  { argv = ["vp", "dotenv", "init"], cwd = "workspace/apps/web", comment = "a second run says the same" },
+]
+
+[[case]]
+name = "dotenv_init_existing_types"
+vp = "local"
+cwd = "app"
+comment = "vp dotenv init in a create-vue style app: the env.d.ts of the app stays, and the edits keep the files formatted."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vp", "dotenv", "init"], comment = "the types go to env.varlock.d.ts" },
+  { argv = ["vpt", "print-file", "env.d.ts"], comment = "unchanged" },
+  { argv = ["vpt", "print-file", ".env.schema"] },
+  { argv = ["vpt", "print-file", "tsconfig.app.json"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+  { argv = ["vp", "fmt", "--check"], comment = "the edited files are still formatted, and the generated types file is ignored" },
+  { argv = ["vp", "dotenv", "init"], comment = "an existing schema stays, and the setup is already done" },
+]
+
+[[case]]
+name = "dotenv_init_example_outputs"
+vp = "local"
+cwd = "app"
+comment = "vp dotenv init with env files whose header has decorators that write files: no file of the user changes."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "write-file", ".env.example", "# @generateTsTypes(path=env.d.ts)\n# @generatePythonEnv(path=env.py)\n# ---\n\n# @type=port\nPORT=3000\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "env.py", "PORT = 3000\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "the schema would keep the Python decorator", continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env.example", "# @generateTsTypes(path=env.d.ts)\n# ---\n\n# @type=port\nPORT=3000\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env", "# @generateTsTypes(path=env.d.ts)\n# ---\n\nPORT=4000\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "each load of .env would write the types", continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env", "PORT=4000\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.example", "# @import(./shared/)\n# ---\n\n# @type=port\nPORT=3000\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "shared"], snapshot = false },
+  { argv = ["vpt", "write-file", "shared/.env.schema", "# @generateTsTypes(path=../env.d.ts, executeWhenImported=true)\n# ---\nAPI_KEY=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "the schema would keep the import, which writes the types too", continue-on-failure = true },
+  { argv = ["vpt", "rm", ".env.example"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.default", "# @currentEnv=$APP_ENV\n# @generateTsTypes(path=env.d.ts)\n# ---\n\nAPP_ENV=default\nPORT=3000\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "the schema would load .env.default as the env file of the environment", continue-on-failure = true },
+  { argv = ["vpt", "rm", ".env.default"], snapshot = false },
+  { argv = ["vpt", "stat-file", ".env.schema"], comment = "no schema" },
+  { argv = ["vpt", "write-file", ".env.example", "# @generateTsTypes(path=env.d.ts)\n# ---\n\n# @type=port\nPORT=3000\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env", "# @generateTsTypes(path=env.d.ts, auto=false)\n# ---\n\nPORT=4000\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "the types go to env.varlock.d.ts: a load does not write those of .env" },
+  { argv = ["vpt", "print-file", "env.d.ts", "env.py"], comment = "unchanged" },
+  { argv = ["vpt", "print-file", ".env.schema"] },
+  { argv = ["vp", "dotenv", "init"], comment = "init does not run varlock codegen, which would write them too" },
+  { argv = ["vpt", "print-file", "env.d.ts"], comment = "unchanged" },
+]
+
+[[case]]
+name = "dotenv_init_example_in_use"
+vp = "local"
+cwd = "app"
+comment = "vp dotenv init with an example file that varlock loads as an env file too: the report does not say that the user can delete it, and names its secrets when Git has it."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n.env\n.env.production\n"], snapshot = false },
+  { argv = ["vpt", "rm", ".env.production"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.default", "# @currentEnv=$APP_ENV\n# ---\n\nAPP_ENV=default\nPORT=3000\nVITE_API_URL=https://default.example.com\nSESSION_SECRET=not-a-real-secret-value\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "the secret has its value only in .env.default, which Git has, and .env.default wins over .env" },
+  { argv = ["vpt", "rm", ".env.schema", ".env.default"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.example", "# @currentEnv=$APP_ENV\n# ---\n\nAPP_ENV=fallback($DEPLOY_ENV, development)\nPORT=3000\nSESSION_SECRET=not-a-real-secret-value\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "only varlock can tell whether the environment is `example`, and the secret is an example" },
+  { argv = ["vpt", "rm", ".env.schema"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.example", "PORT=3000\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env", "# @import(./.env.example)\n# ---\n\nPORT=4000\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "a load without .env.example would fail" },
+]
+
+[[case]]
+name = "dotenv_init_oxfmt_config"
+vp = "local"
+cwd = "app"
+comment = "vp dotenv init in an app with a config of Oxfmt itself, which oxfmt reads without Vite+: init names the entry for the types file and leaves the config unchanged."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n.env\n.env.production\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxfmtrc.json", "{ \"semi\": false }\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "vp fmt gets the entry in the Vite config, and a note names the one for oxfmt" },
+  { argv = ["vpt", "print-file", ".oxfmtrc.json"], comment = "unchanged" },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n.env\n.env.production\nenv.varlock.d.ts\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "oxfmt skips a file that Git ignores, so there is no note" },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n.env\n.env.production\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxfmtrc.json", "{ \"semi\": false, \"ignorePatterns\": [\"env.varlock.d.ts\"] }\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "with the entry, there is no note" },
+  { argv = ["vpt", "rm", ".oxfmtrc.json"], snapshot = false },
+  { argv = ["vpt", "write-file", "oxfmt.config.ts", "export default { semi: false };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nimport oxfmtConfig from './oxfmt.config.js';\n\nexport default defineConfig({ fmt: oxfmtConfig });\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "vp fmt and oxfmt share this config, so one warning names it" },
+  { argv = ["vpt", "write-file", "oxfmt.config.ts", "export default { semi: false, ignorePatterns: ['env.varlock.d.ts'] };\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "with the entry, there is no warning" },
+]
+
+[[case]]
+name = "dotenv_init_existing_schema"
+vp = "local"
+cwd = "app"
+comment = "vp dotenv init on a schema that the project already has: the schema and the env.d.ts of the app stay, and init says what to change."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# @generateTsTypes(path=types/env.d.ts)\n# ---\n\nAPI_URL=https://example.com\nAPI TOKEN=example\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "varlock cannot read this schema, so init fails and changes nothing", continue-on-failure = true },
+  { argv = ["vpt", "print-file", ".env.schema"], comment = "unchanged" },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=inferFromPrefix('VITE_')\n# ---\n\n# @type=url\nVITE_API_URL=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "a schema without types for ENV: init names the line to add, with a file that the app does not have" },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# @generateTsTypes(path=env.d.ts)\n# ---\n\n# @type=url\nVITE_API_URL=\nHOST=\n# @sensitive\nDATABASE_URL=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "varlock would replace env.d.ts, and items are public by default" },
+  { argv = ["vpt", "print-file", "env.d.ts"], comment = "unchanged" },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "unchanged" },
+  { argv = ["vpt", "write-file", ".env", "# @currentEnv=$APP_ENV\n# ---\n\nAPP_ENV=development\nVITE_API_URL=https://api.example.com\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "`.env` selects the environment, so no note says that the Vite mode does" },
+  { argv = ["vpt", "rm", ".env.schema"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "also for a new schema" },
+  { argv = ["vpt", "rm", ".env.schema"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env", "APP_NOTE=costs$word\nVITE_API_URL=https://api.example.com\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "each environment has the error of `.env`, so one warning names it" },
+]
+
+[[case]]
+name = "dotenv_init_workspace_package"
+vp = "local"
+cwd = "workspace"
+comment = "vp dotenv init in a workspace package with a schema: the formatter reads the root config, so init adds the types file there."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vp", "dotenv", "init"], cwd = "workspace/apps/web" },
+  { argv = ["vpt", "print-file", "apps/web/tsconfig.json"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+  { argv = ["vpt", "print-file", "apps/web/vite.config.ts"], comment = "unchanged" },
+  { argv = ["vp", "fmt", "--check"], comment = "the root settings apply to the package, and the generated types file is ignored" },
+  { argv = ["vp", "dotenv", "init"], cwd = "workspace/apps/web", comment = "the setup is done" },
+  { argv = ["vpt", "mkdir", "shared"], snapshot = false },
+  { argv = ["vpt", "write-file", "shared/.env.schema", "# @defaultSensitive=false\n# ---\n\nAPI_URL=https://example.com\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/.env.schema", "# @import(../../shared/)\n# @generateTsTypes(path=env.shared.d.ts, importMetaEnv=none)\n# ---\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], cwd = "workspace/apps/web", comment = "a schema that has only the items of another one" },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the new types file is in the root config too" },
+  { argv = ["vpt", "write-file", "apps/web/.env.schema", "# @import(../../shared/)\n# @generateTsTypes(path=../../shared/env.d.ts, importMetaEnv=none)\n# ---\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], cwd = "workspace/apps/web", comment = "the types have no use in a directory from which TypeScript does not find varlock" },
+]
+
+[[case]]
+name = "dotenv_init_several_outputs"
+vp = "local"
+cwd = "app"
+comment = "vp dotenv init on a schema with two types decorators: varlock writes the output of each one, and the second names the env.d.ts of the app."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=inferFromPrefix('VITE_')\n# @generateTsTypes(path=types/env.d.ts)\n# @generateTsTypes(path=env.d.ts)\n# ---\n\n# @type=url\nVITE_API_URL=https://example.com\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "init does not run varlock codegen, which would replace env.d.ts, and names the decorator to change" },
+  { argv = ["vpt", "print-file", "env.d.ts"], comment = "unchanged" },
+  { argv = ["vpt", "stat-file", "types/env.d.ts"], comment = "the other output is not written" },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=inferFromPrefix('VITE_')\n# @generateTsTypes(path=types/env.d.ts)\n# @generateTsTypes(path=concat('env', '.d.ts'))\n# ---\n\n# @type=url\nVITE_API_URL=https://example.com\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "init cannot read a path that a function returns, so it writes no file" },
+  { argv = ["vpt", "print-file", "env.d.ts"], comment = "unchanged" },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=inferFromPrefix('VITE_')\n# @generateTsTypes(path=types/env.d.ts)\n# @generateTsTypes(path=env.varlock.d.ts)\n# ---\n\n# @type=url\nVITE_API_URL=https://example.com\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.local", "# @import(./shared/, pick=[API_KEY])\n# @generateTsTypes(path=env.d.ts)\n# ---\nVITE_API_URL=http://localhost:3000\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "shared"], snapshot = false },
+  { argv = ["vpt", "write-file", "shared/.env.schema", "# @generateTsTypes(path=../src/main.ts, executeWhenImported=true)\n# ---\nAPI_KEY=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "varlock also writes the files that an env file and an import name" },
+  { argv = ["vpt", "print-file", "env.d.ts"], comment = "unchanged" },
+  { argv = ["vpt", "print-file", "src/main.ts"], comment = "unchanged" },
+  { argv = ["vpt", "rm", ".env.local"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "with the path that init named, it writes and sets up both types files" },
+  { argv = ["vpt", "print-file", "env.d.ts"], comment = "unchanged" },
+  { argv = ["vpt", "print-file", "tsconfig.app.json"] },
+]
+
+[[case]]
+name = "dotenv_init_workspace_root"
+vp = "local"
+cwd = "workspace"
+comment = "vp dotenv init at the root of a pnpm workspace whose package.json does not list varlock: pnpm refuses a root dependency without -w."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "write-file", ".env.example", "PORT=3000\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "init adds varlock with -w, then writes the schema", timeout = 180000 },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the root package lists varlock" },
+  { argv = ["vpt", "print-file", ".env.schema"] },
+  { argv = ["vpt", "rm", "vite.config.ts", ".env.schema"], snapshot = false },
+  { argv = ["vpt", "write-file", "index.html", "<script type=\"module\" src=\"/src/main.ts\"></script>\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "the root is also an app, and without a Vite config its commands do not load the schema" },
+]
+
+[[case]]
+name = "dotenv_init_shared_env_dir"
+vp = "local"
+cwd = "workspace"
+comment = "vp dotenv init in the envDir of an app in another package: the schema has the names that the code of the app reads, and the app gets the types."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "rm", "apps/web/.env.schema", "apps/web/.env"], snapshot = false },
+  { argv = ["vpt", "mkdir", "apps/web/src"], snapshot = false },
+  { argv = ["vpt", "mkdir", "env"], snapshot = false },
+  { argv = ["vpt", "write-file", "env/.env", "VITE_API_URL=https://api.example.com\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/src/main.ts", "console.log(import.meta.env.VITE_API_URL, import.meta.env.VITE_CODE_ONLY);\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/vite.config.ts", "import { envDir } from './env-dir.ts';\nimport { defineConfig } from 'vite-plus';\n\nexport default defineConfig({ envDir });\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], cwd = "workspace/env", comment = "init cannot tell that this directory is the envDir of the app", timeout = 180000 },
+  { argv = ["vpt", "rm", "env/.env.schema"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({ envDir: '../../env' });\n"], snapshot = false },
+  { argv = ["vpt", "replace-file-content", "apps/web/package.json", "dependencies", "devDependencies"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], cwd = "workspace/env", comment = "the root has varlock now, but a production installation of the app alone would not have it", timeout = 180000 },
+  { argv = ["vpt", "print-file", "apps/web/package.json"] },
+  { argv = ["vpt", "print-file", "env/.env.schema"] },
+  { argv = ["vpt", "print-file", "apps/web/tsconfig.json"] },
+]
+
+[[case]]
+name = "dotenv_init_root_env_dir"
+vp = "local"
+cwd = "workspace"
+comment = "vp dotenv init at the root of a workspace, which is the envDir of two apps: the report has the parts of the setup that each app does not have."
+steps = [
+  { argv = ["vpt", "rm", "apps/web/.env.schema", "apps/web/.env"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", "{\n  \"name\": \"dotenv-init-workspace\",\n  \"private\": true,\n  \"dependencies\": {\n    \"varlock\": \"1.26.0\"\n  },\n  \"packageManager\": \"pnpm@11.24.0\"\n}\n"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "write-file", ".env", "VITE_API_URL=https://api.example.com\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/src/main.ts", "console.log(import.meta.env.VITE_WEB_ONLY);\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({ envDir: '../..' });\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/tsconfig.json", "{ \"compilerOptions\": { \"strict\": true } }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/vendor/package.json", "{ \"name\": \"vendor\", \"private\": true, \"dependencies\": { \"next\": \"16.0.0\" } }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/vendor/src/main.ts", "console.log(import.meta.env.VITE_VENDOR_ONLY);\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/vendor/vite.config.ts", "import { defineConfig } from 'vite';\n\nexport default defineConfig({ envDir: '../..' });\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "varlock never looks in a directory with the name vendor", timeout = 180000 },
+  { argv = ["vpt", "print-file", ".env.schema"] },
+]
+
+[[case]]
+name = "dotenv_init_env_above_apps"
+vp = "local"
+comment = "vp dotenv init in the envDir of two apps without a package.json above them: each app gets varlock, and its own file with the types."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], cwd = "app", snapshot = false, timeout = 180000 },
+  { argv = ["vp", "install", "--ignore-scripts"], cwd = "shop", snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "replace-file-content", "app/package.json", "dependencies", "devDependencies"], snapshot = false },
+  { argv = ["vpt", "write-file", "app/vite.config.ts", "import { defineConfig } from \"vite-plus\";\n\nexport default defineConfig({\n  envDir: \"..\",\n});\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "shop/vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  envDir: '..',\n  fmt: { singleQuote: true },\n});\n"], snapshot = false },
+  { argv = ["vpt", "rm", "app/.env", "app/.env.production", "shop/.env", "shop/.env.example", "shop/.env.production"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env", "VITE_API_URL=https://api.example.com\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], timeout = 180000 },
+  { argv = ["vpt", "print-file", ".env.schema"] },
+  { argv = ["vpt", "print-file", "app/env.d.ts"], comment = "unchanged" },
+  { argv = ["vpt", "print-file", "app/tsconfig.app.json", "shop/tsconfig.json"] },
+  { argv = ["vpt", "print-file", "app/vite.config.ts", "shop/vite.config.ts"] },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=inferFromPrefix('VITE_')\n# ---\n\nVITE_API_URL=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "a schema without types for ENV" },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=inferFromPrefix('VITE_')\n# @generateTsTypes(path=env.d.ts)\n# ---\n\nVITE_API_URL=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "the types that varlock init sets up here have no use: TypeScript finds varlock only from the apps" },
+  { argv = ["vpt", "print-file", "app/tsconfig.app.json", "shop/tsconfig.json"], comment = "unchanged" },
+]
+
+[[case]]
+name = "dotenv_init_vite_types"
+vp = "local"
+cwd = "app"
+comment = "vp dotenv init on a config that must satisfy the UserConfig of vite, which has no fmt: the config stays, and init says why."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import type { UserConfig } from 'vite';\n\nexport default {\n  plugins: [],\n} satisfies UserConfig;\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "a new `fmt` key would be a type error in a project that does not load the types of vite-plus" },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "unchanged" },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import type { UserConfig } from 'vite-plus';\n\nexport default {\n  plugins: [],\n} satisfies UserConfig;\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "with the type of vite-plus, init adds the pattern" },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+]
+
+[[case]]
+name = "dotenv_init_vite_define_config"
+vp = "local"
+cwd = "app"
+comment = "vp dotenv init in an app whose config uses defineConfig from vite: Vite+ adds no varlock integration there, so init says that the Vite commands do not load the schema."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false, timeout = 180000 },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite';\n\nexport default defineConfig({\n  plugins: [],\n});\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "the last warning names the import to change" },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  plugins: [],\n});\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "with defineConfig from vite-plus, the warning is gone" },
+]

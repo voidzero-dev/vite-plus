@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { addFmtIgnorePattern } from '../../dotenv/project-setup.ts';
 import type { WorkspaceInfo } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
@@ -880,6 +881,54 @@ describe('cleanup of merged Oxc configs', () => {
 
       expect(rerunFull()).toEqual(NO_UPDATE);
     });
+
+    const schema = '# @generateTypes(lang=ts, path=env.d.ts)\n# ---\n';
+
+    it.each([
+      { name: 'a varlock types file', ignored: 'env.d.ts', content: '{ "semi": false }\n' },
+      {
+        name: 'a route tree that the file brings back',
+        ignored: 'src/routeTree.gen.ts',
+        content: '{ "ignorePatterns": ["*", "!src/**"] }\n',
+      },
+      {
+        name: 'a route tree that the file lists and brings back',
+        ignored: 'src/routeTree.gen.ts',
+        content: '{ "ignorePatterns": ["src/routeTree.gen.ts", "!src/**"] }\n',
+      },
+    ])('stays without a warning when the default block had $name', ({ ignored, content }) => {
+      write('.env.schema', schema);
+      write('vite.config.ts', `export default { fmt: { ignorePatterns: ['${ignored}'] } };\n`);
+      mergeOnce(content);
+      expect(readViteConfig()).toContain(ignored);
+
+      expect(rerunFull()).toEqual(NO_UPDATE);
+    });
+
+    it('stays without a warning when only the file lists a route tree and brings it back', () => {
+      mergeOnce('{ "ignorePatterns": ["src/routeTree.gen.ts", "!src/**"] }\n');
+
+      expect(rerunFull()).toEqual(NO_UPDATE);
+    });
+
+    it.each([
+      { result: 'stays without a warning', isGenerated: true, expected: NO_UPDATE },
+      { result: 'needs a manual merge', isGenerated: false, expected: manualMerge('fmt') },
+    ])(
+      '$result when the block also ignores env.d.ts (generated: $isGenerated)',
+      ({ isGenerated, expected }) => {
+        if (isGenerated) {
+          write('.env.schema', schema);
+        }
+        mergeOnce('{ "semi": false, "ignorePatterns": ["dist/**"] }\n');
+        // The edit of `vp dotenv init`
+        const updated = addFmtIgnorePattern('vite.config.ts', readViteConfig(), 'env.d.ts');
+        expect(updated).toContain('env.d.ts');
+        write('vite.config.ts', updated!);
+
+        expect(rerunFull()).toEqual(expected);
+      },
+    );
 
     it.each([
       ['a changed setting', '{ "semi": true }\n'],

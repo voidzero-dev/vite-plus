@@ -32,11 +32,20 @@ import type { InlineConfig as VitestInlineConfig } from 'vitest/node';
 
 import { withConfigMetadataResolution } from './config-metadata.ts';
 import type { CreateTemplateEntry } from './create/org-manifest.ts';
+import { callConfig } from './dotenv/own-env.ts';
+import { isTestRun, withTestEnvSources } from './dotenv/test-env-sources.ts';
+import type { DotenvOptions } from './dotenv/vite-plugin.ts';
+import { dotenvEntry, isDotenvEntry } from './dotenv/vite-plugin.ts';
 import type { PackUserConfig } from './pack.ts';
 import { deferPlugins, rawConfigScope } from './raw-config-scope.ts';
 import type { RunConfig } from './run-config.ts';
 import type { StagedConfig } from './staged-config.ts';
-import { CONFIG_METADATA_ENV, VITEST_VERSION } from './utils/constants.ts';
+import {
+  CONFIG_METADATA_ENV,
+  VITE_CONFIG_FILES,
+  VITEST_CONFIG_FILES,
+  VITEST_VERSION,
+} from './utils/constants.ts';
 import type { JsonObject } from './utils/json-value.ts';
 import { parseJsonObject, isObjectValue } from './utils/json-value.ts';
 import { VITEST_RESOLVER_PACKAGES } from './utils/vitest-ecosystem.ts';
@@ -87,6 +96,11 @@ declare module 'vite' {
     run?: RunConfig;
 
     staged?: StagedConfig;
+
+    /**
+     * Load and validate `.env` files against `.env.schema`.
+     */
+    dotenv?: DotenvOptions;
 
     /**
      * Options for `vp create`.
@@ -303,18 +317,8 @@ const PACKAGE_DEPENDENCY_FIELDS = [
 ] as const;
 
 const CONFIG_FILE_BASENAMES: ReadonlySet<string> = new Set([
-  'vite.config.ts',
-  'vite.config.mts',
-  'vite.config.cts',
-  'vite.config.js',
-  'vite.config.mjs',
-  'vite.config.cjs',
-  'vitest.config.ts',
-  'vitest.config.mts',
-  'vitest.config.cts',
-  'vitest.config.js',
-  'vitest.config.mjs',
-  'vitest.config.cjs',
+  ...VITE_CONFIG_FILES,
+  ...VITEST_CONFIG_FILES,
   'vitest.workspace.ts',
   'vitest.workspace.mts',
   'vitest.workspace.cts',
@@ -1089,13 +1093,18 @@ function vitePlusVitestCachePathsPlugin(): PluginOption {
  * an optional `test.server.deps.inline`), so a shared helper keeps the
  * wiring consistent.
  *
- * Each plugin has `apply: applyToVitest`, so `vp build` and `vp dev` skip it.
+ * Each of these plugins has `apply: applyToVitest`, so `vp build` and `vp dev` skip it.
+ * `dotenvEntry` applies to all commands.
  */
 const VITE_PLUS_TEST_PLUGIN_NAMES: ReadonlySet<string> = new Set([
   'vite-plus:vitest-resolver',
   'vite-plus:auto-inline-matcher-deps',
   'vite-plus:coverage-version-guard',
   'vite-plus:vitest-cache-paths',
+  // Of several entries in one config, the first one has the hooks.
+  'vite-plus:dotenv',
+  'vite-plus:dotenv-integration',
+  'vite-plus:dotenv-scan-build-output',
 ]);
 
 function withoutVitePlusTestPlugins(plugin: PluginOption): PluginOption {
@@ -1110,6 +1119,9 @@ function withoutVitePlusTestPlugins(plugin: PluginOption): PluginOption {
 }
 
 function keepUserPlugin(plugin: PluginOption): boolean {
+  if (isDotenvEntry(plugin)) {
+    return false;
+  }
   return !plugin || !('name' in plugin) || !VITE_PLUS_TEST_PLUGIN_NAMES.has(plugin.name);
 }
 
@@ -1127,6 +1139,7 @@ function injectPluginIntoInlineConfig<
       vitePlusCoverageVersionGuardPlugin(),
       vitePlusVitestCachePathsPlugin(),
       ...(config.plugins ?? []).filter(keepUserPlugin).map(withoutVitePlusTestPlugins),
+      dotenvEntry,
     ],
   };
 }
@@ -1158,31 +1171,35 @@ function injectPluginIntoProject(project: TestProjectConfiguration): TestProject
     const wrapped: UserProjectConfigFn = (env: ConfigEnv) => {
       const result = project(env);
       if (types.isPromise(result)) {
-        return result.then(injectIndependentProject);
+        return result.then(injectInlineProject);
       }
-      return injectIndependentProject(result);
+      return injectInlineProject(result);
     };
     return wrapped;
   }
   if (types.isPromise(project)) {
-    return project.then(injectIndependentProject);
+    return project.then(injectInlineProject);
   }
   if (typeof project === 'object' && project !== null) {
-    return injectIndependentProject(project);
+    return injectInlineProject(project);
   }
   return project;
 }
 
-function injectIndependentProject(
+function injectInlineProject(
   config: UserWorkspaceConfig & { extends?: string | boolean },
 ): UserWorkspaceConfig {
-  return config.extends === false || typeof config.extends === 'string'
-    ? injectPlugin(config)
-    : config;
+  const isIndependent = config.extends === false || typeof config.extends === 'string';
+  return isIndependent ? injectPlugin(config) : recordTestEnv(config);
+}
+
+/** The `test.env` of a project can come from several configs. `vp test` needs to know which. */
+function recordTestEnv<T extends UserConfig | UserWorkspaceConfig>(config: T): T {
+  return isTestRun() ? withTestEnvSources(config) : config;
 }
 
 function injectPlugin<T extends UserConfig>(config: T): T {
-  const injected = injectPluginIntoInlineConfig(config);
+  const injected = injectPluginIntoInlineConfig(recordTestEnv(config));
   const projects = injected.test?.projects;
   if (!projects || projects.length === 0) {
     return injected;
@@ -1199,7 +1216,7 @@ function injectPlugin<T extends UserConfig>(config: T): T {
 function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExport {
   if (typeof config === 'function') {
     return (env: ConfigEnv) => {
-      const result = config(env);
+      const result = callConfig(() => config(env));
       if (types.isPromise(result)) {
         return result.then(injectPlugin);
       }
@@ -1247,7 +1264,7 @@ export function defineConfig(config: ViteUserConfigExport): ViteUserConfigExport
 function injectPluginIntoProjectExport(config: UserProjectConfigExport): UserProjectConfigExport {
   if (typeof config === 'function') {
     return (env: ConfigEnv) => {
-      const result = config(env);
+      const result = callConfig(() => config(env));
       return types.isPromise(result) ? result.then(injectPlugin) : injectPlugin(result);
     };
   }
@@ -1275,6 +1292,7 @@ export function defineProject(config: UserProjectConfigExport): UserProjectConfi
 }
 
 export { withConfigMetadataResolution };
+export { loadEnv } from './dotenv/own-env.ts';
 
 // The bundled core's internal parameters are not part of its public type
 // contract. Keep this bridge private to the helper.

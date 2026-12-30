@@ -13,7 +13,7 @@
  * process loads the binding through `script-preload.cjs`.
  */
 import type { Serializable } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
@@ -23,13 +23,13 @@ import { spawn } from 'cross-spawn';
 import { exitCodeFromClose } from './utils/command.ts';
 import { errorMessage } from './utils/error.ts';
 import { parseJsonObject } from './utils/json-value.ts';
+import { prependLocalBins } from './utils/local-bins.ts';
 import { setBlocking } from './utils/stdio.ts';
 import { setUserAgent } from './utils/user-agent.ts';
 import {
   canExecDirectly,
   detectScript,
   isFile,
-  nodeModulesBinPaths,
   packageInvocation,
   parseVpxArgs,
   ScriptError,
@@ -39,26 +39,6 @@ setUserAgent();
 
 function errorMsg(message: string) {
   console.error(styleText(['red', 'bold'], 'error:'), message);
-}
-
-function isAccessibleDirectory(dir: string): boolean {
-  try {
-    return statSync(dir).isDirectory();
-  } catch {
-    // Missing, or a parent directory that this process must not read.
-    return false;
-  }
-}
-
-/** `env` with every existing `node_modules/.bin` from `cwd` up first on PATH, nearest first, like the global CLI. */
-function prependLocalBins(env: NodeJS.ProcessEnv, cwd: string): NodeJS.ProcessEnv {
-  const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH') ?? 'PATH';
-  const entries = (env[key] ?? '').split(path.delimiter).filter(Boolean);
-  const bins = nodeModulesBinPaths(cwd).filter(isAccessibleDirectory);
-  // On Windows, an entry can have `/` separators.
-  const others = entries.filter((entry) => !bins.includes(entry.replaceAll('/', path.sep)));
-  env[key] = [...bins, ...others].join(path.delimiter);
-  return env;
 }
 
 /** This process's environment for a child, with `prependLocalBins`. */

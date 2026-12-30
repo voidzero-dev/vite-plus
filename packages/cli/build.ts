@@ -98,11 +98,12 @@ const BROWSER_PROVIDER_PACKAGES: ReadonlyArray<{ pkg: string; short: string }> =
   { pkg: '@vitest/browser-preview', short: 'preview' },
 ];
 
-// The peers of `vite-plus/test*`. The build copies all other peers from tsdown.
-const TEST_PEER_PACKAGES = new Set([
+// The peers of `vite-plus/test*` and of `vp dotenv`. The build copies all other peers from tsdown.
+const OWN_PEER_PACKAGES = new Set([
   '@vitest/browser-playwright',
   '@vitest/browser-webdriverio',
   'playwright',
+  'varlock',
 ]);
 
 // Plugin shim entries: each `@vitest/*` package/subpath projected under
@@ -202,6 +203,7 @@ if (!skipTs) {
         licensePaths: [promptsLicensePath],
       },
       ...tsdownLicensePackages(),
+      ...(await varlockInlinedPackages()),
     ],
   });
   if (!existsSync(join(projectDir, 'LICENSE'))) {
@@ -220,6 +222,28 @@ if (!skipTs) {
 }
 await copyBundledDocs();
 await syncReadmeFromRoot();
+
+// The varlock integration inlines these packages in its published file, so the
+// module IDs belong to it. Its source map names them, and the `devDependencies`
+// supply their license texts.
+async function varlockInlinedPackages() {
+  const file = join(projectDir, 'node_modules/@varlock/vite-integration/dist/index.mjs.map');
+  const { sources } = parseJsonObject(await readFile(file, 'utf8'), file);
+  if (!Array.isArray(sources)) {
+    throw new Error(`${file} has no sources`);
+  }
+  return sources.flatMap((source) => {
+    if (typeof source !== 'string' || !source.includes('/node_modules/')) {
+      return [];
+    }
+    // `.bun/<name>@<version>/node_modules/<name>/<file>`
+    const [, version, name] = /@([^/@]+)\/node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(source) ?? [];
+    if (name === undefined) {
+      throw new Error(`Cannot find the package of ${source} in ${file}`);
+    }
+    return [{ packageDir: join(projectDir, 'node_modules', name), version }];
+  });
+}
 
 async function buildNapiBinding() {
   const buildCommand = createBuildCommand(napiArgs);
@@ -1465,7 +1489,7 @@ async function syncPackPeerDependencies(names: Array<string>): Promise<void> {
   for (const field of ['peerDependencies', 'peerDependenciesMeta'] as const) {
     const current = pkg[field];
     const own = Object.entries(isObjectValue(current) ? current : {}).filter(([name]) =>
-      TEST_PEER_PACKAGES.has(name),
+      OWN_PEER_PACKAGES.has(name),
     );
     pkg[field] = { ...Object.fromEntries(own), ...generated[field] };
   }

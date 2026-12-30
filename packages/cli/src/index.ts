@@ -3,6 +3,8 @@ export {
   defineConfig,
   defineProject,
   lazyPlugins,
+  // oxlint-disable-next-line import/export -- The explicit Vite+ loadEnv export takes precedence over Vite's star export.
+  loadEnv,
   resolveConfigFromFile,
 } from './define-config.ts';
 export type { ResolveConfigFromFileOptions } from './define-config.ts';

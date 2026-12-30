@@ -39,6 +39,7 @@ import {
   OXLINT_JSON_CONFIG_FILES,
   OXLINT_MODULE_CONFIG_FILES,
 } from '../detector.ts';
+import { readIgnorePatterns } from '../ignore-patterns.ts';
 import {
   appendRouteTreeIgnores,
   canAddConfigBlock,
@@ -443,7 +444,9 @@ function connectOxcConfig(
     defaultFmtIgnorePatterns(dependencies).forEach((pattern) => ignorePatterns.add(pattern));
   }
   if (ignorePatterns.size) {
-    appendRouteTreeIgnores(viteConfigPath, tool.configKey, [...ignorePatterns]);
+    appendRouteTreeIgnores(viteConfigPath, tool.configKey, [...ignorePatterns], {
+      sharedPatterns: readIgnorePatterns(file),
+    });
   }
   if (report) {
     report.mergedConfigCount++;
