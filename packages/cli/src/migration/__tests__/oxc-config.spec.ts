@@ -498,7 +498,11 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     const NODE_PROJECT = 'packages/app/tsconfig.node.json';
     const writeProject = (
       options: object,
-      { file = NODE_PROJECT, include = ['vite.config.ts'] } = {},
+      {
+        file = NODE_PROJECT,
+        include = ['vite.config.ts'],
+        exclude,
+      }: { file?: string; include?: Array<string>; exclude?: Array<string> } = {},
     ) =>
       write(file, {
         compilerOptions: {
@@ -509,6 +513,7 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
           ...options,
         },
         include,
+        exclude,
       });
     const DECLARATIONS = {
       composite: true,
@@ -584,6 +589,15 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
         },
         'TS6307: migration cannot add packages/app/oxlint.config.ts to its files',
       ],
+      ...['.', './'].map((directory): [string, () => void, string] => [
+        `is excluded from \`${directory}\``,
+        () =>
+          writeProject(
+            { composite: true, noEmit: true, allowImportingTsExtensions: true },
+            { include: [directory], exclude: ['oxlint.config.ts'] },
+          ),
+        'TS6307: migration cannot add packages/app/oxlint.config.ts to its files',
+      ]),
     ])('keeps a config when a file that it imports %s', (_name, setup, reason) => {
       setup();
       const unchanged = ['oxlint.config.ts', 'vite.config.ts', 'tsconfig.node.json'].map((file) =>
