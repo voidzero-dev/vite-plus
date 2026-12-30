@@ -21,14 +21,16 @@ function rulesOutCache(arg: string): boolean {
 }
 
 /**
- * Keeps the code that V8 compiled for the files of `script`, an absolute path, so its next start
- * does not compile them again. `execArgv` has the Node.js options before `script`. This is the
- * cache of `oxnode`, with the same folder, `node_modules/.cache/oxc-node`, and the same rules: off
- * in CI, for coverage, with `NODE_DISABLE_COMPILE_CACHE`, and when the user has a
+ * Keeps the code that V8 compiled for the files of `script`, so its next start does not compile
+ * them again. `script` is `process.argv[1]`, and `execArgv` has the Node.js options before it. This
+ * is the cache of `oxnode`, with the same folder, `node_modules/.cache/oxc-node`, and the same
+ * rules: off in CI, for coverage, with `NODE_DISABLE_COMPILE_CACHE`, and when the user has a
  * `NODE_COMPILE_CACHE`.
  */
 export function enableScriptCompileCache(script: string, execArgv: Array<string>): void {
-  if (execArgv.some(rulesOutCache)) {
+  // Node.js makes the path of a script absolute before a preload runs, but keeps `-`, the script
+  // from stdin, and the URL after `--entry-url`. As paths, those are in the working directory.
+  if (!path.isAbsolute(script) || execArgv.some(rulesOutCache)) {
     return;
   }
   const inherited = getCompileCacheDir();
