@@ -2061,8 +2061,9 @@ mod tests {
 
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, vp_home.as_path().as_os_str()),
-                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
+                (env_vars::VP_HOME, Some(vp_home.as_path().as_os_str())),
+                (env_vars::VP_PM_REGISTRY, Some(std::ffi::OsStr::new(&registry))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let result = resolve_package_manager_tool(&cwd, "yarn").await;
@@ -2182,8 +2183,9 @@ mod tests {
         std::fs::create_dir(&cwd).unwrap();
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, temp.path().join("vp-home").as_os_str()),
-                (env_vars::VP_NODE_VERSION, std::ffi::OsStr::new("22")),
+                (env_vars::VP_HOME, Some(temp.path().join("vp-home").as_os_str())),
+                (env_vars::VP_NODE_VERSION, Some(std::ffi::OsStr::new("22"))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| async {
                 let resolved = resolve_with_cache(&cwd).await.unwrap();

@@ -366,10 +366,12 @@ async fn check_shim_mode(scope: EnvScope) -> Option<(config::Config, Option<Abso
                     );
                     system_node_path = Some(system_node);
                 } else {
-                    print_warning(
-                        "System Node.js",
-                        &style("not found (will fall back to managed)").yellow().to_string(),
-                    );
+                    let message = if vp_shared::EnvConfig::get().env_forbidden {
+                        "not found"
+                    } else {
+                        "not found (will fall back to managed)"
+                    };
+                    print_warning("System Node.js", &style(message).yellow().to_string());
                 }
             }
         }
@@ -451,7 +453,7 @@ async fn check_package_manager_resolution(
     if config.package_manager_shim_mode_for(selected_type) == ShimMode::SystemFirst
         && let Some(system_binary) = shim::find_system_tool(&selected_type.to_string())
     {
-        let Some(version) = try_get_tool_version(&system_binary).await else {
+        let Some(version) = super::read_tool_version(&system_binary).await else {
             print_check(" ", "Source", "system PATH");
             print_check(
                 &style(output::CROSS).red().to_string(),
@@ -870,7 +872,12 @@ async fn check_current_resolution(
             return (print_system_node(&system_node).await, None);
         }
         print_warning("System Node.js", &style("not found in PATH").yellow().to_string());
-        print_hint("Install Node.js or run 'vp env on' to use managed Node.js.");
+        // VP_ENV_FORBIDDEN=1 rejects `vp env on`.
+        print_hint(if vp_shared::EnvConfig::get().env_forbidden {
+            "Install Node.js."
+        } else {
+            "Install Node.js or run 'vp env on' to use managed Node.js."
+        });
         return (true, None);
     }
     match config::select_default_system_node(config, cwd).await {
@@ -904,7 +911,11 @@ async fn check_current_resolution(
                 print_check(&style(output::CHECK).green().to_string(), "Node binary", "installed");
             } else {
                 print_warning("Node binary", &style("not installed").yellow().to_string());
-                print_hint("Version will be downloaded on first use.");
+                print_hint(if vp_shared::EnvConfig::get().env_forbidden {
+                    "VP_ENV_FORBIDDEN=1 prevents the download of this version."
+                } else {
+                    "Version will be downloaded on first use."
+                });
             }
             (true, Some(resolution))
         }
@@ -930,7 +941,7 @@ async fn check_current_resolution(
 /// Print the system Node.js that runs in the current directory. Returns whether it runs.
 async fn print_system_node(system_node: &AbsolutePath) -> bool {
     print_check(" ", "Source", "system PATH");
-    let Some(version) = try_get_tool_version(system_node).await else {
+    let Some(version) = super::read_tool_version(system_node).await else {
         print_check(
             &style(output::CROSS).red().to_string(),
             "Node binary",
@@ -947,12 +958,6 @@ async fn print_system_node(system_node: &AbsolutePath) -> bool {
         &system_node.as_path().display().to_string(),
     );
     true
-}
-
-async fn try_get_tool_version(tool_path: &vt_path::AbsolutePath) -> Option<String> {
-    let output =
-        tokio::process::Command::new(tool_path.as_path()).arg("--version").output().await.ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 /// One devEngines doctor finding.
@@ -1742,8 +1747,9 @@ mod tests {
         let server = httpmock::MockServer::start_async().await;
         vp_shared::EnvConfig::with_vars_async(
             [
-                (env_vars::VP_HOME, home.path().as_os_str()),
-                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+                (env_vars::VP_HOME, Some(home.path().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(&server.base_url()))),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |_| test(cwd, server),
         )
@@ -2201,7 +2207,11 @@ mod tests {
 
         let path = std::env::join_paths([dir_a.as_path(), dir_b.as_path()]).unwrap();
         temp_env::with_vars(
-            [("PATH", Some(path.as_os_str())), (env_vars::VP_BYPASS, Some(dir_a.as_os_str()))],
+            [
+                ("PATH", Some(path.as_os_str())),
+                (env_vars::VP_BYPASS, Some(dir_a.as_os_str())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
             || {
                 let result = shim::find_system_tool("node");
                 assert!(result.is_some(), "Should find node in non-bypassed directory");
@@ -2221,7 +2231,11 @@ mod tests {
         create_fake_executable(&dir_a, "node");
 
         temp_env::with_vars(
-            [("PATH", Some(dir_a.as_os_str())), (env_vars::VP_BYPASS, Some(dir_a.as_os_str()))],
+            [
+                ("PATH", Some(dir_a.as_os_str())),
+                (env_vars::VP_BYPASS, Some(dir_a.as_os_str())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+            ],
             || {
                 let result = shim::find_system_tool("node");
                 assert!(result.is_none(), "Should return None when all paths are bypassed");

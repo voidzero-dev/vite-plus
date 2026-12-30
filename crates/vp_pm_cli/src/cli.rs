@@ -882,6 +882,30 @@ mod tests {
     }
 
     #[test]
+    fn npm_workspace_scopes_pass_the_workspace_prefix() {
+        let manager = package_manager(PackageManagerType::Npm, "11.19.0");
+        for (args, expected) in [
+            (vec!["remove", "react"], false),
+            (vec!["remove", "-w", "react"], true),
+            (vec!["remove", "-r", "react"], true),
+            (vec!["remove", "-w", "--filter", "app", "react"], false),
+            (vec!["add", "react"], false),
+            (vec!["add", "-w", "react"], true),
+            (vec!["add", "-w", "--filter", "app", "react"], false),
+            (vec!["install", "-w", "react"], true),
+            (vec!["install", "-w"], false),
+            (vec!["update", "-w"], false),
+            (vec!["update", "-r"], true),
+            (vec!["update", "-r", "--filter", "app"], false),
+            (vec!["unlink", "-r", "react"], true),
+        ] {
+            let resolution = parse(&args).unwrap().resolve_for_manager(&manager).unwrap();
+            let command = expect_run(resolution.outcome);
+            assert_eq!(command.npm_workspace_prefix, expected, "{args:?}");
+        }
+    }
+
+    #[test]
     fn yarn_before_3_rejects_lockfile_only_when_adding_packages() {
         for version in ["2.4.2", "2.0.0", "1.22.22"] {
             let manager = package_manager(PackageManagerType::Yarn, version);

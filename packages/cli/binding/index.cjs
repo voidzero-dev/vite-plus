@@ -1176,6 +1176,7 @@ module.exports.rewriteEslint = nativeBinding.rewriteEslint;
 module.exports.rewriteImportsInDirectory = nativeBinding.rewriteImportsInDirectory;
 module.exports.rewriteNativePreviewPackConfigToTsc =
   nativeBinding.rewriteNativePreviewPackConfigToTsc;
+module.exports.rewritePackageScripts = nativeBinding.rewritePackageScripts;
 module.exports.rewritePrettier = nativeBinding.rewritePrettier;
 module.exports.rewriteScripts = nativeBinding.rewriteScripts;
 module.exports.run = nativeBinding.run;
