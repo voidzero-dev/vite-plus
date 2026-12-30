@@ -137,6 +137,20 @@ it.each([false, true])(
   },
 );
 
+it('does not close idle connections', () => {
+  const script = fileURLToPath(new URL('../local-npm-registry.ts', import.meta.url));
+  // Node.js sends its idle timeout in this header, and no header without one.
+  const probe = `fetch(process.env.NPM_CONFIG_REGISTRY + '/-/vp-test/requests')
+    .then((response) => console.log(response.status, response.headers.get('keep-alive')));`;
+  const output = execFileSync(process.execPath, [script, '--', process.execPath, '-e', probe], {
+    cwd: path.dirname(script),
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: { ...process.env, SNAP_LOCAL_VP_PACKAGES_DIR: '' },
+  });
+  expect(output.trim()).toBe('200 null');
+});
+
 it('isolates and cleans the platform temp directory used by bunx on each registry run', () => {
   const script = fileURLToPath(new URL('../local-npm-registry.ts', import.meta.url));
   const probe = `

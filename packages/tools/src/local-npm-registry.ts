@@ -865,6 +865,10 @@ const server = createServer((req, res) => {
     res.destroy(error instanceof Error ? error : new Error(String(error)));
   });
 });
+// Node.js closes a connection that is idle for 6 seconds. If the event loop is
+// blocked at that moment, it also closes a connection on which the next request
+// already waits, and the client fails with "Connection reset by peer".
+server.keepAliveTimeout = 0;
 
 // Vite+ uses VP_PM_REGISTRY to download package managers. Each manager
 // reads its own settings for dependencies. npm and Bun use NPM_CONFIG_REGISTRY.
