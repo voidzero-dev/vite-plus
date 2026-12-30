@@ -14,6 +14,7 @@ vp = "local"
 steps = [
   { argv = ["vpt", "write-file", "package.json", "{\n  \"name\": \"vitest-runner\",\n  \"version\": \"1.0.0\",\n  \"dependencies\": { \"vitest\": \"4.1.8\" },\n  \"devDependencies\": { \"vite\": \"^8.0.0\" }\n}\n"], snapshot = false },
   { argv = ["vpt", "write-file", "src/index.ts", "export { startVitest } from 'vitest/node';\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vitest/config';\n\nexport default defineConfig({});\n"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], comment = "a published package needs its vitest dependency at runtime", continue-on-failure = true },
-  { argv = ["vpt", "print-file", "package.json", "src/index.ts"] },
+  { argv = ["vpt", "print-file", "package.json", "src/index.ts", "vite.config.ts"], comment = "the Vite config is not published, so its imports move to vite-plus" },
 ]

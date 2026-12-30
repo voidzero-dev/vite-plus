@@ -2419,6 +2419,11 @@ impl PackageRewriteContext {
         file_path: &Path,
     ) -> SkipPackages {
         let mut skip_packages = self.skip_packages;
+        // A Vite config is not published, and migration adds options that only the
+        // `defineConfig` of `vite-plus` accepts.
+        if is_vite_config_file(file_path) {
+            skip_packages.skip_vitest = false;
+        }
         if !import_rule.is_enabled_for(root, file_path) {
             skip_packages.skip_vite = true;
             skip_packages.skip_vitest = true;
@@ -6325,6 +6330,34 @@ import { describe } from 'vite-plus/test';
 
 export default defineConfig({});"#
         );
+    }
+
+    #[test]
+    fn rewrites_vitest_in_the_vite_config_of_a_package_that_keeps_it() {
+        let config = "import { defineConfig } from 'vitest/config';\n";
+        let source = "import { expect } from 'vitest';\n";
+        for (field, enabled) in
+            [("dependencies", true), ("peerDependencies", true), ("dependencies", false)]
+        {
+            let temp = tempdir().unwrap();
+            let manifest = format!(r#"{{ "{field}": {{ "vitest": "^4.0.0" }} }}"#);
+            write_pack_fixture(temp.path(), "package.json", &manifest);
+            write_pack_fixture(temp.path(), "vite.config.ts", config);
+            write_pack_fixture(temp.path(), "src/index.ts", source);
+            let import_rule = ImportRuleConfig::from_json(&format!(
+                r#"{{ "enabled": {enabled}, "overrides": [] }}"#
+            ))
+            .unwrap();
+
+            let options = RewriteImportsOptions { import_rule, ..Default::default() };
+            rewrite_imports_in_directory_with_options(temp.path(), options).unwrap();
+
+            let read = |file| std::fs::read_to_string(temp.path().join(file)).unwrap();
+            let expected =
+                if enabled { config.replace("vitest/config", "vite-plus") } else { config.into() };
+            assert_eq!(read("vite.config.ts"), expected, "{field} {enabled}");
+            assert_eq!(read("src/index.ts"), source);
+        }
     }
 
     #[test]
