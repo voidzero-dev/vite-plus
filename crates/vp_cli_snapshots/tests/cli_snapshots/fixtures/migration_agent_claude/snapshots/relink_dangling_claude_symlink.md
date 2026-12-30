@@ -12,7 +12,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
-• 1 config update applied, 1 file had imports rewritten
+• 1 config update applied
 ```
 
 ## `node -p require('node:fs').readlinkSync('CLAUDE.md')`

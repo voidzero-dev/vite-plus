@@ -564,10 +564,6 @@ function applyBuildAllowanceToWorkspaceYaml(
   }
 }
 
-/**
- * Rewrite .yarnrc.yml to add vite-plus dependencies
- * @param projectPath - The path to the project
- */
 // Under Yarn's `node-modules` linker, `nmHoistingLimits: workspaces` STOPS a
 // dependency from being hoisted past the workspace that declares it — so every
 // workspace that gets a direct `vite-plus` dep receives its OWN physical
@@ -595,10 +591,6 @@ function applyBuildAllowanceToWorkspaceYaml(
 // WARNS instead of silently leaving a known-broken layout. See
 // `applyYarnWorkspaceHoistingFix`.
 
-/**
- * Rewrite catalog in pnpm-workspace.yaml or .yarnrc.yml
- * @param doc - The document to rewrite
- */
 export function getCatalogDependencySpec(
   currentValue: string | undefined,
   version: string,
@@ -881,6 +873,10 @@ function pruneYamlMapLegacyWrapperAliases(map: unknown): void {
   }
 }
 
+/**
+ * Rewrite catalog in pnpm-workspace.yaml or .yarnrc.yml
+ * @param doc - The document to rewrite
+ */
 export function rewriteCatalog(
   doc: YamlDocument,
   usesVitest: boolean,

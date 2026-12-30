@@ -276,18 +276,23 @@ function findSourceRoot(tsconfigPath: string): string | undefined {
  */
 export type TypeScriptModules = ReadonlyMap<string, string | undefined>;
 
-/** The projects of these packages that check `importer`. */
-function findProjectsOf(packageDirs: ReadonlyArray<string>, importer: string): Array<string> {
+/** The configs of these packages, split by whether they check `importer`. */
+function findConfigs(
+  packageDirs: ReadonlyArray<string>,
+  importer: string,
+): { projects: Array<string>; others: Array<string> } {
   const file = path.join(fs.realpathSync(path.dirname(importer)), path.basename(importer));
-  return [...new Set(packageDirs.flatMap(findReferencedTsconfigFiles))].filter((tsconfigPath) =>
-    isInProject(tsconfigPath, file),
-  );
+  const configs = [...new Set(packageDirs.flatMap(findReferencedTsconfigFiles))];
+  const projects = configs.filter((tsconfigPath) => isInProject(tsconfigPath, file));
+  return { projects, others: configs.filter((tsconfigPath) => !projects.includes(tsconfigPath)) };
 }
 
-/** The list that can name more files. A list from a base also applies to other projects. */
-function findOwnList(tsconfigPath: string): string | undefined {
+/** The list of this config that `includeInCompositeProjects` extends. */
+function findExtendableList(tsconfigPath: string): string | undefined {
   const config = readTsconfig(tsconfigPath);
-  return ['include', 'files'].find((field) => Array.isArray(config?.[field]));
+  return readTsconfigBooleanOption(tsconfigPath, 'composite')
+    ? ['include', 'files'].find((field) => Array.isArray(config?.[field]))
+    : undefined;
 }
 
 /**
@@ -300,7 +305,8 @@ export function findImportProblem(
   modules: TypeScriptModules,
 ): { tsconfigPath: string; reason: string } | undefined {
   const files = [...modules.keys()];
-  for (const tsconfigPath of findProjectsOf(packageDirs, importer)) {
+  const { projects } = findConfigs(packageDirs, importer);
+  for (const tsconfigPath of projects) {
     if (isInProject(tsconfigPath, files[0])) {
       continue;
     }
@@ -321,7 +327,12 @@ export function findImportProblem(
     if (specifier !== undefined && !allowsExtensions) {
       return { tsconfigPath, reason: `TS5097: it does not allow the import of '${specifier}'` };
     }
-    const unlisted = findOwnList(tsconfigPath)
+    // The project can get its list from a base.
+    const isExtendable = ['include', 'files'].some((field) => {
+      const owner = readTsconfigField(tsconfigPath, field)?.file;
+      return owner && projects.includes(owner) && findExtendableList(owner) === field;
+    });
+    const unlisted = isExtendable
       ? added.find((file) => matchesTsconfigList(tsconfigPath, 'exclude', file))
       : added[0];
     if (unlisted && readTsconfigBooleanOption(tsconfigPath, 'composite')) {
@@ -343,23 +354,44 @@ export function includeInCompositeProjects(
   importer: string,
   modules: TypeScriptModules,
 ): void {
-  for (const tsconfigPath of findProjectsOf(packageDirs, importer)) {
-    const field = findOwnList(tsconfigPath);
-    const missing = [...modules.keys()].filter((file) => !isInProject(tsconfigPath, file));
-    if (!field || !missing.length || !readTsconfigBooleanOption(tsconfigPath, 'composite')) {
-      continue;
+  const files = [...modules.keys()];
+  const missingIn = (tsconfigPath: string) =>
+    files.filter((file) => !isInProject(tsconfigPath, file));
+  const { projects, others } = findConfigs(packageDirs, importer);
+  const missingInOthers = new Map(others.map((config) => [config, missingIn(config)]));
+  for (const tsconfigPath of projects) {
+    const field = findExtendableList(tsconfigPath);
+    if (field) {
+      addToTsconfigList(tsconfigPath, field, missingIn(tsconfigPath));
     }
-    let text = fs.readFileSync(tsconfigPath, 'utf8');
-    for (const file of missing) {
-      const entry = path.relative(path.dirname(tsconfigPath), file).replaceAll('\\', '/');
-      const edits = modify(text, [field, -1], entry, {
-        formattingOptions: { insertSpaces: true, tabSize: 2 },
-        isArrayInsertion: true,
-      });
-      text = applyEdits(text, edits);
-    }
-    fs.writeFileSync(tsconfigPath, text);
   }
+  // A build config can inherit the list and exclude the importer. Exclude its imports too.
+  for (const [tsconfigPath, missing] of missingInOthers) {
+    if (Array.isArray(readTsconfig(tsconfigPath)?.exclude)) {
+      const added = missing.filter((file) => isInProject(tsconfigPath, file));
+      addToTsconfigList(tsconfigPath, 'exclude', added);
+    }
+  }
+}
+
+function addToTsconfigList(
+  tsconfigPath: string,
+  field: string,
+  files: ReadonlyArray<string>,
+): void {
+  if (!files.length) {
+    return;
+  }
+  let text = fs.readFileSync(tsconfigPath, 'utf8');
+  for (const file of files) {
+    const entry = path.relative(path.dirname(tsconfigPath), file).replaceAll('\\', '/');
+    const edits = modify(text, [field, -1], entry, {
+      formattingOptions: { insertSpaces: true, tabSize: 2 },
+      isArrayInsertion: true,
+    });
+    text = applyEdits(text, edits);
+  }
+  fs.writeFileSync(tsconfigPath, text);
 }
 
 /**

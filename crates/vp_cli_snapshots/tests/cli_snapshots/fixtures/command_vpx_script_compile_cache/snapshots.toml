@@ -27,3 +27,19 @@ steps = [
   { argv = ["vpx", "--eval", "console.log(process.argv[1])", "./other/missing.ts"], comment = "After --eval code, a path is an argument, so the cache of its project stays as it is" },
   { argv = ["vpt", "list-dir", "other/node_modules/.cache/oxc-node"] },
 ]
+
+[[case]]
+name = "vpx_script_compile_cache_working_directory"
+vp = ["local", "global"]
+comment = "The working directory can be another project than the one of the script, so its cache stays as it is."
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/.cache/oxc-node/2020-01/entry", ""] },
+  { argv = ["vpt", "mkdir", "-p", "other/node_modules"] },
+  { argv = ["vpt", "write-file", "other/main.mjs", "console.log('other');"] },
+  { argv = ["vpx", "-"], tty = false, comment = "A script from stdin, here an empty one, has no project" },
+  { argv = ["vpx", "--entry-url", "file:other/main.mjs"], comment = "Node.js does not make a path from this URL" },
+  { argv = ["vpt", "list-dir", "node_modules/.cache/oxc-node"] },
+  { argv = ["vpx", "./other/main.mjs"], comment = "A path uses the cache of its own project" },
+  { argv = ["vpt", "list-dir", "node_modules/.cache/oxc-node"] },
+  { argv = ["vpt", "list-dir", "other/node_modules/.cache"] },
+]

@@ -196,7 +196,16 @@ The `vpx` bin of the `vite-plus` package runs scripts on its own, so `"seed": "v
 
 `vpx` keeps the compiled code of a script in `node_modules/.cache/oxc-node`, so its next start is faster. This is the [module compile cache](https://nodejs.org/api/module.html#module-compile-cache) of Node.js, and `oxnode` uses the same folder. You can delete the folder at any time.
 
-`vpx` does not use the cache in CI, when Node.js collects test coverage, or for a script without a `node_modules` folder in its directory or a parent directory. To turn it off, set `NODE_DISABLE_COMPILE_CACHE=1`. To use another folder, set `NODE_COMPILE_CACHE`.
+`vpx` does not use the cache:
+
+- in CI
+- when test coverage is on from the start, with `--experimental-test-coverage`, `NODE_V8_COVERAGE`, or a Node.js config file
+- for a script from stdin, or a URL after `--entry-url`
+- for a script without a `node_modules` folder in its directory or a parent directory
+
+To turn it off, set `NODE_DISABLE_COMPILE_CACHE=1`. To use another folder, set `NODE_COMPILE_CACHE`.
+
+If a script turns on coverage itself, for example with `run({ coverage: true, isolation: 'none' })` from `node:test`, set `NODE_DISABLE_COMPILE_CACHE=1` before you start `vpx`. Otherwise, the next runs can report less branch coverage, because Node.js has less detail for a function from the cache.
 
 ### Using Node.js Directly
 
