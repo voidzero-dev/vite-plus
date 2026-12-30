@@ -126,10 +126,13 @@ impl StagedReporter {
             self.notice(&format!("  Untracked files:   {}", shorten(&backup.untracked_files)));
             let vault =
                 backup.vault_dir.clone().unwrap_or_else(|| backup.run_dir.join("untracked-vault"));
-            self.notice(&format!(
-                "  Their content:     {} (names in manifest.txt)",
-                vault.display()
-            ));
+            let manifest_note = backup
+                .vault_manifest
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map(|name| format!(" (names in {})", name.to_string_lossy()))
+                .unwrap_or_default();
+            self.notice(&format!("  Their content:     {}{manifest_note}", vault.display()));
         }
         self.notice(&match backup.delete_ref_command() {
             Some(delete_cmd) => format!("  Delete the backup: {delete_cmd}\n"),
@@ -282,17 +285,28 @@ impl StagedReporter {
     }
 
     fn print_backup(&self, recovery: &RecoveryInfo) {
-        let Some(backup_ref) = recovery.backup.as_ref().and_then(|b| b.backup_ref.as_ref()) else {
-            return;
-        };
-        let mut notice = format!("The original state is backed up in {}.", backup_ref.name);
-        // Before the first commit, there is no HEAD to apply it to.
-        if let Some(apply_cmd) = recovery.stash_apply_command() {
-            notice.push_str(&format!(
-                " To restore it, create a worktree at HEAD and run there: {apply_cmd}"
+        let Some(backup) = &recovery.backup else { return };
+        if let Some(backup_ref) = &backup.backup_ref {
+            let mut notice = format!("The original state is backed up in {}.", backup_ref.name);
+            // Before the first commit, there is no HEAD to apply it to.
+            if let Some(apply_cmd) = recovery.stash_apply_command() {
+                notice.push_str(&format!(
+                    " To restore it, create a worktree at HEAD and run there: {apply_cmd}"
+                ));
+            }
+            self.notice(&notice);
+        }
+        if let Some(delete_cmd) = recovery.delete_ref_command() {
+            self.notice(&format!(
+                "After recovering, delete the backup ref ({delete_cmd}) and directory: {}",
+                backup.dir.display()
+            ));
+        } else {
+            self.notice(&format!(
+                "After recovering, delete the backup directory: {}",
+                backup.dir.display()
             ));
         }
-        self.notice(&notice);
     }
 
     /// Task output goes to stderr after a failure and to stdout otherwise, even with `--quiet`.

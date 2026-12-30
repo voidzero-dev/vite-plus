@@ -304,7 +304,11 @@ impl CommandResolver for JsRulesResolver {
                     files: matched.iter().map(|file| self.function_argument(file)).collect(),
                     max_arg_length: u32::try_from(ctx.max_arg_length).unwrap_or(u32::MAX),
                 };
-                call_js(&self.resolve_rule, request).map_err(ResolveError::Custom)?
+                match call_js(&self.resolve_rule, request, ctx.cancel) {
+                    Ok(steps) => steps,
+                    Err(_) if ctx.cancel.is_cancelled() => return Ok(Vec::new()),
+                    Err(message) => return Err(ResolveError::Custom(message)),
+                }
             } else {
                 rule.steps.clone()
             };
@@ -366,7 +370,7 @@ impl TaskCallback for JsTask {
             .map(|file| if cfg!(windows) { file.replace('\\', "/") } else { file.clone() })
             .collect();
         let request = StagedTaskRequest { id: self.id, files };
-        match call_js(&self.run_task, request) {
+        match call_js(&self.run_task, request, cancel) {
             Ok(result) => CallbackResult::new(result.success, result.output),
             Err(message) => CallbackResult::failed(message),
         }
@@ -385,15 +389,22 @@ impl Drop for WaitingGuard {
 fn call_js<T, R>(
     function: &ThreadsafeFunction<T, Promise<R>>,
     value: T,
+    cancel: &CancelToken,
 ) -> std::result::Result<R, String>
 where
     T: ToNapiValue + Send + 'static,
     R: FromNapiValue + Send + 'static,
 {
+    if cancel.is_cancelled() {
+        return Err(String::new());
+    }
     let runtime =
         tokio::runtime::Builder::new_current_thread().build().map_err(|error| error.to_string())?;
     WAITING_ON_JAVASCRIPT.fetch_add(1, Ordering::AcqRel);
     let _waiting = WaitingGuard;
+    if cancel.is_cancelled() {
+        return Err(String::new());
+    }
     runtime.block_on(async {
         let promise = function.call_async(Ok(value)).await.map_err(|error| error.reason.clone())?;
         promise.await.map_err(|error| error.reason.clone())
