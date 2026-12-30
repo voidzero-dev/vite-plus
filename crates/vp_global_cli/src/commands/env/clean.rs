@@ -9,7 +9,7 @@ use vp_shared::output;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
-    config,
+    config, ensure_managed_command_allowed,
     lifecycle::npm_packages_in,
     list::{
         list_installed_versions, merged_package_manager_versions, package_manager_version_dirs,
@@ -22,6 +22,7 @@ use crate::{error::Error, js_executor::JsExecutor};
 
 /// Execute the clean command.
 pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitStatus, Error> {
+    ensure_managed_command_allowed("vp env clean")?;
     let scope = EnvScope::parse(scope.as_deref())?;
     let config = vp_shared::EnvConfig::get();
     let data_dir = &config.dirs.data;
@@ -361,6 +362,7 @@ mod tests {
                 (env_vars::VP_NODE_DIST_MIRROR, Some(server.base_url().into())),
                 // The variable takes precedence over `.node-version`.
                 (env_vars::VP_NODE_VERSION, None),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |config| async move {
                 config::save_config(&config::Config {
@@ -412,6 +414,7 @@ mod tests {
                 (env_vars::VP_NODE_DIST_MIRROR, Some(server.base_url().into())),
                 (env_vars::VP_NODE_VERSION, None),
                 ("PATH", Some(system.as_path().as_os_str().to_os_string())),
+                (env_vars::VP_ENV_FORBIDDEN, None),
             ],
             |env| async move {
                 PackageMetadata::new(

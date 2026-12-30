@@ -11,6 +11,7 @@ use super::{
     config::{
         SYSTEM_DEFAULT, ShimMode, get_config_path, is_system_default, load_config, save_config,
     },
+    ensure_managed_command_allowed,
     spec::{EnvScope, EnvSpecs},
 };
 use crate::error::Error;
@@ -57,6 +58,10 @@ pub async fn execute(
     }
 
     let specs = EnvSpecs::parse(&values)?;
+    // The default `system` selects no managed version.
+    if specs.package_manager.is_some() || !specs.node.as_deref().is_some_and(is_system_default) {
+        ensure_managed_command_allowed("vp env default <version>")?;
+    }
     let mut config = load_config().await?;
     let mut updates = Vec::new();
     let mut node_install = None;
@@ -175,9 +180,12 @@ async fn show_default(cwd: &AbsolutePath, scope: EnvScope) -> Result<ExitStatus,
                         "No default Node.js version configured."
                     )),
                 }
-                vp_shared::output::print_stdout_line(format_args!(
-                    "  Run 'vp env default <version>' to set a default."
-                ));
+                // VP_ENV_FORBIDDEN=1 rejects `vp env default <version>`.
+                if !vp_shared::EnvConfig::get().env_forbidden {
+                    vp_shared::output::print_stdout_line(format_args!(
+                        "  Run 'vp env default <version>' to set a default."
+                    ));
+                }
             }
         }
     }
