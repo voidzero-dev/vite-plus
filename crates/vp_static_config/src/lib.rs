@@ -188,8 +188,19 @@ pub fn resolve_static_config_entries(
     path: &[&str],
     field: &str,
 ) -> FxHashMap<Box<str>, FieldValue> {
-    let Some(config_path) = resolve_config_path(dir) else { return FxHashMap::default() };
-    read_config(&config_path, |config| config.entries(path, field)).unwrap_or_default()
+    resolve_config_path(dir)
+        .map(|config_path| read_static_config_entries(&config_path, path, field))
+        .unwrap_or_default()
+}
+
+/// Like [`resolve_static_config_entries`], but for exactly this file.
+#[must_use]
+pub fn read_static_config_entries(
+    config_path: &AbsolutePath,
+    path: &[&str],
+    field: &str,
+) -> FxHashMap<Box<str>, FieldValue> {
+    read_config(config_path, |config| config.entries(path, field)).unwrap_or_default()
 }
 
 struct ConfigObject<'a> {

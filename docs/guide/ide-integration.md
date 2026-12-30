@@ -46,6 +46,14 @@ If `vp` is on your PATH and you want the VS Code NPM Scripts panel to use `vp ru
 }
 ```
 
+While a command such as `vp dev` or `vp run` is active, Vite+ sets the terminal title to the package name and the command, for example `my-app - vp dev`. VS Code names its terminal tabs after the running process by default. To show the title there, change this setting:
+
+```json [.vscode/settings.json]
+{
+  "terminal.integrated.tabs.title": "${sequence}"
+}
+```
+
 ## Zed
 
 For the best Zed experience with Vite+, install the [oxc-zed](https://github.com/oxc-project/oxc-zed) extension from the Zed extensions marketplace. It provides formatting and linting via `vp check`.

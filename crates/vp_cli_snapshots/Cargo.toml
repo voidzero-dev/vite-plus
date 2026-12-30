@@ -20,7 +20,7 @@ serde_json = { workspace = true }
 vt_pty_terminal_test_client = { workspace = true, features = ["testing"] }
 
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["fs", "poll", "socket"] }
+nix = { workspace = true, features = ["fs", "poll", "signal", "socket", "term"] }
 
 [dev-dependencies]
 cow-utils = { workspace = true }

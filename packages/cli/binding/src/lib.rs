@@ -25,6 +25,7 @@ mod oxc_node;
 mod check;
 mod cli;
 mod exec;
+mod terminal_title;
 // These modules export NAPI functions only called from JavaScript at runtime.
 // allow(dead_code) suppresses warnings in the test target which doesn't link NAPI.
 #[allow(dead_code)]
@@ -420,6 +421,28 @@ pub fn vite_plus_header() -> String {
 #[napi]
 pub fn should_print_vite_plus_header() -> bool {
     vp_shared::header::should_print_header()
+}
+
+/// Show the project of `directory` and `vp <args>` in the terminal title. Returns whether the
+/// title changed.
+#[napi]
+#[must_use]
+pub fn set_terminal_title(directory: String, args: Vec<String>) -> bool {
+    vt_path::AbsolutePathBuf::new(directory.into())
+        .is_some_and(|directory| terminal_title::set(&directory, &args))
+}
+
+/// Give the terminal the title back that it had before `setTerminalTitle` changed it.
+#[napi]
+pub fn restore_terminal_title() {
+    vp_shared::terminal_title::restore();
+}
+
+/// Restore the terminal title when `signal` ("SIGINT" or "SIGTERM") ends the process, too. Call
+/// this only while nothing listens for the signal, because this replaces the handler of Node.js.
+#[napi]
+pub fn restore_terminal_title_on_signal(signal: String) {
+    vp_shared::terminal_title::restore_on_signal(&signal);
 }
 
 /// Whether a tip after `vp <command> <args>` can print. The rules for all optional
