@@ -28,7 +28,6 @@ import {
   ensurePnpmWorkspacePackages,
   findYarnWorkspaceHoisting,
   dropDefaultTsdownConfigFlags,
-  workspacePackagesNeedTsdown,
   getWorkspaceProjectPaths,
   hasDirectVitePlusInstallEntry,
   hasOwnWebdriverioDependency,
@@ -773,8 +772,6 @@ export function rewriteMonorepoProject(
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
       projectPath,
       keptTools: retainedImportDependencies.keptTools,
-      keepTsdown:
-        projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext),
     });
     if (counts) {
       updateInstalledPackageCounts(counts, pkg, 1);

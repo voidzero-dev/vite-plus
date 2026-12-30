@@ -2320,6 +2320,25 @@ printf '#!/bin/sh\n' > "$package/cli"
                 assert!(BinConfig::load_sync("tool").unwrap().is_some());
                 launcher.wait().unwrap();
 
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+                let addon = package.join("binding.node");
+                std::fs::write(&addon, "addon").unwrap();
+                // Both an exclusive handle and one sharing reads and writes block deletion.
+                for share in [0, FILE_SHARE_READ | FILE_SHARE_WRITE] {
+                    let _handle = std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(share)
+                        .open(&addon)
+                        .unwrap();
+                    let error = uninstall("test-package", false).await.unwrap_err();
+                    assert!(error.to_string().contains("binding.node is in use"), "{error}");
+                    assert!(marker.as_path().exists());
+                    assert!(shim.as_path().exists());
+                    assert!(BinConfig::load_sync("tool").unwrap().is_some());
+                    assert!(PackageMetadata::load("test-package").await.unwrap().is_some());
+                }
+
                 uninstall("test-package", false).await.unwrap();
                 assert!(!dir.as_path().exists());
                 assert!(!shim.as_path().exists());
