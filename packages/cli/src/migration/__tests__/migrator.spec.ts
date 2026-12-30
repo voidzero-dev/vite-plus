@@ -5509,7 +5509,6 @@ describe('ensureVitePlusBootstrap', () => {
       ['devDependencies', 'vite'],
       'npm:@voidzero-dev/vite-plus-core@latest',
     );
-    // A published package needs its `vitest` dependency at runtime.
     expect(fixtureObject(pkg, 'dependencies').vitest).toBe(VITEST_VERSION);
   });
 

@@ -2419,15 +2419,13 @@ impl PackageRewriteContext {
         file_path: &Path,
     ) -> SkipPackages {
         let mut skip_packages = self.skip_packages;
-        // Migration adds options to a Vite config that only the `defineConfig` of `vite-plus`
-        // accepts.
-        if file_path.file_stem().is_some_and(|name| name == "vite.config") {
-            skip_packages.skip_vitest = false;
-        }
         if !import_rule.is_enabled_for(root, file_path) {
             skip_packages.skip_vite = true;
             skip_packages.skip_vitest = true;
             skip_packages.skip_oxlint = true;
+        } else if file_path.file_stem().is_some_and(|name| name == "vite.config") {
+            // Migration adds options that only the `defineConfig` of `vite-plus` accepts.
+            skip_packages.skip_vitest = false;
         }
         skip_packages
     }
