@@ -1079,10 +1079,39 @@ function vitePlusVitestCachePathsPlugin(): PluginOption {
   } as PluginOption;
 }
 
+/** The build writes this file next to the bundle of this module. */
+const testWorkerPreload = fileURLToPath(new URL('./test-worker-preload.cjs', import.meta.url));
+
+/**
+ * Let the test workers reuse compiled JavaScript, see `test-worker-preload.ts`.
+ * It also helps a run that starts without a cache, such as on CI, when there are
+ * several test files for each parallel worker: later workers read what the first
+ * ones wrote. With about one file for each, or with `isolate: false`, such a run
+ * gets slower. Only on Linux, because on macOS and Windows the file operations for
+ * one cache file per module can cost more than the compilation. Not under Yarn
+ * PnP, where Vitest also leaves out its own `--require`.
+ */
+function vitePlusTestCompileCachePlugin(): PluginOption {
+  return {
+    name: 'vite-plus:test-compile-cache',
+    apply: applyToVitest,
+    configureVitest({ project }: { project: { config: { execArgv: Array<string> } } }) {
+      const { config } = project;
+      if (
+        process.platform === 'linux' &&
+        !process.versions.pnp &&
+        !config.execArgv.includes(testWorkerPreload)
+      ) {
+        config.execArgv = [...config.execArgv, '--require', testWorkerPreload];
+      }
+    },
+  };
+}
+
 /**
  * Inject the vitest resolver plugin, the auto-inline matcher plugin, the
- * coverage version guard, and the cache-paths plugin into a single inline
- * project config. Used both for
+ * coverage version guard, the cache-paths plugin, and the compile cache plugin
+ * into a single inline project config. Used both for
  * root configs and for object-shaped entries inside `test.projects`.
  *
  * The shapes overlap (both have an optional top-level `plugins` array and
@@ -1096,6 +1125,7 @@ const VITE_PLUS_TEST_PLUGIN_NAMES: ReadonlySet<string> = new Set([
   'vite-plus:auto-inline-matcher-deps',
   'vite-plus:coverage-version-guard',
   'vite-plus:vitest-cache-paths',
+  'vite-plus:test-compile-cache',
 ]);
 
 function withoutVitePlusTestPlugins(plugin: PluginOption): PluginOption {
@@ -1126,6 +1156,7 @@ function injectPluginIntoInlineConfig<
       vitePlusAutoInlineMatcherPlugin(),
       vitePlusCoverageVersionGuardPlugin(),
       vitePlusVitestCachePathsPlugin(),
+      vitePlusTestCompileCachePlugin(),
       ...(config.plugins ?? []).filter(keepUserPlugin).map(withoutVitePlusTestPlugins),
     ],
   };

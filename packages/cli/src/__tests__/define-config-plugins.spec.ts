@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import type {
   ignoreInput as ignoreInputImplementation,
@@ -34,6 +35,7 @@ vi.mock('@voidzero-dev/vite-task-client', () => taskClientMocks);
 const RESOLVER_PLUGIN_NAME = 'vite-plus:vitest-resolver';
 const COVERAGE_GUARD_PLUGIN_NAME = 'vite-plus:coverage-version-guard';
 const CACHE_PATHS_PLUGIN_NAME = 'vite-plus:vitest-cache-paths';
+const COMPILE_CACHE_PLUGIN_NAME = 'vite-plus:test-compile-cache';
 
 function pluginName(p: unknown): string | undefined {
   if (p && typeof p === 'object' && 'name' in p && typeof p.name === 'string') {
@@ -55,7 +57,8 @@ describe('defineConfig project plugin injection', () => {
     expect(pluginName(result.plugins![1])).toBe(AUTO_INLINE_PLUGIN_NAME);
     expect(pluginName(result.plugins![2])).toBe(COVERAGE_GUARD_PLUGIN_NAME);
     expect(pluginName(result.plugins![3])).toBe(CACHE_PATHS_PLUGIN_NAME);
-    expect(pluginName(result.plugins![4])).toBe('user-existing-root-plugin');
+    expect(pluginName(result.plugins![4])).toBe(COMPILE_CACHE_PLUGIN_NAME);
+    expect(pluginName(result.plugins![5])).toBe('user-existing-root-plugin');
     expect(result.plugins![0]).toHaveProperty('enforce', 'pre');
     expect(result.plugins![1]).toHaveProperty('enforce', 'pre');
   });
@@ -105,6 +108,7 @@ describe('defineConfig project plugin injection', () => {
             AUTO_INLINE_PLUGIN_NAME,
             COVERAGE_GUARD_PLUGIN_NAME,
             CACHE_PATHS_PLUGIN_NAME,
+            COMPILE_CACHE_PLUGIN_NAME,
           ]);
         }
       } finally {
@@ -134,9 +138,10 @@ describe('defineConfig project plugin injection', () => {
     expect(pluginName(project.plugins[1])).toBe(AUTO_INLINE_PLUGIN_NAME);
     expect(pluginName(project.plugins[2])).toBe(COVERAGE_GUARD_PLUGIN_NAME);
     expect(pluginName(project.plugins[3])).toBe(CACHE_PATHS_PLUGIN_NAME);
-    expect(pluginName(project.plugins[4])).toBe('user-unit-project-plugin');
+    expect(pluginName(project.plugins[4])).toBe(COMPILE_CACHE_PLUGIN_NAME);
+    expect(pluginName(project.plugins[5])).toBe('user-unit-project-plugin');
     // Sanity: the existing plugin reference is preserved (clone shallow-copies the array).
-    expect(project.plugins[4]).toBe(existing);
+    expect(project.plugins[5]).toBe(existing);
   });
 
   it('injects plugins into the return value of a function-shaped project entry', async () => {
@@ -163,7 +168,8 @@ describe('defineConfig project plugin injection', () => {
     expect(pluginName(resolved.plugins[1])).toBe(AUTO_INLINE_PLUGIN_NAME);
     expect(pluginName(resolved.plugins[2])).toBe(COVERAGE_GUARD_PLUGIN_NAME);
     expect(pluginName(resolved.plugins[3])).toBe(CACHE_PATHS_PLUGIN_NAME);
-    expect(pluginName(resolved.plugins[4])).toBe('user-fn-project-plugin');
+    expect(pluginName(resolved.plugins[4])).toBe(COMPILE_CACHE_PLUGIN_NAME);
+    expect(pluginName(resolved.plugins[5])).toBe('user-fn-project-plugin');
   });
 
   it('passes string-glob project entries through unchanged', () => {
@@ -191,11 +197,12 @@ describe('defineConfig project plugin injection', () => {
     const project = result.test!.projects![0];
     assert(project && typeof project === 'object' && 'plugins' in project && project.plugins);
     expect(project.test?.name).toBe('no-plugins');
-    expect(project.plugins).toHaveLength(4);
+    expect(project.plugins).toHaveLength(5);
     expect(pluginName(project.plugins[0])).toBe(RESOLVER_PLUGIN_NAME);
     expect(pluginName(project.plugins[1])).toBe(AUTO_INLINE_PLUGIN_NAME);
     expect(pluginName(project.plugins[2])).toBe(COVERAGE_GUARD_PLUGIN_NAME);
     expect(pluginName(project.plugins[3])).toBe(CACHE_PATHS_PLUGIN_NAME);
+    expect(pluginName(project.plugins[4])).toBe(COMPILE_CACHE_PLUGIN_NAME);
   });
 
   it.each([undefined, true])('inherits root plugins with extends %s', (extendsRoot) => {
@@ -229,6 +236,7 @@ describe('defineConfig project plugin injection', () => {
       AUTO_INLINE_PLUGIN_NAME,
       COVERAGE_GUARD_PLUGIN_NAME,
       CACHE_PATHS_PLUGIN_NAME,
+      COMPILE_CACHE_PLUGIN_NAME,
     ]);
   });
 
@@ -239,6 +247,7 @@ describe('defineConfig project plugin injection', () => {
       AUTO_INLINE_PLUGIN_NAME,
       COVERAGE_GUARD_PLUGIN_NAME,
       CACHE_PATHS_PLUGIN_NAME,
+      COMPILE_CACHE_PLUGIN_NAME,
       'user',
     ]);
   });
@@ -250,7 +259,7 @@ describe('defineConfig project plugin injection', () => {
       _vikeVitePluginOptions: {},
     });
     const config = defineConfig({ plugins: [vikePlugin] });
-    expect(config.plugins![4]).toBe(vikePlugin);
+    expect(config.plugins![5]).toBe(vikePlugin);
   });
 
   it('injects nested independent projects in referenced defineProject configs', () => {
@@ -259,9 +268,9 @@ describe('defineConfig project plugin injection', () => {
         projects: [{ extends: false, test: { name: 'child' } }, { test: { name: 'inherited' } }],
       },
     });
-    expect(config.plugins).toHaveLength(4);
+    expect(config.plugins).toHaveLength(5);
     const [independent, inherited] = config.test!.projects!;
-    expect(independent).toHaveProperty('plugins.length', 4);
+    expect(independent).toHaveProperty('plugins.length', 5);
     expect(inherited).not.toHaveProperty('plugins');
   });
 });
@@ -741,5 +750,34 @@ describe('defineConfig coverage version guard plugin', () => {
     const afterFirst = vitest.enableCoverage;
     guard.configureVitest({ vitest });
     expect(vitest.enableCoverage).toBe(afterFirst);
+  });
+});
+
+describe('defineConfig test compile cache plugin', () => {
+  it('adds the preload after the configured arguments, only on Linux', async () => {
+    const vitest = await createVitest(
+      { config: false, watch: false },
+      defineConfig({
+        test: {
+          execArgv: ['--expose-gc'],
+          projects: [
+            { test: { name: 'inherited' } },
+            { extends: false, test: { name: 'independent' } },
+          ],
+        },
+      }),
+    );
+    const preload =
+      process.platform === 'linux'
+        ? ['--require', fileURLToPath(new URL('../test-worker-preload.cjs', import.meta.url))]
+        : [];
+    try {
+      expect(vitest.projects.map(({ name, config }) => [name, config.execArgv])).toEqual([
+        ['inherited', ['--expose-gc', ...preload]],
+        ['independent', preload],
+      ]);
+    } finally {
+      await vitest.close();
+    }
   });
 });
