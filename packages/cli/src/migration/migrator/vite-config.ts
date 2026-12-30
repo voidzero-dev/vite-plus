@@ -6861,6 +6861,21 @@ function isConfigProperty(editor: SourceEditor, property: Node): boolean {
 }
 
 /**
+ * Whether consumers of the package can load the file. They do not get `vite-plus`. Node.js does
+ * not load TypeScript from `node_modules`, so a TypeScript file does not count.
+ */
+function publishesFile(projectPath: string, filename: string): boolean {
+  if (!filename.endsWith('js')) {
+    return false;
+  }
+  const pkg: JsonObject | undefined = readPackageJsonIfExists(
+    path.join(projectPath, 'package.json'),
+  );
+  const entries = JSON.stringify([pkg?.main, pkg?.exports]);
+  return [`"${filename}"`, `"./${filename}"`].some((entry) => entries.includes(entry));
+}
+
+/**
  * Wrap safe inline Vite plugin arrays with lazyPlugins so check/lint/fmt do not
  * eagerly execute plugin factories while loading vite.config.ts.
  */
@@ -6870,7 +6885,7 @@ export function wrapLazyPluginsInViteConfig(
   report?: MigrationReport,
 ): void {
   const configs = detectConfigs(projectPath);
-  if (!configs.viteConfig) {
+  if (!configs.viteConfig || publishesFile(projectPath, configs.viteConfig)) {
     return;
   }
 
