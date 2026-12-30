@@ -98,7 +98,7 @@ for (const { label, license, sourceUrl, texts } of listLinkedCrates(packages, ta
   }
 }
 
-for (const { label, version, license, sourceUrl } of listComponents(packages, target)) {
+for (const { label, version, license, sourceUrl } of listComponents(target)) {
   lines.push(`- ${version ? `${label} ${version}` : label} (${license}) ${sourceUrl}`);
   addNotice(label, license, sourceUrl);
 }

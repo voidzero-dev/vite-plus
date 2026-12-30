@@ -99,7 +99,7 @@ export function findNotice(
   };
 }
 
-export function listComponents(packages: Array<string>, target: string): Array<Component> {
+export function listComponents(target: string): Array<Component> {
   const rustVersion = run('rustc', ['--version']).split(' ')[1];
   const components: Array<Component> = [
     {
@@ -115,21 +115,6 @@ export function listComponents(packages: Array<string>, target: string): Array<C
       license: 'MIT',
       sourceUrl: 'https://musl.libc.org',
     });
-  }
-  // The binding embeds these executables, which the build script of fspy downloads.
-  if (target.endsWith('-apple-darwin') && packages.includes('vite-plus-cli')) {
-    components.push(
-      {
-        label: 'uutils coreutils',
-        license: 'MIT',
-        sourceUrl: 'https://github.com/uutils/coreutils',
-      },
-      {
-        label: 'Oils for Unix',
-        license: 'Apache-2.0',
-        sourceUrl: 'https://github.com/oils-for-unix/oils',
-      },
-    );
   }
   return components;
 }
