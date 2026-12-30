@@ -17,6 +17,7 @@ use crate::{
     ImportRuleConfig, ast_grep,
     file_walker::{self, ImportingFile, ImportingFiles},
     import_merge, pack_config,
+    vite_config::has_config_key,
 };
 
 /// ast-grep rules for rewriting vite imports and declare module statements
@@ -2404,6 +2405,8 @@ struct SkipPackages {
 struct PackageRewriteContext {
     skip_packages: SkipPackages,
     uses_nuxt_test_utils: bool,
+    /// Consumers of the package can load its Vite config without `vite-plus`.
+    publishes_vite_config: bool,
     /// The package has its own dependencies, and migration does not edit them.
     installed_separately: bool,
     inherits_fixed_extension: bool,
@@ -2423,12 +2426,22 @@ impl PackageRewriteContext {
             skip_packages.skip_vite = true;
             skip_packages.skip_vitest = true;
             skip_packages.skip_oxlint = true;
-        } else if file_path.file_stem().is_some_and(|name| name == "vite.config") {
-            // Migration adds options that only the `defineConfig` of `vite-plus` accepts.
+        } else if !self.publishes_vite_config && has_vite_plus_options(file_path) {
             skip_packages.skip_vitest = false;
         }
         skip_packages
     }
+}
+
+/// Whether a file is a Vite config with an option that migration adds. Only the `defineConfig`
+/// of `vite-plus` accepts these options.
+fn has_vite_plus_options(file_path: &Path) -> bool {
+    file_path.file_stem().is_some_and(|name| name == "vite.config")
+        && std::fs::read_to_string(file_path).is_ok_and(|content| {
+            ["fmt", "lint", "pack", "staged"]
+                .iter()
+                .any(|key| has_config_key(&content, key).unwrap_or(false))
+        })
 }
 
 /// Options controlling directory-wide import rewriting.
@@ -2966,6 +2979,9 @@ fn get_package_rewrite_context(package_json_path: &Path, covered: bool) -> Packa
         uses_nuxt_test_utils: ["dependencies", "devDependencies", "optionalDependencies"]
             .into_iter()
             .any(|key| has_package(key, "@nuxt/test-utils")),
+        publishes_vite_config: ["main", "exports"].into_iter().any(|key| {
+            pkg.get(key).is_some_and(|entry| entry.to_string().contains("vite.config."))
+        }),
         installed_separately: !covered
             && ["dependencies", "devDependencies"]
                 .into_iter()
@@ -6331,30 +6347,46 @@ export default defineConfig({});"#
     }
 
     #[test]
-    fn rewrites_vitest_in_the_vite_config_of_a_package_that_keeps_it() {
-        let config = "import { defineConfig } from 'vitest/config';\n";
-        let source = "import { expect } from 'vitest';\n";
-        for (field, enabled) in
-            [("dependencies", true), ("peerDependencies", true), ("dependencies", false)]
-        {
+    fn rewrites_vitest_only_in_a_local_vite_config_with_vite_plus_options() {
+        let runtime = r#"{ "dependencies": { "vitest": "^4.0.0" } }"#;
+        let peer = r#"{ "peerDependencies": { "vitest": "^4.0.0" } }"#;
+        let main = r#"{ "main": "vite.config.ts", "peerDependencies": { "vitest": "^4.0.0" } }"#;
+        let exports = r#"{
+            "exports": { ".": { "import": "./vite.config.ts" } },
+            "peerDependencies": { "vitest": "^4.0.0" }
+        }"#;
+        for (manifest, options, rule_enabled, rewrites) in [
+            (runtime, "{ fmt: {} }", true, true),
+            (peer, "{ lint: {} }", true, true),
+            (peer, "{ lint: {} }", false, false),
+            (peer, "{ test: {} }", true, false),
+            (main, "{ lint: {} }", true, false),
+            (exports, "{ lint: {} }", true, false),
+        ] {
             let temp = tempdir().unwrap();
-            let manifest = format!(r#"{{ "{field}": {{ "vitest": "^4.0.0" }} }}"#);
-            write_pack_fixture(temp.path(), "package.json", &manifest);
-            write_pack_fixture(temp.path(), "vite.config.ts", config);
-            write_pack_fixture(temp.path(), "vitest.config.ts", config);
+            let config = format!(
+                "import {{ defineConfig }} from 'vitest/config';\nexport default defineConfig({options});\n"
+            );
+            let source = "import { expect } from 'vitest';\n";
+            write_pack_fixture(temp.path(), "package.json", manifest);
+            write_pack_fixture(temp.path(), "vite.config.ts", &config);
+            write_pack_fixture(temp.path(), "vitest.config.ts", &config);
             write_pack_fixture(temp.path(), "src/index.ts", source);
             let import_rule = ImportRuleConfig::from_json(&format!(
-                r#"{{ "enabled": {enabled}, "overrides": [] }}"#
+                r#"{{ "enabled": {rule_enabled}, "overrides": [] }}"#
             ))
             .unwrap();
 
-            let options = RewriteImportsOptions { import_rule, ..Default::default() };
-            rewrite_imports_in_directory_with_options(temp.path(), options).unwrap();
+            let rewrite_options = RewriteImportsOptions { import_rule, ..Default::default() };
+            rewrite_imports_in_directory_with_options(temp.path(), rewrite_options).unwrap();
 
             let read = |file| std::fs::read_to_string(temp.path().join(file)).unwrap();
-            let expected =
-                if enabled { config.replace("vitest/config", "vite-plus") } else { config.into() };
-            assert_eq!(read("vite.config.ts"), expected, "{field} {enabled}");
+            let expected = if rewrites {
+                config.replace("vitest/config", "vite-plus")
+            } else {
+                config.clone()
+            };
+            assert_eq!(read("vite.config.ts"), expected, "{manifest} {options} {rule_enabled}");
             assert_eq!(read("vitest.config.ts"), config);
             assert_eq!(read("src/index.ts"), source);
         }
