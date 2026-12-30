@@ -2,13 +2,19 @@
 
 use std::{
     fs, io,
-    os::windows::{ffi::OsStrExt, fs::MetadataExt},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::Path,
     ptr,
 };
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_ACCESS_DENIED, ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, ERROR_SUCCESS},
+    Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, ERROR_SUCCESS, GENERIC_WRITE,
+    },
+    Storage::FileSystem::DELETE,
     System::RestartManager::{
         CCH_RM_SESSION_KEY, RmEndSession, RmGetList, RmRegisterResources, RmStartSession,
     },
@@ -26,9 +32,9 @@ pub(super) fn check_executable(path: &Path) -> Result<(), Error> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     }
-    // Windows denies write access to a mapped executable. Opening without
-    // create or truncate probes the image without changing its contents.
-    let busy = match fs::OpenOptions::new().write(true).open(path) {
+    // Mapped images deny writes. Other handles can share writes but deny deletion.
+    // Request both rights without modifying the file or marking it for deletion.
+    let busy = match fs::OpenOptions::new().access_mode(GENERIC_WRITE | DELETE).open(path) {
         Ok(_) => return Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed()) => Ok(true),
