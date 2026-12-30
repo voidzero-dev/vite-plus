@@ -27,6 +27,8 @@ Put native arguments after `--` to pass them through without translation:
 vp install -- --registry=https://registry.npmjs.org
 ```
 
+Commands with `-g` do not accept native arguments, because Vite+ manages [global packages](./global-packages) itself.
+
 ## Core Commands
 
 - [install](./install)
