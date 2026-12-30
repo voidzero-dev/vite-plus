@@ -13,6 +13,8 @@ pub(crate) struct ResolvedCommand {
     pub(crate) args: Vec<String>,
     pub(crate) env: BTreeMap<String, String>,
     pub(crate) pre_run: Vec<PreRunAction>,
+    /// Pass the npm workspace root as `--prefix` when run from another directory.
+    pub(crate) npm_workspace_prefix: bool,
 }
 
 impl ResolvedCommand {
@@ -26,7 +28,7 @@ impl ResolvedCommand {
             // `npm exec -- <spec>` runs `<spec>` as a bin of that package instead.
             env.insert("npm_config_package".to_string(), String::new());
         }
-        Self { program, args: Vec::new(), env, pre_run: Vec::new() }
+        Self { program, args: Vec::new(), env, pre_run: Vec::new(), npm_workspace_prefix: false }
     }
 }
 
@@ -99,6 +101,15 @@ impl CommandBuilder {
 
     pub(crate) fn create_dir(&mut self, path: impl ToString) -> &mut Self {
         self.command.pre_run.push(PreRunAction::CreateDir { path: path.to_string() });
+        self
+    }
+
+    /// Stops npm from selecting the current workspace member when `-w` or `-r` selects the packages.
+    ///
+    /// `--include-workspace-root` only adds the root to that member, and `--workspaces` doesn't
+    /// widen it. An explicit `--workspace` already replaces it.
+    pub(crate) fn npm_workspace_prefix(&mut self, condition: bool) -> &mut Self {
+        self.command.npm_workspace_prefix = condition;
         self
     }
 

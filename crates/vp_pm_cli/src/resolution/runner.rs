@@ -1,6 +1,7 @@
-use std::{collections::HashMap, process::ExitStatus};
+use std::{collections::HashMap, ffi::OsStr, process::ExitStatus};
 
-use vt_path::AbsolutePath;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
+use vt_workspace::{WorkspaceFile, find_workspace_root};
 
 use crate::{
     Error,
@@ -27,11 +28,66 @@ pub(crate) async fn run_resolution(
 }
 
 async fn run_command(cwd: &AbsolutePath, command: ResolvedCommand) -> Result<ExitStatus, Error> {
-    let ResolvedCommand { program, args, env, pre_run } = command;
+    let ResolvedCommand { program, mut args, env, pre_run, npm_workspace_prefix } = command;
     run_pre_run_actions(cwd, pre_run).await?;
 
     let env = env.into_iter().collect::<HashMap<_, _>>();
+    // npm looks for its global config under `--prefix`, so pass the real path too. The lookup fails
+    // when the user's npm config selects a workspace, and npm then doesn't need the prefix.
+    if npm_workspace_prefix
+        && let Some(root) = find_npm_workspace_root(cwd)?
+        && let Some(global_config) = npm_global_config(&program, &env, cwd).await
+    {
+        // Keep the values separate: on Windows, PowerShell splits `--prefix=C:\repo` at the colon.
+        args.splice(
+            0..0,
+            [
+                "--prefix".to_string(),
+                root.as_path().display().to_string(),
+                "--globalconfig".to_string(),
+                global_config,
+            ],
+        );
+    }
     Ok(vp_command::run_command(&program, args, &env, cwd).await?)
+}
+
+/// Returns the npm workspace root when `cwd` is inside one of its members.
+fn find_npm_workspace_root(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf>, Error> {
+    match find_workspace_root(cwd) {
+        Ok((root, _)) if matches!(root.workspace_file, WorkspaceFile::NpmWorkspaceJson(_)) => {
+            if root.path.as_ref() == cwd {
+                return Ok(None);
+            }
+            let root = root.path.to_absolute_path_buf();
+            // `vp -C` keeps symlinks, and npm finds no workspaces when `--prefix` contains one.
+            // Windows can return a `\\?\` path here, so keep the original there.
+            let real_root = if cfg!(windows) { None } else { root.as_path().canonicalize().ok() };
+            Ok(Some(real_root.and_then(AbsolutePathBuf::new).unwrap_or(root)))
+        }
+        Ok(_) | Err(vt_workspace::Error::PackageJsonNotFound(_)) => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+async fn npm_global_config(
+    npm: &str,
+    env: &HashMap<String, String>,
+    cwd: &AbsolutePath,
+) -> Option<String> {
+    let npm = vp_command::resolve_bin(npm, env.get("PATH").map(OsStr::new), cwd).ok()?;
+    let output = tokio::process::Command::new(npm.as_path())
+        // `npm config` rejects workspaces, which npm selects by default in a member.
+        .args(["config", "get", "globalconfig", "--workspaces=false"])
+        .envs(env)
+        // User preloads can print to stdout.
+        .env_remove("NODE_OPTIONS")
+        .current_dir(cwd)
+        .output()
+        .await
+        .ok()?;
+    let path = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    (output.status.success() && !path.is_empty()).then_some(path)
 }
 
 async fn run_pre_run_actions(cwd: &AbsolutePath, actions: Vec<PreRunAction>) -> Result<(), Error> {
@@ -105,6 +161,43 @@ mod tests {
             );
             assert!(!cwd.join("output").as_path().exists());
             assert!(!cwd.join("package.tgz").as_path().exists());
+        }
+    }
+
+    #[test]
+    fn npm_workspace_root_is_found_only_from_members() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let temp_path = temp_dir.path();
+        // The temporary directory itself is behind a symlink on macOS.
+        #[cfg(unix)]
+        let temp_path = &temp_path.canonicalize().unwrap();
+        let outer = AbsolutePathBuf::new(temp_path.to_path_buf()).unwrap();
+        for (dir, package_json) in [
+            ("", r#"{"workspaces":["suite"]}"#),
+            ("suite", r#"{"workspaces":["packages/*"]}"#),
+            ("suite/packages/app", "{}"),
+            ("suite/examples/demo", "{}"),
+        ] {
+            let dir = outer.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("package.json"), package_json).unwrap();
+        }
+        let suite = outer.join("suite");
+        let find = |dir: &str| find_npm_workspace_root(&suite.join(dir)).unwrap();
+
+        assert_eq!(find("packages/app"), Some(suite.clone()));
+        std::fs::write(outer.join("pnpm-workspace.yaml"), "packages:\n  - suite\n").unwrap();
+        assert_eq!(find("packages/app"), Some(suite.clone()));
+        // npm must not edit the root for its own directory or for a package it doesn't include.
+        assert_eq!(find_npm_workspace_root(&suite).unwrap(), None);
+        assert_eq!(find("examples/demo"), None);
+
+        #[cfg(unix)]
+        {
+            let link = outer.join("link");
+            std::os::unix::fs::symlink(&suite, &link).unwrap();
+            let app = link.join("packages/app");
+            assert_eq!(find_npm_workspace_root(&app).unwrap(), Some(suite));
         }
     }
 
