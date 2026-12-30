@@ -10,3 +10,16 @@ steps = [
   { argv = ["vp", "outdated", "-g", "--compatible"], continue-on-failure = true },
   { argv = ["vp", "pm", "list", "-g", "--depth", "0"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "managed_global_rejects_native_arguments"
+vp = "global"
+comment = "Vite+ manages global packages itself, so it cannot pass arguments after `--` to a package manager."
+steps = [
+  { argv = ["vp", "install", "-g", "typescript", "--", "--ignore-scripts"], continue-on-failure = true },
+  { argv = ["vp", "add", "-g", "typescript", "--", "--ignore-scripts"], continue-on-failure = true },
+  { argv = ["vp", "remove", "-g", "typescript", "--", "--dry-run"], continue-on-failure = true },
+  { argv = ["vp", "update", "-g", "--", "--dry-run"], continue-on-failure = true },
+  { argv = ["vp", "outdated", "-g", "--", "--json"], continue-on-failure = true },
+  { argv = ["vp", "pm", "list", "-g", "--", "--json"], continue-on-failure = true },
+]

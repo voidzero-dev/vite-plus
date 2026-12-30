@@ -100,7 +100,7 @@ pub struct OutdatedArgs {
     pub(crate) concurrency: Option<usize>,
 
     /// Additional arguments to pass through to the package manager
-    #[arg(last = true, allow_hyphen_values = true)]
+    #[arg(last = true, allow_hyphen_values = true, conflicts_with = "global")]
     pub(crate) pass_through_args: Vec<String>,
 }
 
