@@ -10,7 +10,7 @@
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Add `"packageManager": "yarn@<version>"` to package.json to declare it.
+▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. To declare it, add `"packageManager": "yarn@<version>"` to package.json, or run `vp env pin yarn@<version>` with the global `vp` CLI.
 ▲ ⚠ Vite+ does not currently support Yarn Plug'n'Play (PnP).
 ◆ ✔ Switched Yarn to node-modules mode
 ◇ Migrated . to Vite+ <version>
@@ -31,6 +31,6 @@ an up-to-date project needs no yarn
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Add `"packageManager": "yarn@<version>"` to package.json to declare it.
+▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. To declare it, add `"packageManager": "yarn@<version>"` to package.json, or run `vp env pin yarn@<version>` with the global `vp` CLI.
 This project is already using Vite+! Happy coding!
 ```

@@ -7,7 +7,7 @@ Package b cannot migrate while extra.ts conflicts with its JSON config
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Add `"packageManager": "pnpm@<version>"` to package.json to declare it.
+▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. To declare it, add `"packageManager": "pnpm@<version>"` to package.json, or run `vp env pin pnpm@<version>` with the global `vp` CLI.
 ● Formatting code...
 ● Code formatted
 ◇ Migrated . to Vite+ <version>
@@ -40,7 +40,7 @@ Retry reuses previously generated modules
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Add `"packageManager": "pnpm@<version>"` to package.json to declare it.
+▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. To declare it, add `"packageManager": "pnpm@<version>"` to package.json, or run `vp env pin pnpm@<version>` with the global `vp` CLI.
 ● Formatting code...
 ● Code formatted
 ◇ Updated . to Vite+ <version>

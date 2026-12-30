@@ -44,7 +44,7 @@ Corepack runs Yarn Classic, which cannot install `catalog:`
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Add `"packageManager": "yarn@<version>"` to package.json to declare it.
+▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. To declare it, add `"packageManager": "yarn@<version>"` to package.json, or run `vp env pin yarn@<version>` with the global `vp` CLI.
 ◇ Updated . to Vite+ <version>
 • Node <version>  yarn <version>
 • Dependencies:
@@ -77,7 +77,7 @@ each Yarn release can install concrete versions
 ```
 VITE+ - The Unified Toolchain for the Web
 
-▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Add `"packageManager": "yarn@<version>"` to package.json to declare it.
+▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. To declare it, add `"packageManager": "yarn@<version>"` to package.json, or run `vp env pin yarn@<version>` with the global `vp` CLI.
 This project is already using Vite+! Happy coding!
 ```
 
