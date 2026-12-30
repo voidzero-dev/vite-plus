@@ -138,6 +138,12 @@ export const SHELL_STATE_COMMANDS: ReadonlyArray<string> = [
   'set',
   'unset',
 ];
+/** Those of them that stay in the directory. */
+export const NON_CWD_SHELL_STATE_COMMANDS: ReadonlySet<string> = new Set([
+  'export',
+  'set',
+  'unset',
+]);
 
 // Programs that run commands given as quoted arguments, and which arguments those are,
 // judged by the argument before: every one for `concurrently "tsx watch a.ts" "vp dev"`,
@@ -787,23 +793,18 @@ export function removeReplacedDevDependency(pkg: DependencyBag, name: string): b
 
 /**
  * Remove the bundled packages that Vite+ replaces, except those that preserved
- * imports need. Returns whether the package lists any of them as a
+ * imports and commands need. Returns whether the package lists any of them as a
  * devDependency, kept or not: its rewritten scripts and imports need Vite+.
  */
 export function removeBundledDevDependencies(
   pkg: DependencyBag,
   retained: ReadonlySet<string> | undefined,
-  keepTsdown: boolean,
 ): boolean {
   let declared = false;
   for (const name of REMOVE_PACKAGES) {
     declared ||= pkg.devDependencies?.[name] !== undefined;
     // A kept `catalog:` reference still resolves because `collectCatalogAdditions` keeps its entry.
-    if (
-      !retained?.has(name) &&
-      !declaresRuntimeDependency(pkg, name) &&
-      !(keepTsdown && name === 'tsdown')
-    ) {
+    if (!retained?.has(name) && !declaresRuntimeDependency(pkg, name)) {
       delete pkg.devDependencies?.[name];
     }
   }
@@ -895,6 +896,35 @@ export function isExistingDirectory(targetPath: string): boolean {
 
 export function isDynamicShellPath(value: string): boolean {
   return value.includes('$') || value.includes('`') || value.includes('%');
+}
+
+/** The directory after `cd` with these arguments, or `undefined` if they do not tell it. */
+export function resolveCdDirectory(
+  args: ReadonlyArray<string>,
+  currentCwd: string | undefined,
+): string | undefined {
+  let i = 0;
+  while (args[i] === '-L' || args[i] === '-P') {
+    i++;
+  }
+  if (args[i] === '--') {
+    i++;
+  }
+  const dirArg = args[i];
+  if (
+    dirArg === undefined ||
+    i + 1 < args.length ||
+    dirArg === '-' ||
+    dirArg.startsWith('~') ||
+    isDynamicShellPath(dirArg)
+  ) {
+    return undefined;
+  }
+  const dir = dirArg.replaceAll('\\', '/');
+  if (path.isAbsolute(dir)) {
+    return path.resolve(dir);
+  }
+  return currentCwd === undefined ? undefined : path.resolve(currentCwd, dir);
 }
 
 export function isAsciiLetter(code: number): boolean {

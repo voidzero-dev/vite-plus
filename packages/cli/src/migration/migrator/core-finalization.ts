@@ -22,6 +22,7 @@ import { hasConfigBlock } from '../config-spread.ts';
 import { detectConfigs } from '../detector.ts';
 import {
   cleanUpMergedOxcConfigs,
+  collectRemainingRuns,
   dropDeadOxlintPluginsDependency,
   findKeptOxcTools,
   getExistingOxcConfigPreserveReason,
@@ -40,6 +41,7 @@ import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, KeptOxcTools, MergedOxcConfigs } from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
+  NON_CWD_SHELL_STATE_COMMANDS,
   OXC_TOOL_NAMES,
   SHELL_STATE_COMMANDS,
   collectOxlintOwnerDirs,
@@ -48,6 +50,7 @@ import {
   readPackageJsonIfExists,
   removeReplacedDevDependency,
   rewriteScriptMap,
+  resolveCdDirectory,
   safeRealpath,
   isExistingDirectory,
   isDynamicShellPath,
@@ -268,9 +271,7 @@ function listOxcToolWords(
           return name;
         }),
       );
-      if (!NON_CWD_SHELL_STATE_COMMANDS.has(values[0])) {
-        dir = advanceScriptCwd(values, dir).nextCwd;
-      }
+      dir = advanceScriptCwd(values, dir).nextCwd;
     }
   }
   return words;
@@ -303,27 +304,6 @@ export function collectKeptScriptTools(projectPath: string, kept: KeptOxcTools):
       .flatMap((script) => listOxcToolWords(script, projectPath))
       .filter(({ name, dir = projectPath }) => kept.inDirectory(dir)?.has(name))
       .map(({ name }) => name),
-  );
-}
-
-/** Whether a script runs tsdown with a config file, which `vp pack` cannot take. */
-export function scriptsNeedTsdown(
-  pkg: DependencyBag & { scripts?: Record<string, string> },
-): boolean {
-  return Object.values(pkg.scripts ?? {}).some(
-    (script) => typeof script === 'string' && scriptHasTsdownConfigFlag(script),
-  );
-}
-
-/** Whether a workspace package has such a script. It can use the tsdown of the root. */
-export function workspacePackagesNeedTsdown(workspace: {
-  rootDir: string;
-  packages: ReadonlyArray<WorkspacePackage>;
-}): boolean {
-  return workspace.packages.some((pkg) =>
-    scriptsNeedTsdown(
-      readPackageJsonIfExists(path.join(workspace.rootDir, pkg.path, 'package.json')) ?? {},
-    ),
   );
 }
 
@@ -494,6 +474,7 @@ export function mergeWorkspaceTsdownConfigs(
         collectTsdownWorkspaceDirs(workspaceInfo),
       )
     : undefined;
+  const tsdownUsers = hasJsonTsdownConfig ? findTsdownUsers(projectPaths) : undefined;
   for (const projectPath of projectPaths) {
     const configs = detectConfigs(projectPath);
     const fullTsdownConfigPath = configs.tsdownConfig
@@ -505,7 +486,7 @@ export function mergeWorkspaceTsdownConfigs(
       (existingTsdownUsage?.targetedDirs.has(safeRealpath(projectPath)) === true ||
         existingTsdownUsage?.referencedConfigFiles.has(safeRealpath(fullTsdownConfigPath)) ===
           true ||
-        packageDirRequiresTsdown(projectPath));
+        tsdownUsers?.directories.has(projectPath) === true);
     if (
       keepJsonTsdown &&
       configs.viteConfig &&
@@ -848,50 +829,26 @@ interface SegmentCwdsResult {
   hasDirectoryChange: boolean;
 }
 
+/** Follow the `cd` of a command. Another command that can change the directory makes it unknown. */
 function advanceScriptCwd(
   values: ReadonlyArray<string>,
   currentCwd: string | undefined,
 ): ScriptCwdTransition {
   let start = 0;
+  while (start < values.length && TSDOWN_FALLBACK_PREFIX_KEYWORDS.has(values[start])) {
+    start++;
+  }
   while (start < values.length && isEnvAssignment(values[start])) {
     start++;
   }
   const command = values[start];
-  if (!command) {
+  if (!command || NON_CWD_SHELL_STATE_COMMANDS.has(command)) {
     return { nextCwd: currentCwd, changedState: false };
   }
   if (command === 'cd') {
-    const args = values.slice(start + 1);
-    let i = 0;
-    while (i < args.length) {
-      const arg = args[i];
-      if (arg === '--') {
-        i++;
-        break;
-      }
-      if (arg === '-L' || arg === '-P') {
-        i++;
-        continue;
-      }
-      break;
-    }
-    const dirArg = args[i];
-    if (
-      dirArg === undefined ||
-      i + 1 < args.length ||
-      dirArg === '-' ||
-      dirArg.startsWith('~') ||
-      isDynamicShellPath(dirArg) ||
-      currentCwd === undefined
-    ) {
-      return { nextCwd: undefined, changedState: true };
-    }
-    return {
-      nextCwd: path.resolve(currentCwd, dirArg.replaceAll('\\', '/')),
-      changedState: true,
-    };
+    return { nextCwd: resolveCdDirectory(values.slice(start + 1), currentCwd), changedState: true };
   }
-  if (SHELL_STATE_COMMANDS.includes(command)) {
+  if (SHELL_STATE_COMMANDS.includes(command) || command === 'chdir') {
     return { nextCwd: undefined, changedState: true };
   }
   return { nextCwd: currentCwd, changedState: false };
@@ -1096,75 +1053,6 @@ function containsStandaloneTsdownToken(script: string): boolean {
       continue;
     }
     return true;
-  }
-  return false;
-}
-
-function scriptHasTsdownConfigFlag(script: string): boolean {
-  if (!containsStandaloneTsdownToken(script)) {
-    return false;
-  }
-  const target = 'tsdown';
-  let searchFrom = 0;
-  while (searchFrom < script.length) {
-    const idx = script.indexOf(target, searchFrom);
-    if (idx === -1) {
-      return false;
-    }
-    searchFrom = idx + target.length;
-    const left = idx > 0 ? script[idx - 1] : undefined;
-    if (!isTsdownLeftBoundary(left)) {
-      continue;
-    }
-    let end = idx + target.length;
-    if (script.startsWith('.cmd', end) || script.startsWith('.exe', end)) {
-      end += 4;
-    }
-    const right = end < script.length ? script[end] : undefined;
-    if (!isTsdownRightBoundary(right)) {
-      continue;
-    }
-    // Scan following tokens in the same command segment up to a separator or `--`.
-    let cursor = end;
-    let quote: "'" | '"' | undefined;
-    let token = '';
-    const args: Array<string> = [];
-    const flush = () => {
-      if (token.length > 0) {
-        args.push(token);
-        token = '';
-      }
-    };
-    while (cursor < script.length) {
-      const ch = script[cursor];
-      if (quote !== undefined) {
-        if (ch === quote) {
-          quote = undefined;
-        } else {
-          token += ch;
-        }
-        cursor++;
-        continue;
-      }
-      if (ch === "'" || ch === '"') {
-        quote = ch;
-        cursor++;
-        continue;
-      }
-      if (ch === '|' || ch === '&' || ch === ';' || ch === '\n' || ch === '\r') {
-        break;
-      }
-      if (ch === ' ' || ch === '\t') {
-        flush();
-      } else {
-        token += ch;
-      }
-      cursor++;
-    }
-    flush();
-    if (hasUnsupportedTsdownConfigFlag(args)) {
-      return true;
-    }
   }
   return false;
 }
@@ -1562,7 +1450,6 @@ const TIME_VALUE_FLAGS = new Set(['-f', '--format', '-o', '--output']);
 const CAFFEINATE_VALUE_FLAGS = new Set(['-t', '-w']);
 const NICE_VALUE_FLAGS = new Set(['-n', '--adjustment']);
 const TIMEOUT_VALUE_FLAGS = new Set(['-k', '--kill-after', '-s', '--signal']);
-const NON_CWD_SHELL_STATE_COMMANDS = new Set(['export', 'set', 'unset']);
 const TSDOWN_FALLBACK_PREFIX_KEYWORDS = new Set([
   'if',
   'then',
@@ -2424,23 +2311,6 @@ function extractLintStagedCommands(
     }
   }
   return commands;
-}
-
-function packageRequiresTsdown(pkg: PackageManifestWithScripts): boolean {
-  const scriptNames = new Set(isObjectValue(pkg.scripts) ? Object.keys(pkg.scripts) : []);
-  if (isObjectValue(pkg.scripts)) {
-    for (const script of Object.values(pkg.scripts)) {
-      if (typeof script === 'string' && scriptRequiresTsdown(script, scriptNames)) {
-        return true;
-      }
-    }
-  }
-  for (const command of extractLintStagedCommands(pkg['lint-staged'])) {
-    if (scriptRequiresTsdown(command, scriptNames)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function packageDeclaresAnyTsdownDependency(pkg: DependencyBag): boolean {
@@ -3821,64 +3691,6 @@ function resolveVpExecScope(
   return baseScope;
 }
 
-function advanceTsdownScriptCwd(
-  rawValues: ReadonlyArray<string>,
-  currentCwd: string | undefined,
-): ScriptCwdTransition {
-  let start = 0;
-  while (start < rawValues.length && TSDOWN_FALLBACK_PREFIX_KEYWORDS.has(rawValues[start])) {
-    start++;
-  }
-  while (start < rawValues.length && isEnvAssignment(rawValues[start])) {
-    start++;
-  }
-  const command = rawValues[start];
-  if (!command) {
-    return { nextCwd: currentCwd, changedState: false };
-  }
-  if (command === 'cd') {
-    const args = rawValues.slice(start + 1);
-    let i = 0;
-    while (i < args.length) {
-      const arg = args[i];
-      if (arg === '--') {
-        i++;
-        break;
-      }
-      if (arg === '-L' || arg === '-P') {
-        i++;
-        continue;
-      }
-      break;
-    }
-    const dirArg = args[i];
-    if (
-      dirArg === undefined ||
-      i + 1 < args.length ||
-      dirArg === '-' ||
-      dirArg.startsWith('~') ||
-      isDynamicShellPath(dirArg)
-    ) {
-      return { nextCwd: undefined, changedState: true };
-    }
-    const normalized = dirArg.replaceAll('\\', '/');
-    if (path.isAbsolute(normalized) || path.isAbsolute(dirArg)) {
-      return { nextCwd: path.resolve(normalized), changedState: true };
-    }
-    if (currentCwd === undefined) {
-      return { nextCwd: undefined, changedState: true };
-    }
-    return { nextCwd: path.resolve(currentCwd, normalized), changedState: true };
-  }
-  if (NON_CWD_SHELL_STATE_COMMANDS.has(command)) {
-    return { nextCwd: currentCwd, changedState: false };
-  }
-  if (SHELL_STATE_COMMANDS.includes(command) || command === 'chdir') {
-    return { nextCwd: undefined, changedState: true };
-  }
-  return { nextCwd: currentCwd, changedState: false };
-}
-
 interface FallbackTsdownSegment {
   values: Array<string>;
   cwd: string | undefined;
@@ -3949,6 +3761,13 @@ function scanFallbackTsdownSegments(
     frame.tokenQuoted = false;
   };
 
+  const pushSubstitution = (frame: FallbackTsdownFrame, kind: 'cmdsub' | 'backtick') => {
+    frame.hasToken = true;
+    // The output is not known, so `cd $(dirname "$0")` leads to an unknown directory.
+    frame.currentToken += '$';
+    stack.push(createFallbackTsdownFrame(kind, effectiveFallbackFrameCwd(frame)));
+  };
+
   const finishSegment = (frame: FallbackTsdownFrame, nextSeparator: string | undefined) => {
     flushToken(frame);
     frame.skipRedirectTarget = false;
@@ -3957,7 +3776,7 @@ function scanFallbackTsdownSegments(
       const values = frame.tokens;
       frame.tokens = [];
       segments.push({ values, cwd });
-      const transition = advanceTsdownScriptCwd(values, cwd);
+      const transition = advanceScriptCwd(values, cwd);
       if (transition.changedState) {
         frame.hasDirectoryChange = true;
       }
@@ -4000,14 +3819,12 @@ function scanFallbackTsdownSegments(
         continue;
       }
       if (ch === '$' && script[i + 1] === '(') {
-        frame.hasToken = true;
-        stack.push(createFallbackTsdownFrame('cmdsub', effectiveFallbackFrameCwd(frame)));
+        pushSubstitution(frame, 'cmdsub');
         i += 2;
         continue;
       }
       if (ch === '`') {
-        frame.hasToken = true;
-        stack.push(createFallbackTsdownFrame('backtick', effectiveFallbackFrameCwd(frame)));
+        pushSubstitution(frame, 'backtick');
         i++;
         continue;
       }
@@ -4023,8 +3840,7 @@ function scanFallbackTsdownSegments(
     }
 
     if (ch === '$' && script[i + 1] === '(') {
-      frame.hasToken = true;
-      stack.push(createFallbackTsdownFrame('cmdsub', effectiveFallbackFrameCwd(frame)));
+      pushSubstitution(frame, 'cmdsub');
       i += 2;
       continue;
     }
@@ -4091,8 +3907,7 @@ function scanFallbackTsdownSegments(
         i++;
         continue;
       }
-      frame.hasToken = true;
-      stack.push(createFallbackTsdownFrame('backtick', effectiveFallbackFrameCwd(frame)));
+      pushSubstitution(frame, 'backtick');
       i++;
       continue;
     }
@@ -5023,7 +4838,7 @@ function collectTsdownTargetsFromScript(
       const segmentScope: TsdownExecScope =
         currentCwd !== undefined ? { kind: 'dirs', dirs: [currentCwd] } : unknownCwdScope;
       segmentCollectTsdownTargets(values, segmentScope, wsIndex, targets, depth);
-      const transition = advanceTsdownScriptCwd(values, currentCwd);
+      const transition = advanceScriptCwd(values, currentCwd);
       if (transition.changedState) {
         hasDirectoryChange = true;
       }
@@ -5131,6 +4946,25 @@ function buildTsdownWorkspaceIndex(
     },
     manifestsByDir,
   };
+}
+
+/**
+ * The packages with commands that run tsdown (`users`), and all packages where it can run and read
+ * a config (`directories`). The scripts must be migrated first.
+ */
+function findTsdownUsers(projectPaths: ReadonlyArray<string>) {
+  const users = new Set<string>();
+  const directories = new Set<string>();
+  const tools = new Set(['tsdown']);
+  for (const run of collectRemainingRuns(projectPaths, tools, { rewritesScripts: false })) {
+    const user = path.dirname(run.file);
+    users.add(user);
+    // An unknown name in `pnpm --filter` selects each package.
+    for (const directory of [user, ...run.packages]) {
+      directories.add(directory);
+    }
+  }
+  return { users, directories };
 }
 
 interface WorkspaceTsdownUsage {
@@ -5256,13 +5090,6 @@ function collectWorkspaceTsdownUsage(
   return { requiredDepDirs, targetedDirs, referencedConfigFiles: targets.configFiles };
 }
 
-function packageDirRequiresTsdown(projectPath: string): boolean {
-  const pkg: PackageManifestWithScripts | undefined = readPackageJsonIfExists(
-    path.join(projectPath, 'package.json'),
-  );
-  return pkg !== undefined && (packageRequiresTsdown(pkg) || scriptsNeedTsdown(pkg));
-}
-
 function rewriteTsdownPackageScripts(
   pkg: PackageManifestWithScripts,
   projectPath: string,
@@ -5374,19 +5201,13 @@ function rewriteMigratedTsdownScripts(
   return changed;
 }
 
-function finalizeMigratedTsdownDevDependency(
-  projectPath: string,
-  keepTsdownForWorkspace = false,
-): boolean {
+function finalizeMigratedTsdownDevDependency(projectPath: string): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return false;
   }
   let changed = false;
   editJsonFile<PackageManifestWithScripts>(packageJsonPath, (pkg) => {
-    if (keepTsdownForWorkspace || packageRequiresTsdown(pkg)) {
-      return undefined;
-    }
     if (removeReplacedDevDependency(pkg, 'tsdown')) {
       changed = true;
       return pkg;
@@ -5552,16 +5373,27 @@ export function finalizeExistingVitePlusFullConfigs(
         rootRealPath,
         allWorkspaceDirs,
       );
+      const tsdownUsers = findTsdownUsers(projectPaths);
+      // A package without its own tsdown runs the one of the root.
+      const usesRootTsdown = [...tsdownUsers.users].some((dir) => {
+        const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+        return !pkg || !packageDeclaresAnyTsdownDependency(pkg);
+      });
       for (const projectPath of connectedTsdownTargets) {
-        const keepForWorkspace = tsdownUsage.requiredDepDirs.has(safeRealpath(projectPath));
-        finalizeMigratedTsdownDevDependency(projectPath, keepForWorkspace);
+        if (
+          !tsdownUsage.requiredDepDirs.has(safeRealpath(projectPath)) &&
+          !tsdownUsers.users.has(projectPath) &&
+          !(usesRootTsdown && projectPath === rootDir)
+        ) {
+          finalizeMigratedTsdownDevDependency(projectPath);
+        }
       }
       for (const { projectPath, filePath } of deferredJsonTsdownConfigs) {
         const projectRealPath = safeRealpath(projectPath);
         if (
           !tsdownUsage.targetedDirs.has(projectRealPath) &&
           !tsdownUsage.referencedConfigFiles.has(safeRealpath(filePath)) &&
-          !packageDirRequiresTsdown(projectPath) &&
+          !tsdownUsers.directories.has(projectPath) &&
           !isAfterSpread(projectPath, 'pack') &&
           fs.existsSync(filePath)
         ) {
