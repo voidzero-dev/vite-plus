@@ -80,16 +80,18 @@ pub fn resolve_bin(
 }
 
 /// Resolve `bin_name` to a path and apply the Windows `.cmd` → `PowerShell`
-/// rewrite. Returns the program to spawn and the arg prefix to prepend
-/// before the user args (empty when no rewrite applies).
+/// rewrite, unless `PowerShell` would split one of `args`. Returns the program
+/// to spawn and the arg prefix to prepend before the user args (empty when no
+/// rewrite applies).
 fn resolve_program(
     bin_name: &str,
+    args: &[OsString],
     envs: &HashMap<String, String>,
     cwd: &AbsolutePath,
 ) -> Result<(AbsolutePathBuf, Vec<OsString>), Error> {
     let path_env = envs.get("PATH").map(|p| OsStr::new(p.as_str()));
     let bin_path = resolve_bin(bin_name, path_env, cwd)?;
-    Ok(match rewrite_cmd_to_powershell(&bin_path) {
+    Ok(match rewrite_cmd_to_powershell(&bin_path, args) {
         Some(rewritten) => rewritten,
         None => (bin_path, Vec::new()),
     })
@@ -248,8 +250,8 @@ where
     S: AsRef<OsStr>,
 {
     let cwd = cwd.as_ref();
-    let (program, prefix_args) = resolve_program(bin_name, envs, cwd)?;
     let args: Vec<OsString> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
+    let (program, prefix_args) = resolve_program(bin_name, &args, envs, cwd)?;
     // User args can carry tokens or one-time passwords, so log only their count.
     tracing::debug!(
         target: "vp_command::spawn",

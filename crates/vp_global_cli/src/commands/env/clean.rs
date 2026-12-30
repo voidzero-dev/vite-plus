@@ -188,18 +188,11 @@ async fn clean_package_managers(
 
 #[cfg(windows)]
 fn executable_in_use(path: &Path) -> std::io::Result<bool> {
-    // Windows denies write access to a running image. Probe without creating or
-    // truncating it: remove_dir_all can delete siblings before reaching the image.
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    match std::fs::OpenOptions::new().write(true).open(path) {
-        Ok(_) => Ok(false),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
-            output::warn(&format!("Skipping cleanup because {} is in use.", path.display()));
-            Ok(true)
-        }
-        Err(e) => Err(e),
+    let busy = crate::commands::windows_uninstall::executable_in_use(path)?;
+    if busy {
+        output::warn(&format!("Skipping cleanup because {} is in use.", path.display()));
     }
+    Ok(busy)
 }
 
 #[cfg(windows)]
@@ -266,6 +259,22 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_distinguishes_read_only_from_running() {
+        let temp = TempDir::new().unwrap();
+        let dirs = [temp.path().to_path_buf()];
+        let exe = temp.path().join("pnpm.exe");
+        let mut child = run_executable(&exe);
+        let mut permissions = std::fs::metadata(&exe).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&exe, permissions).unwrap();
+
+        assert!(package_manager_in_use(&dirs).unwrap());
+        child.wait().unwrap();
+        assert!(!package_manager_in_use(&dirs).unwrap());
     }
 
     #[cfg(windows)]
