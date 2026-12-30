@@ -102,13 +102,16 @@ describe('checkNpmPackageExists', () => {
     expect(await checkNpmPackageExists('create-vite')).toBe(true);
   });
 
-  it('strips version from unscoped package name', async () => {
+  it.each([
+    ['create-vite@latest', 'create-vite'],
+    ['x@1.0.0', 'x'],
+  ])('strips version from unscoped package name %s', async (specifier, name) => {
     const mockFetch = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response(null, { status: 200 }));
-    await checkNpmPackageExists('create-vite@latest');
+    await checkNpmPackageExists(specifier);
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://registry.npmjs.org/create-vite',
+      `https://registry.npmjs.org/${name}`,
       expect.objectContaining({ method: 'HEAD' }),
     );
   });
