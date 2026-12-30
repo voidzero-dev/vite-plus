@@ -67,7 +67,7 @@ For the full Vitest configuration reference, see the [Vitest config docs](https:
 
 ## Compile cache
 
-On Linux, the test workers use the [Node.js compile cache](https://nodejs.org/api/module.html#module-compile-cache), so they do not compile Vitest, the test environment, and your dependencies again for each test file. This needs a config that uses `defineConfig` or `defineProject` from `vite-plus`. With the `vmForks` and `vmThreads` pools, it does not cover the dependencies that your tests import.
+On Linux, the test workers use the [Node.js compile cache](https://nodejs.org/api/module.html#module-compile-cache), so they do not compile Vitest, the test environment, and your dependencies again for each test file. This needs a config that uses `defineConfig` or `defineProject` from `vite-plus`. It covers the `forks` pool, which is the default. With `vmForks`, it does not cover the dependencies that your tests import, and the `threads` and `vmThreads` pools use it only if you set `NODE_COMPILE_CACHE`.
 
 The cache is in `node-compile-cache` in the system's temporary directory, or in the directory that `NODE_COMPILE_CACHE` names. On CI, keep this directory between runs to save more time. To turn the cache off, set `NODE_DISABLE_COMPILE_CACHE=1`. Tests that measure V8 coverage themselves with `node:inspector` need this, because V8 cannot report precise coverage for cached code.
 
