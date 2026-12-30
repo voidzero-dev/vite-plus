@@ -16685,10 +16685,13 @@ export default { ...options };
     ['set NODE_ENV=production && tsdown', 'set NODE_ENV=production && vp pack'],
     ['export A=1; tsdown --minify', 'export A=1; vp pack --minify'],
     ['cd $DIR && tsdown', undefined],
-    ['(cd docs && npm run build) && tsdown', undefined],
+    // The subshell does not change the directory of the next command.
+    ['(cd docs && npm run build) && tsdown', '(cd docs && npm run build) && vp pack'],
+    ['(cd docs && tsdown)', undefined],
     ['cd $(git rev-parse --show-toplevel) && tsdown', undefined],
     ['cd "$(dirname "$0")" && tsdown', undefined],
     ['cd `git rev-parse --show-toplevel` && tsdown', undefined],
+    ['echo $(cd docs && ls) && tsdown', 'echo $(cd docs && ls) && vp pack'],
   ])('keeps the build script `%s` working', (build, expected) => {
     const devDependencies = { 'vite-plus': 'latest', tsdown: '0.22.14' };
     fs.writeFileSync(
@@ -16714,6 +16717,26 @@ export default { ...options };
     expect('tsdown' in fixtureObject(pkg.devDependencies)).toBe(!expected);
     expect(fs.existsSync(path.join(tmpDir, 'tsdown.config.json'))).toBe(!expected);
   });
+
+  it.each(['c8 tsdown > $LOG', 'concurrently "c8 tsdown > $LOG" "vp dev"'])(
+    'keeps tsdown for `%s`, which migration cannot read',
+    (build) => {
+      const devDependencies = { 'vite-plus': 'latest', tsdown: '0.22.14' };
+      writePkgAt(tmpDir, { name: 'library', scripts: { build }, devDependencies });
+      const config = path.join(tmpDir, 'tsdown.config.json');
+      fs.writeFileSync(config, '{ "minify": true }');
+
+      finalizeExistingVitePlusFullConfigs(makeWorkspaceInfo(tmpDir, PackageManager.npm), {
+        eslintMigrated: false,
+        prettierMigrated: false,
+        tsupMigrated: true,
+      });
+
+      const pkg = readJson(path.join(tmpDir, 'package.json'));
+      expect(pkg).toMatchObject({ scripts: { build }, devDependencies });
+      expect(fs.existsSync(config)).toBe(true);
+    },
+  );
 
   it('rewrites tsdown > build.log && cd dist when cd follows tsdown, and preserves repeated pnpm filters and computed ignorePatterns reads', () => {
     // Case 1: `tsdown > build.log && cd dist` has `cd` AFTER tsdown so it still rewrites cleanly.

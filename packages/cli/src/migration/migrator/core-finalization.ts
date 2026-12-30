@@ -1057,316 +1057,10 @@ function containsStandaloneTsdownToken(script: string): boolean {
   return false;
 }
 
-const FALLBACK_DIR_CHANGE_COMMANDS = new Set([
-  'cd',
-  'pushd',
-  'popd',
-  'chdir',
-  '.',
-  'source',
-  'eval',
-]);
-
-const FALLBACK_SHELL_PREFIX_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', '!']);
-
-interface FallbackScanToken {
-  value: string;
-  quoted: boolean;
-  assignmentPrefixQuoted: boolean;
-}
-
-interface FallbackScanFrame {
-  kind: 'root' | 'cmdsub' | 'backtick';
-  inDoubleQuote: boolean;
-  parenDepth: number;
-  sawDirChange: boolean;
-  tokens: Array<FallbackScanToken>;
-  currentToken: string;
-  hasToken: boolean;
-  tokenQuoted: boolean;
-  assignmentPrefixQuoted: boolean;
-  seenEquals: boolean;
-}
-
-function createFallbackScanFrame(
-  kind: 'root' | 'cmdsub' | 'backtick',
-  sawDirChange = false,
-): FallbackScanFrame {
-  return {
-    kind,
-    inDoubleQuote: false,
-    parenDepth: kind === 'cmdsub' ? 1 : 0,
-    sawDirChange,
-    tokens: [],
-    currentToken: '',
-    hasToken: false,
-    tokenQuoted: false,
-    assignmentPrefixQuoted: false,
-    seenEquals: false,
-  };
-}
-
-function flushFallbackToken(frame: FallbackScanFrame): void {
-  if (!frame.hasToken) {
-    return;
-  }
-  frame.tokens.push({
-    value: frame.currentToken,
-    quoted: frame.tokenQuoted,
-    assignmentPrefixQuoted: frame.assignmentPrefixQuoted,
-  });
-  frame.currentToken = '';
-  frame.hasToken = false;
-  frame.tokenQuoted = false;
-  frame.assignmentPrefixQuoted = false;
-  frame.seenEquals = false;
-}
-
-function segmentMayChangeDirectory(tokens: ReadonlyArray<FallbackScanToken>): boolean {
-  let idx = 0;
-  while (
-    idx < tokens.length &&
-    !tokens[idx].quoted &&
-    FALLBACK_SHELL_PREFIX_KEYWORDS.has(tokens[idx].value)
-  ) {
-    idx++;
-  }
-  while (
-    idx < tokens.length &&
-    !tokens[idx].assignmentPrefixQuoted &&
-    isEnvAssignment(tokens[idx].value)
-  ) {
-    idx++;
-  }
-  if (idx >= tokens.length) {
-    return false;
-  }
-  return FALLBACK_DIR_CHANGE_COMMANDS.has(tokens[idx].value);
-}
-
-function segmentContainsTsdown(tokens: ReadonlyArray<FallbackScanToken>): boolean {
-  return tokens.some((token) => containsStandaloneTsdownToken(token.value));
-}
-
-function finishFallbackSegment(frame: FallbackScanFrame): boolean {
-  flushFallbackToken(frame);
-  if (frame.tokens.length === 0) {
-    return false;
-  }
-  const tokens = frame.tokens;
-  frame.tokens = [];
-  if (segmentMayChangeDirectory(tokens)) {
-    frame.sawDirChange = true;
-  }
-  return frame.sawDirChange && segmentContainsTsdown(tokens);
-}
-
-function markFallbackTokenQuoted(frame: FallbackScanFrame): void {
-  frame.hasToken = true;
-  frame.tokenQuoted = true;
-  if (!frame.seenEquals) {
-    frame.assignmentPrefixQuoted = true;
-  }
-}
-
-function appendFallbackChar(frame: FallbackScanFrame, ch: string): void {
-  frame.currentToken += ch;
-  frame.hasToken = true;
-  if (ch === '=') {
-    frame.seenEquals = true;
-  }
-}
-
-function fallbackScriptMayChangeDirectory(script: string): boolean {
-  if (!containsStandaloneTsdownToken(script)) {
-    return false;
-  }
-
-  const stack: Array<FallbackScanFrame> = [createFallbackScanFrame('root')];
-  let i = 0;
-
-  while (i < script.length) {
-    const frame = stack.at(-1);
-    if (!frame) {
-      break;
-    }
-    const ch = script[i];
-
-    if (frame.inDoubleQuote) {
-      if (ch === '\\' && i + 1 < script.length) {
-        const next = script[i + 1];
-        if (next === '\n') {
-          i += 2;
-          continue;
-        }
-        if (next === '\r' && script[i + 2] === '\n') {
-          i += 3;
-          continue;
-        }
-        if (next === '"' || next === '\\' || next === '$' || next === '`') {
-          appendFallbackChar(frame, next);
-          i += 2;
-          continue;
-        }
-        appendFallbackChar(frame, '\\');
-        appendFallbackChar(frame, next);
-        i += 2;
-        continue;
-      }
-      if (ch === '$' && script[i + 1] === '(') {
-        frame.hasToken = true;
-        stack.push(createFallbackScanFrame('cmdsub', frame.sawDirChange));
-        i += 2;
-        continue;
-      }
-      if (ch === '`') {
-        frame.hasToken = true;
-        stack.push(createFallbackScanFrame('backtick', frame.sawDirChange));
-        i++;
-        continue;
-      }
-      if (ch === '"') {
-        frame.inDoubleQuote = false;
-        i++;
-        continue;
-      }
-      appendFallbackChar(frame, ch);
-      i++;
-      continue;
-    }
-
-    if (ch === ' ' || ch === '\t') {
-      flushFallbackToken(frame);
-      i++;
-      continue;
-    }
-
-    if (ch === '#' && !frame.hasToken) {
-      while (i < script.length && script[i] !== '\n' && script[i] !== '\r') {
-        i++;
-      }
-      continue;
-    }
-
-    if (ch === "'") {
-      markFallbackTokenQuoted(frame);
-      i++;
-      while (i < script.length && script[i] !== "'") {
-        appendFallbackChar(frame, script[i]);
-        i++;
-      }
-      if (i < script.length) {
-        i++;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      markFallbackTokenQuoted(frame);
-      frame.inDoubleQuote = true;
-      i++;
-      continue;
-    }
-
-    if (ch === '\\' && i + 1 < script.length) {
-      const next = script[i + 1];
-      if (next === '\n') {
-        i += 2;
-        continue;
-      }
-      if (next === '\r' && script[i + 2] === '\n') {
-        i += 3;
-        continue;
-      }
-      markFallbackTokenQuoted(frame);
-      appendFallbackChar(frame, next);
-      i += 2;
-      continue;
-    }
-
-    if (ch === '$' && script[i + 1] === '(') {
-      frame.hasToken = true;
-      stack.push(createFallbackScanFrame('cmdsub', frame.sawDirChange));
-      i += 2;
-      continue;
-    }
-
-    if (ch === '$' && script[i + 1] === '{') {
-      appendFallbackChar(frame, '$');
-      appendFallbackChar(frame, '{');
-      i += 2;
-      continue;
-    }
-
-    if (ch === '`') {
-      if (frame.kind === 'backtick') {
-        if (finishFallbackSegment(frame)) {
-          return true;
-        }
-        stack.pop();
-        i++;
-        continue;
-      }
-      frame.hasToken = true;
-      stack.push(createFallbackScanFrame('backtick', frame.sawDirChange));
-      i++;
-      continue;
-    }
-
-    if (ch === '(') {
-      if (finishFallbackSegment(frame)) {
-        return true;
-      }
-      if (frame.kind === 'cmdsub') {
-        frame.parenDepth++;
-      }
-      i++;
-      continue;
-    }
-
-    if (ch === ')') {
-      if (finishFallbackSegment(frame)) {
-        return true;
-      }
-      if (frame.kind === 'cmdsub') {
-        frame.parenDepth--;
-        if (frame.parenDepth === 0) {
-          stack.pop();
-        }
-      }
-      i++;
-      continue;
-    }
-
-    if (
-      ch === ';' ||
-      ch === '\n' ||
-      ch === '\r' ||
-      ch === '|' ||
-      ch === '&' ||
-      ((ch === '{' || ch === '}') && !frame.hasToken)
-    ) {
-      if (finishFallbackSegment(frame)) {
-        return true;
-      }
-      if ((ch === '|' && script[i + 1] === '|') || (ch === '&' && script[i + 1] === '&')) {
-        i += 2;
-      } else {
-        i++;
-      }
-      continue;
-    }
-
-    appendFallbackChar(frame, ch);
-    i++;
-  }
-
-  for (let s = stack.length - 1; s >= 0; s--) {
-    if (finishFallbackSegment(stack[s])) {
-      return true;
-    }
-  }
-  return false;
+function fallbackScriptMayChangeDirectory(script: string, projectPath: string): boolean {
+  return scanFallbackTsdownSegments(script, projectPath).some(
+    ({ values, cwd }) => cwd !== projectPath && values.some(containsStandaloneTsdownToken),
+  );
 }
 
 const PNPM_DIR_FLAGS = new Set(['-C', '--dir', '--prefix']);
@@ -1378,15 +1072,9 @@ const PNPM_OTHER_VALUE_FLAGS = new Set([
   '--loglevel',
   '--reporter',
 ]);
-const PNPM_VALUE_FLAGS = new Set([
-  ...PNPM_DIR_FLAGS,
-  ...PNPM_FILTER_FLAGS,
-  ...PNPM_OTHER_VALUE_FLAGS,
-]);
 
 const NPM_DIR_FLAGS = new Set(['-C', '--prefix']);
 const NPM_WORKSPACE_FLAGS = new Set(['-w', '--workspace']);
-const NPM_VALUE_FLAGS = new Set([...NPM_WORKSPACE_FLAGS, ...NPM_DIR_FLAGS]);
 const NPM_EXEC_OTHER_VALUE_FLAGS = new Set([
   '-p',
   '--package',
@@ -1427,7 +1115,6 @@ const CONCURRENTLY_VALUE_FLAGS = new Set([
   '--hide',
 ]);
 const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']);
-const BUN_SCOPE_VALUE_FLAGS = new Set(['--cwd', '--filter', '-F']);
 const VP_EXEC_BOOL_FLAGS = new Set([
   '--parallel',
   '--reverse',
@@ -1463,46 +1150,6 @@ const TSDOWN_FALLBACK_PREFIX_KEYWORDS = new Set([
 const EMPTY_SCRIPT_NAMES: ReadonlySet<string> = new Set();
 const MAX_TSDOWN_SCRIPT_RECURSION_DEPTH = 8;
 const MAX_STATIC_AST_STRING_LENGTH = 4096;
-
-interface BunFlagsScanResult {
-  next: number;
-  hasScopeFlag: boolean;
-}
-
-function skipBunFlags(values: ReadonlyArray<string>, startIndex: number): BunFlagsScanResult {
-  let next = startIndex;
-  let hasScopeFlag = false;
-  while (next < values.length) {
-    const arg = values[next];
-    if (arg === '--') {
-      next++;
-      break;
-    }
-    if (BUN_SCOPE_VALUE_FLAGS.has(arg)) {
-      hasScopeFlag = true;
-      next += 2;
-      continue;
-    }
-    if (BUN_VALUE_FLAGS.has(arg)) {
-      next += 2;
-      continue;
-    }
-    if (arg.startsWith('-')) {
-      if (
-        arg === '--workspaces' ||
-        arg.startsWith('--cwd=') ||
-        arg.startsWith('--filter=') ||
-        arg.startsWith('-F=')
-      ) {
-        hasScopeFlag = true;
-      }
-      next++;
-      continue;
-    }
-    break;
-  }
-  return { next, hasScopeFlag };
-}
 
 function skipWrapperFlags(
   values: ReadonlyArray<string>,
@@ -1724,572 +1371,6 @@ function parseVpExecInvocation(
     uncertain,
     commandIndex: next,
   };
-}
-
-function segmentRequiresTsdown(
-  values: ReadonlyArray<string>,
-  scriptNames: ReadonlySet<string>,
-  depth: number,
-): boolean {
-  let index = 0;
-  let effectiveScriptNames = scriptNames;
-
-  while (index < values.length) {
-    const startIndex = index;
-
-    while (index < values.length && isEnvAssignment(values[index])) {
-      index++;
-    }
-    if (index >= values.length) {
-      return false;
-    }
-
-    const token = values[index];
-    const baseName = commandBaseName(token);
-
-    if (baseName === 'cross-env-shell') {
-      index++;
-      while (index < values.length && isEnvAssignment(values[index])) {
-        index++;
-      }
-      const remaining = values.slice(index);
-      return (
-        remaining.some((cmd) => scriptRequiresTsdown(cmd, effectiveScriptNames, depth + 1)) ||
-        (remaining.length > 1 &&
-          scriptRequiresTsdown(remaining.join(' '), effectiveScriptNames, depth + 1))
-      );
-    }
-
-    if (baseName === 'cross-env') {
-      index++;
-      continue;
-    }
-
-    if (baseName === 'env') {
-      index++;
-      while (index < values.length) {
-        const arg = values[index];
-        if (arg === '--') {
-          index++;
-          break;
-        }
-        if (ENV_VALUE_FLAGS.has(arg)) {
-          if (arg === '-C' || arg === '--chdir') {
-            effectiveScriptNames = EMPTY_SCRIPT_NAMES;
-          }
-          index += 2;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          if (arg.startsWith('--chdir=')) {
-            effectiveScriptNames = EMPTY_SCRIPT_NAMES;
-          }
-          index++;
-          continue;
-        }
-        break;
-      }
-      continue;
-    }
-
-    if (baseName === 'pnpm') {
-      let next = index + 1;
-      let hasScopeFlag = false;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if (PNPM_VALUE_FLAGS.has(arg)) {
-          hasScopeFlag = true;
-          next += 2;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          if (
-            arg === '-r' ||
-            arg === '--recursive' ||
-            arg.startsWith('--filter=') ||
-            arg.startsWith('-F=') ||
-            arg.startsWith('--dir=') ||
-            arg.startsWith('-C=')
-          ) {
-            hasScopeFlag = true;
-          }
-          next++;
-          continue;
-        }
-        break;
-      }
-      const sub = values[next];
-      if (sub === undefined || sub === 'dlx' || sub === 'run' || sub === 'run-script') {
-        return false;
-      }
-      if (sub === 'exec') {
-        next++;
-        let shellMode = false;
-        while (next < values.length) {
-          const arg = values[next];
-          if (arg === '--') {
-            next++;
-            break;
-          }
-          if (arg === '-c' || arg === '--shell-mode') {
-            shellMode = true;
-            next++;
-            continue;
-          }
-          if (arg.startsWith('-')) {
-            next++;
-            continue;
-          }
-          break;
-        }
-        if (shellMode) {
-          const remaining = values.slice(next);
-          return (
-            remaining.some((cmd) => scriptRequiresTsdown(cmd, effectiveScriptNames, depth + 1)) ||
-            (remaining.length > 1 &&
-              scriptRequiresTsdown(remaining.join(' '), effectiveScriptNames, depth + 1))
-          );
-        }
-        index = next;
-        continue;
-      }
-      if (matchesCommandName(sub, 'tsdown')) {
-        return hasScopeFlag || !effectiveScriptNames.has('tsdown');
-      }
-      return false;
-    }
-
-    if (baseName === 'npm') {
-      let next = index + 1;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if (NPM_VALUE_FLAGS.has(arg)) {
-          next += 2;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          next++;
-          continue;
-        }
-        break;
-      }
-      if (values[next] !== 'exec') {
-        return false;
-      }
-      next++;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if ((arg === '-c' || arg === '--call') && next + 1 < values.length) {
-          return scriptRequiresTsdown(values[next + 1], effectiveScriptNames, depth + 1);
-        }
-        if (arg.startsWith('--call=')) {
-          return scriptRequiresTsdown(arg.slice('--call='.length), effectiveScriptNames, depth + 1);
-        }
-        if (arg === '-p' || arg === '--package' || NPM_VALUE_FLAGS.has(arg)) {
-          next += 2;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          next++;
-          continue;
-        }
-        break;
-      }
-      index = next;
-      continue;
-    }
-
-    if (baseName === 'yarn') {
-      let next = index + 1;
-      let hasScopeFlag = false;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if (arg === '--cwd') {
-          hasScopeFlag = true;
-          next += 2;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          if (arg.startsWith('--cwd=')) {
-            hasScopeFlag = true;
-          }
-          next++;
-          continue;
-        }
-        break;
-      }
-      if (values[next] === 'workspace' && next + 2 < values.length) {
-        hasScopeFlag = true;
-        next += 2;
-      } else if (values[next] === 'workspaces' && values[next + 1] === 'foreach') {
-        hasScopeFlag = true;
-        next += 2;
-        while (next < values.length) {
-          const arg = values[next];
-          if (arg === '--') {
-            next++;
-            break;
-          }
-          if (YARN_FOREACH_VALUE_FLAGS.has(arg)) {
-            next += 2;
-            continue;
-          }
-          if (arg.startsWith('-')) {
-            next++;
-            continue;
-          }
-          break;
-        }
-      }
-      const sub = values[next];
-      if (sub === undefined || sub === 'dlx') {
-        return false;
-      }
-      if (sub === 'run') {
-        next++;
-        let forceBinary = false;
-        while (next < values.length) {
-          const arg = values[next];
-          if (arg === '--') {
-            next++;
-            break;
-          }
-          if (arg === '--cwd') {
-            hasScopeFlag = true;
-            next += 2;
-            continue;
-          }
-          if (
-            arg === '-B' ||
-            arg === '--binaries-only' ||
-            arg === '-T' ||
-            arg === '--top-level' ||
-            arg === '-BT' ||
-            arg === '-TB'
-          ) {
-            forceBinary = true;
-            next++;
-            continue;
-          }
-          if (arg.startsWith('-')) {
-            if (arg.startsWith('--cwd=')) {
-              hasScopeFlag = true;
-            }
-            next++;
-            continue;
-          }
-          break;
-        }
-        const target = values[next];
-        if (target !== undefined && matchesCommandName(target, 'tsdown')) {
-          return forceBinary || hasScopeFlag || !effectiveScriptNames.has('tsdown');
-        }
-        return false;
-      }
-      if (sub === 'exec') {
-        next++;
-        if (values[next] === '--') {
-          next++;
-        }
-        index = next;
-        continue;
-      }
-      if (matchesCommandName(sub, 'tsdown')) {
-        return hasScopeFlag || !effectiveScriptNames.has('tsdown');
-      }
-      return false;
-    }
-
-    if (baseName === 'bun') {
-      const beforeSub = skipBunFlags(values, index + 1);
-      let next = beforeSub.next;
-      let hasScopeFlag = beforeSub.hasScopeFlag;
-      const sub = values[next];
-      if (sub === undefined) {
-        return false;
-      }
-      if (sub === 'run') {
-        const afterRun = skipBunFlags(values, next + 1);
-        next = afterRun.next;
-        hasScopeFlag = hasScopeFlag || afterRun.hasScopeFlag;
-        const target = values[next];
-        if (target !== undefined && matchesCommandName(target, 'tsdown')) {
-          return hasScopeFlag || !effectiveScriptNames.has('tsdown');
-        }
-        return false;
-      }
-      if (sub === 'x') {
-        next++;
-        while (values[next] === '--bun' || values[next] === '-b') {
-          next++;
-        }
-        if (values[next] === '--') {
-          next++;
-        }
-        index = next;
-        continue;
-      }
-      if (matchesCommandName(sub, 'tsdown')) {
-        return hasScopeFlag || !effectiveScriptNames.has('tsdown');
-      }
-      return false;
-    }
-
-    if (baseName === 'npx' || baseName === 'pnpx' || baseName === 'bunx') {
-      let next = index + 1;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if ((arg === '-c' || arg === '--call') && next + 1 < values.length) {
-          return scriptRequiresTsdown(values[next + 1], effectiveScriptNames, depth + 1);
-        }
-        if (arg.startsWith('--call=')) {
-          return scriptRequiresTsdown(arg.slice('--call='.length), effectiveScriptNames, depth + 1);
-        }
-        if (arg === '-p' || arg === '--package' || NPM_VALUE_FLAGS.has(arg)) {
-          next += 2;
-          continue;
-        }
-        if (arg.startsWith('-')) {
-          next++;
-          continue;
-        }
-        break;
-      }
-      index = next;
-      continue;
-    }
-
-    if (matchesCommandName(token, 'vp')) {
-      const invocation = parseVpExecInvocation(values, index + 1);
-      if (!invocation) {
-        return false;
-      }
-      if (
-        invocation.dirArgs.length > 0 ||
-        invocation.filters.length > 0 ||
-        invocation.recursive ||
-        invocation.workspaceRoot ||
-        invocation.transitive ||
-        invocation.uncertain
-      ) {
-        effectiveScriptNames = EMPTY_SCRIPT_NAMES;
-      }
-      if (invocation.shellMode) {
-        const remaining = values.slice(invocation.commandIndex);
-        return (
-          remaining.length > 0 &&
-          scriptRequiresTsdown(remaining.join(' '), effectiveScriptNames, depth + 1)
-        );
-      }
-      index = invocation.commandIndex;
-      continue;
-    }
-
-    if (baseName === 'sh' || baseName === 'bash' || baseName === 'zsh') {
-      for (let i = index + 1; i < values.length; i++) {
-        if (values[i] === '--') {
-          break;
-        }
-        if (isShellCommandFlag(values[i]) && i + 1 < values.length) {
-          return scriptRequiresTsdown(values[i + 1], effectiveScriptNames, depth + 1);
-        }
-      }
-      return false;
-    }
-
-    if (baseName === 'concurrently') {
-      for (let i = index + 1; i < values.length; i++) {
-        if (scriptRequiresTsdown(values[i], effectiveScriptNames, depth + 1)) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    if (baseName === 'nodemon') {
-      for (let i = index + 1; i < values.length; i++) {
-        const arg = values[i];
-        if ((arg === '-x' || arg === '--exec') && i + 1 < values.length) {
-          if (scriptRequiresTsdown(values[i + 1], effectiveScriptNames, depth + 1)) {
-            return true;
-          }
-          i++;
-        } else if (arg.startsWith('--exec=')) {
-          if (scriptRequiresTsdown(arg.slice('--exec='.length), effectiveScriptNames, depth + 1)) {
-            return true;
-          }
-        }
-      }
-      return false;
-    }
-
-    if (matchesCommandName(token, 'tsdown')) {
-      return true;
-    }
-
-    if (matchesCommandName(token, 'dotenv') || matchesCommandName(token, 'dotenv-cli')) {
-      const next = skipWrapperFlags(values, index + 1, DOTENV_VALUE_FLAGS);
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'command') {
-      let next = index + 1;
-      while (next < values.length) {
-        const arg = values[next];
-        if (arg === '--') {
-          next++;
-          break;
-        }
-        if (
-          arg === '-v' ||
-          arg === '-V' ||
-          arg === '-pv' ||
-          arg === '-vp' ||
-          arg === '-pV' ||
-          arg === '-Vp'
-        ) {
-          return false;
-        }
-        if (arg.startsWith('-')) {
-          next++;
-          continue;
-        }
-        break;
-      }
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'exec') {
-      const next = skipWrapperFlags(values, index + 1, EXEC_VALUE_FLAGS);
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'nohup') {
-      const next = skipWrapperFlags(values, index + 1);
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'time') {
-      const next = skipWrapperFlags(values, index + 1, TIME_VALUE_FLAGS);
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'caffeinate') {
-      const next = skipWrapperFlags(values, index + 1, CAFFEINATE_VALUE_FLAGS);
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'nice') {
-      const next = skipWrapperFlags(values, index + 1, NICE_VALUE_FLAGS);
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName === 'timeout') {
-      const durationIndex = skipWrapperFlags(values, index + 1, TIMEOUT_VALUE_FLAGS);
-      const next = durationIndex + 1;
-      if (next < values.length) {
-        index = next;
-        continue;
-      }
-      return false;
-    }
-
-    if (baseName !== 'echo' && baseName !== 'printf') {
-      const sep = values.indexOf('--', index + 1);
-      if (sep !== -1 && sep + 1 < values.length) {
-        index = sep + 1;
-        continue;
-      }
-    }
-
-    if (index === startIndex) {
-      break;
-    }
-  }
-
-  return false;
-}
-
-function segmentChangesShellState(values: ReadonlyArray<string>): boolean {
-  let start = 0;
-  while (start < values.length && isEnvAssignment(values[start])) {
-    start++;
-  }
-  const command = values[start];
-  return command !== undefined && (SHELL_STATE_COMMANDS.includes(command) || command === 'chdir');
-}
-
-function scriptRequiresTsdown(
-  script: string,
-  scriptNames: ReadonlySet<string>,
-  depth = 0,
-): boolean {
-  if (depth > MAX_TSDOWN_SCRIPT_RECURSION_DEPTH || !script.includes('tsdown')) {
-    return false;
-  }
-  const segments = parseLiteralCommands(script, true);
-  if (!segments) {
-    return containsStandaloneTsdownToken(script);
-  }
-  let effectiveScriptNames = scriptNames;
-  for (const tokens of segments) {
-    const values = tokens.map((token) => token.value);
-    if (segmentRequiresTsdown(values, effectiveScriptNames, depth)) {
-      return true;
-    }
-    if (segmentChangesShellState(values)) {
-      effectiveScriptNames = EMPTY_SCRIPT_NAMES;
-    }
-  }
-  return false;
 }
 
 function extractLintStagedCommands(
@@ -4817,6 +3898,8 @@ function collectTsdownTargetsFromScript(
   const unknownCwdScope: TsdownExecScope = unknownCwdPreservesRootOnly
     ? { kind: 'dirs', dirs: [], preserveRoot: true }
     : { kind: 'all' };
+  const getScope = (cwd: string | undefined): TsdownExecScope =>
+    cwd !== undefined ? { kind: 'dirs', dirs: [cwd] } : unknownCwdScope;
   const parsedSegments = parseLiteralCommands(script, true);
   if (parsedSegments) {
     let currentCwd = initialCwd;
@@ -4835,9 +3918,7 @@ function collectTsdownTargetsFromScript(
         }
       }
       const values = tokens.map((token) => token.value);
-      const segmentScope: TsdownExecScope =
-        currentCwd !== undefined ? { kind: 'dirs', dirs: [currentCwd] } : unknownCwdScope;
-      segmentCollectTsdownTargets(values, segmentScope, wsIndex, targets, depth);
+      segmentCollectTsdownTargets(values, getScope(currentCwd), wsIndex, targets, depth);
       const transition = advanceScriptCwd(values, currentCwd);
       if (transition.changedState) {
         hasDirectoryChange = true;
@@ -4848,14 +3929,28 @@ function collectTsdownTargetsFromScript(
     return;
   }
 
-  const fallbackSegments = scanFallbackTsdownSegments(script, initialCwd);
-  for (const segment of fallbackSegments) {
-    if (targets.all) {
-      return;
-    }
-    const segmentScope: TsdownExecScope =
-      segment.cwd !== undefined ? { kind: 'dirs', dirs: [segment.cwd] } : unknownCwdScope;
-    segmentCollectTsdownTargets(segment.values, segmentScope, wsIndex, targets, depth);
+  const found: TsdownTargetSet = { all: false, dirs: new Set(), configFiles: new Set() };
+  for (const { values, cwd } of scanFallbackTsdownSegments(script, initialCwd)) {
+    segmentCollectTsdownTargets(values, getScope(cwd), wsIndex, found, depth);
+  }
+  if (
+    !found.all &&
+    found.dirs.size + found.configFiles.size === 0 &&
+    containsStandaloneTsdownToken(script)
+  ) {
+    // Another program can run it, as in `c8 tsdown > $LOG`.
+    addScopeTsdownTargets(getScope(initialCwd), found, wsIndex, false);
+  }
+  addTsdownTargets(found, targets);
+}
+
+function addTsdownTargets(found: TsdownTargetSet, targets: TsdownTargetSet): void {
+  targets.all ||= found.all;
+  for (const dir of found.dirs) {
+    targets.dirs.add(dir);
+  }
+  for (const file of found.configFiles) {
+    targets.configFiles.add(file);
   }
 }
 
@@ -4973,41 +4068,6 @@ interface WorkspaceTsdownUsage {
   referencedConfigFiles: ReadonlySet<string>;
 }
 
-function collectScriptTargetsWithFallback(
-  script: string,
-  sourceRealDir: string | undefined,
-  scriptNames: ReadonlySet<string>,
-  index: TsdownWorkspaceIndex,
-  targets: TsdownTargetSet,
-): void {
-  const scriptTargets: TsdownTargetSet = {
-    all: false,
-    dirs: new Set<string>(),
-    configFiles: new Set<string>(),
-  };
-  collectTsdownTargetsFromScript(script, sourceRealDir, index, scriptTargets, 0);
-  if (scriptTargets.all) {
-    targets.all = true;
-    return;
-  }
-  if (scriptTargets.dirs.size > 0 || scriptTargets.configFiles.size > 0) {
-    for (const dir of scriptTargets.dirs) {
-      targets.dirs.add(dir);
-    }
-    for (const configFile of scriptTargets.configFiles) {
-      targets.configFiles.add(configFile);
-    }
-    return;
-  }
-  if (scriptRequiresTsdown(script, scriptNames)) {
-    if (sourceRealDir === undefined) {
-      targets.all = true;
-    } else {
-      targets.dirs.add(sourceRealDir);
-    }
-  }
-}
-
 function collectWorkspaceTsdownUsage(
   workspaceInfo: CoreMigrationWorkspace,
   rootRealPath: string,
@@ -5024,43 +4084,25 @@ function collectWorkspaceTsdownUsage(
     configFiles: new Set<string>(),
   };
 
+  // The packages with these commands. Their `node_modules/.bin` stays on the `PATH` after a `cd`.
+  const users = new Set<string>();
+
   for (const dir of allWorkspaceDirs) {
-    if (targets.all) {
-      break;
-    }
     const realDir = safeRealpath(dir);
     const pkg = manifestsByDir.get(realDir);
-    const scriptNames = index.scriptNamesByDir.get(realDir) ?? EMPTY_SCRIPT_NAMES;
-    if (pkg) {
-      if (isObjectValue(pkg.scripts)) {
-        for (const script of Object.values(pkg.scripts)) {
-          if (typeof script === 'string') {
-            collectScriptTargetsWithFallback(script, realDir, scriptNames, index, targets);
-          }
-          if (targets.all) {
-            break;
-          }
-        }
-      }
-      if (!targets.all) {
-        for (const command of extractLintStagedCommands(pkg['lint-staged'])) {
-          collectScriptTargetsWithFallback(command, realDir, scriptNames, index, targets);
-          if (targets.all) {
-            break;
-          }
-        }
-      }
-    }
-    if (!targets.all) {
-      for (const task of extractViteConfigRunTaskCommands(dir)) {
-        const taskScriptNames =
-          task.cwd !== undefined
-            ? (index.scriptNamesByDir.get(task.cwd) ?? EMPTY_SCRIPT_NAMES)
-            : EMPTY_SCRIPT_NAMES;
-        collectScriptTargetsWithFallback(task.command, task.cwd, taskScriptNames, index, targets);
-        if (targets.all) {
-          break;
-        }
+    const scripts = [
+      ...(isObjectValue(pkg?.scripts) ? Object.values(pkg.scripts) : []),
+      ...extractLintStagedCommands(pkg?.['lint-staged']),
+    ].filter((script) => typeof script === 'string');
+    for (const { command, cwd } of [
+      ...scripts.map((command) => ({ command, cwd: realDir })),
+      ...extractViteConfigRunTaskCommands(dir),
+    ]) {
+      const found: TsdownTargetSet = { all: false, dirs: new Set(), configFiles: new Set() };
+      collectTsdownTargetsFromScript(command, cwd, index, found);
+      addTsdownTargets(found, targets);
+      if (found.dirs.size > 0) {
+        users.add(realDir);
       }
     }
   }
@@ -5085,6 +4127,10 @@ function collectWorkspaceTsdownUsage(
     } else {
       requiredDepDirs.add(rootRealPath);
     }
+  }
+
+  for (const user of users) {
+    requiredDepDirs.add(index.declaresTsdownByDir.get(user) === true ? user : rootRealPath);
   }
 
   return { requiredDepDirs, targetedDirs, referencedConfigFiles: targets.configFiles };
@@ -5145,7 +4191,7 @@ function rewriteTsdownPackageScripts(
         bulkCandidates[name] = rewritten;
         hasBulkCandidates = true;
       }
-    } else if (fallbackScriptMayChangeDirectory(original)) {
+    } else if (fallbackScriptMayChangeDirectory(original, projectPath)) {
       const rewrittenMap = rewriteScriptMap({ [name]: original }, (serialized) =>
         rewriteScripts(serialized, getRulesWithoutTsdown()),
       );
