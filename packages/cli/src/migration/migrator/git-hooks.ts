@@ -44,7 +44,7 @@ import {
   usesPrettier,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import type { DependencyBag, KeptTools } from './shared.ts';
+import type { DependencyBag, KeptOxcTools } from './shared.ts';
 import {
   getCommandStartIndex,
   infoMigration,
@@ -616,7 +616,7 @@ export function shouldSkipStagedMigrationForHooks(
   shouldSetupHooks: boolean,
   packageManager?: PackageManager,
   packages: ReadonlyArray<WorkspacePackage> = [],
-  keptTools?: KeptTools,
+  keptTools?: KeptOxcTools,
 ): boolean {
   const workspace = { rootDir: projectPath, packages };
   return (

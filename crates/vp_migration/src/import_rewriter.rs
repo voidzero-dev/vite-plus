@@ -2441,8 +2441,6 @@ pub struct RewriteImportsOptions {
     /// migration. Capture these before manifest edits so ownership does not
     /// depend on which dependency declarations survive those edits.
     pub oxlint_owner_dirs: Vec<PathBuf>,
-    /// Directories of packages whose commands still run tsdown, so its config and imports stay.
-    pub tsdown_owner_dirs: Vec<PathBuf>,
     /// Files whose `declare module 'vitest'` stays, because tests still use the `vitest` types.
     /// The caller decides this from the result of [`find_vitest_type_files`].
     pub kept_vitest_declarations: HashSet<PathBuf>,
@@ -3049,7 +3047,6 @@ pub fn rewrite_imports_in_directory(root: &Path) -> Result<BatchRewriteResult, E
 struct PackageContexts<'a> {
     root: &'a Path,
     oxlint_owner_dirs: HashSet<&'a Path>,
-    tsdown_owner_dirs: HashSet<&'a Path>,
     project_dirs: Option<HashSet<&'a Path>>,
     cache: HashMap<PathBuf, PackageRewriteContext>,
     scanned: HashMap<PathBuf, bool>,
@@ -3060,7 +3057,6 @@ impl<'a> PackageContexts<'a> {
         Self {
             root,
             oxlint_owner_dirs: options.oxlint_owner_dirs.iter().map(PathBuf::as_path).collect(),
-            tsdown_owner_dirs: options.tsdown_owner_dirs.iter().map(PathBuf::as_path).collect(),
             project_dirs: options
                 .project_dirs
                 .as_ref()
@@ -3072,8 +3068,7 @@ impl<'a> PackageContexts<'a> {
 
     /// The context for the package of `file_path`, or `None` if the rewrite skips the file.
     fn for_file(&mut self, file_path: &Path) -> Option<PackageRewriteContext> {
-        let Self { root, oxlint_owner_dirs, tsdown_owner_dirs, project_dirs, cache, scanned } =
-            self;
+        let Self { root, oxlint_owner_dirs, project_dirs, cache, scanned } = self;
         let context = find_nearest_package_json(file_path, root).map_or_else(
             PackageRewriteContext::default,
             |package_json_path| {
@@ -3085,9 +3080,6 @@ impl<'a> PackageContexts<'a> {
                     let mut context = get_package_rewrite_context(&package_json_path, covered);
                     if package_dir.is_some_and(|dir| oxlint_owner_dirs.contains(dir)) {
                         context.skip_packages.skip_oxlint = true;
-                    }
-                    if package_dir.is_some_and(|dir| tsdown_owner_dirs.contains(dir)) {
-                        context.skip_packages.skip_tsdown = true;
                     }
                     // Read the root config now, because migration edits the files in parallel.
                     context.inherits_fixed_extension = package_dir.is_some_and(|dir| {
@@ -3695,32 +3687,6 @@ mod tests {
             std::fs::read_to_string(root.join("node_modules/some-lib/index.js")).unwrap(),
             "import { test } from 'vitest';\n",
         );
-    }
-
-    #[test]
-    fn a_package_that_keeps_tsdown_also_keeps_its_config() {
-        let temp = tempdir().unwrap();
-        let root = temp.path();
-        let source = "import { defineConfig } from 'tsdown';\nexport default defineConfig({ external: ['vue'] });\n";
-        for package in ["kept", "migrated"] {
-            write_pack_fixture(
-                root,
-                &format!("{package}/package.json"),
-                r#"{"devDependencies":{"tsdown":"*"}}"#,
-            );
-            write_pack_fixture(root, &format!("{package}/tsdown.config.ts"), source);
-        }
-
-        let result = rewrite_imports_in_directory_with_options(
-            root,
-            RewriteImportsOptions {
-                tsdown_owner_dirs: vec![root.join("kept")],
-                ..RewriteImportsOptions::default()
-            },
-        )
-        .unwrap();
-
-        assert_eq!(result.modified_files, [root.join("migrated/tsdown.config.ts")]);
     }
 
     #[test]

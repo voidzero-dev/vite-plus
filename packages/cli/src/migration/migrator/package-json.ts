@@ -24,7 +24,7 @@ import {
   scriptsNeedTsdown,
   setDirectViteEdge,
 } from '../migrator.ts';
-import type { DependencyBag, KeptTools, PackageJsonDependencyField } from './shared.ts';
+import type { DependencyBag, KeptOxcTools, PackageJsonDependencyField } from './shared.ts';
 import {
   OXLINT_PLUGINS_PACKAGE,
   packageOwnsOxlintApi,
@@ -51,7 +51,7 @@ interface PackageJsonRewriteOptions {
   // A workspace package without its own tsdown runs the one in the root.
   keepTsdown?: boolean;
   projectPath?: string;
-  keptTools?: KeptTools;
+  keptTools?: KeptOxcTools;
 }
 
 export function rewritePackageJson(

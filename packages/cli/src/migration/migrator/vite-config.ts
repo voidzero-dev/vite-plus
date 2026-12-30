@@ -51,7 +51,11 @@ import { isJsonObject, isObjectValue, parseJsonValue } from '../../utils/json-va
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { hasBaseUrlInTsconfig, includeInCompositeProjects } from '../../utils/tsconfig.ts';
+import {
+  findImportProblem,
+  hasBaseUrlInTsconfig,
+  includeInCompositeProjects,
+} from '../../utils/tsconfig.ts';
 import { findViteConfigUp } from '../../utils/vite-config-lookup.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
@@ -78,10 +82,6 @@ import { detectConfigs, detectOxlintConfig } from '../detector.ts';
 import {
   cleanUpMergedOxcConfigs,
   collectInstalledPackageCounts,
-  collectProjectDependencyNames,
-  describeImportProblem,
-  findKeptOxcTools,
-  getWorkspaceProjectPaths,
   hasDirectVitePlusInstallEntry,
   hasMergedConfigMarker,
   mergedConfigMarker,
@@ -100,9 +100,7 @@ import { createMigrationReport } from '../report.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
 import { exportedConfigObjects } from '../vitest-v5/config-object.ts';
 import type {
-  KeptTools,
   MergedOxcConfigs,
-  OxcMerges,
   OxlintConfigFile,
   OxlintConfigMigration,
   OxlintModulePlan,
@@ -110,7 +108,6 @@ import type {
 } from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
-  findUp,
   getCommandStartIndex,
   infoMigration,
   LINT_STAGED_ALL_CONFIG_FILES,
@@ -5826,72 +5823,6 @@ export function hasOnlyNamedTsdownExports(filePath: string): boolean {
   }
 }
 
-/** Why the Vite config must not import `tsdown.config.ts`, if a TypeScript project would then fail. */
-function findTsdownImportProblem(projectPath: string, rootDir = projectPath): string | undefined {
-  const { tsdownConfig, viteConfig = 'vite.config.ts' } = detectConfigs(projectPath);
-  if (!tsdownConfig || !/\.[cm]?ts$/.test(tsdownConfig)) {
-    return undefined;
-  }
-  const file = path.join(projectPath, tsdownConfig);
-  const problem = describeImportProblem(
-    [projectPath, rootDir],
-    path.join(projectPath, viteConfig),
-    {
-      file,
-      modules: readTypeScriptModules(file),
-      configKey: 'pack',
-    },
-  );
-  return problem && `${problem} Change that project, then run \`vp migrate\` again.`;
-}
-
-/**
- * Find the tools that a project still needs after migration: Oxlint and Oxfmt, and tsdown if
- * migration cannot connect its config to `vp pack` without an error in a TypeScript project.
- * A package without a tsdown config uses the one of the nearest package above it.
- */
-export function findKeptTools(
-  workspace: { rootDir: string; packages?: ReadonlyArray<{ path: string }> },
-  options?: { merges?: OxcMerges },
-): KeptTools {
-  const kept = findKeptOxcTools(workspace, options);
-  const { rootDir, packages } = workspace;
-  const declared = [...collectProjectDependencyNames(rootDir, packages).values()];
-  if (!declared.some((names) => names.has('tsdown'))) {
-    return kept;
-  }
-  const projectPaths = getWorkspaceProjectPaths({ rootDir, packages });
-  const problems = new Map<string, string | undefined>();
-  for (const dir of projectPaths) {
-    const { tsdownConfig, viteConfig } = detectConfigs(dir);
-    if (tsdownConfig) {
-      const isMerged =
-        !packageDeclaresRuntimeDependency(dir, 'tsdown') &&
-        !hasOnlyNamedTsdownExports(path.join(dir, tsdownConfig)) &&
-        !(viteConfig && hasConfigBlock(path.join(dir, viteConfig), 'pack'));
-      problems.set(dir, isMerged ? findTsdownImportProblem(dir, rootDir) : undefined);
-    }
-  }
-  const byProject = new Map(kept.byProject);
-  for (const dir of projectPaths) {
-    const owner = findUp(dir, (parent) => problems.has(parent));
-    if (owner && problems.get(owner) && !packageDeclaresRuntimeDependency(dir, 'tsdown')) {
-      byProject.set(dir, new Set(byProject.get(dir)).add('tsdown'));
-    }
-  }
-  const projects = new Set(projectPaths);
-  return {
-    byProject,
-    inDirectory: (dir) => byProject.get(findUp(dir, (parent) => projects.has(parent)) ?? rootDir),
-    warnings: [
-      ...kept.warnings,
-      ...Array.from(problems.values()).flatMap((problem) =>
-        problem ? `Kept tsdown because ${problem}` : [],
-      ),
-    ],
-  };
-}
-
 /**
  * Merge tsdown.config.* into vite.config.ts
  * - For JSON files: merge content directly into `pack` field and delete the JSON file
@@ -5976,19 +5907,20 @@ export function mergeTsdownConfigFile(
     (!preserveExisting ||
       exportedConfigGuaranteesPack(fullViteConfigPath, content, 'tsdownConfig'));
   if (wiredPackConfig) {
-    if (/\.[cm]?ts$/.test(fullTsdownConfigPath)) {
-      const problem = findTsdownImportProblem(projectPath, options?.rootDir);
-      if (problem) {
-        warnMigration(problem, report);
-        return createdViteConfig && !preserveExisting;
-      }
-      includeInCompositeProjects(
-        [projectPath, options?.rootDir ?? projectPath],
-        fullViteConfigPath,
-        readTypeScriptModules(fullTsdownConfigPath),
-      );
-    }
     fs.writeFileSync(fullViteConfigPath, content);
+    if (/\.[cm]?ts$/.test(fullTsdownConfigPath)) {
+      const packageDirs = [projectPath, options?.rootDir ?? projectPath];
+      const modules = readTypeScriptModules(fullTsdownConfigPath);
+      // The build works without this project. Without the import, `vp pack` would use its defaults.
+      const problem = findImportProblem(packageDirs, fullViteConfigPath, modules);
+      if (problem) {
+        warnMigration(
+          `${displayRelative(fullViteConfigPath)} now imports ${configs.tsdownConfig}. Change the TypeScript project ${displayRelative(problem.tsconfigPath)}, or it will report ${problem.reason}.`,
+          report,
+        );
+      }
+      includeInCompositeProjects(packageDirs, fullViteConfigPath, modules);
+    }
     warnSpread(fullViteConfigPath, 'pack', report);
     if (report) {
       report.tsdownImportCount++;
@@ -7600,8 +7532,6 @@ export function rewriteAllImports(
     projectPaths?: Array<string>;
     // Collects pack options to migrate by hand instead of adding them to the report.
     manualWarnings?: Array<string>;
-    // Packages that keep tsdown, and so its imports and config.
-    tsdownOwnerDirs?: Array<string>;
   } = {},
 ): boolean {
   const declarationPlan = planVitestDeclarations(projectPath, options);
@@ -7612,7 +7542,6 @@ export function rewriteAllImports(
     options.importRuleConfig,
     options.projectPaths,
     declarationPlan.kept,
-    options.tsdownOwnerDirs,
   );
   const modified = result.modifiedFiles.length;
   const preserved = result.preservedVitestFiles.length;

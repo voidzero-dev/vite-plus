@@ -4828,8 +4828,6 @@ export declare function rewriteEslint(scriptsJson: string, appendsFiles: boolean
  *   them when omitted
  * * `kept_vitest_declarations` - Files from `findVitestTypeFiles` whose
  *   `declare module 'vitest'` stays
- * * `tsdown_owner_dirs` - Directories of the packages that keep tsdown, and so
- *   its config and imports
  *
  * # Returns
  *
@@ -4854,7 +4852,6 @@ export declare function rewriteImportsInDirectory(
   importRuleConfig?: string | undefined | null,
   projectDirs?: Array<string> | undefined | null,
   keptVitestDeclarations?: Array<string> | undefined | null,
-  tsdownOwnerDirs?: Array<string> | undefined | null,
 ): BatchRewriteResult;
 
 /**

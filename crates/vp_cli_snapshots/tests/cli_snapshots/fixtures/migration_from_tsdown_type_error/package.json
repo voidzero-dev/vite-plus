@@ -1,5 +1,5 @@
 {
-  "name": "migration-from-tsdown-kept",
+  "name": "migration-from-tsdown-type-error",
   "private": true,
   "scripts": {
     "build": "tsdown"

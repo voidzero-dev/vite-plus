@@ -59,13 +59,8 @@ import {
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
-import type { KeptTools, OxcMerges, PreparedOxlintConfigs } from './shared.ts';
-import {
-  findUp,
-  OXC_TOOL_NAMES,
-  packageDeclaresRuntimeDependency,
-  warnMigration,
-} from './shared.ts';
+import type { KeptOxcTools, OxcMerges, PreparedOxlintConfigs } from './shared.ts';
+import { packageDeclaresRuntimeDependency, warnMigration } from './shared.ts';
 
 const OXC_TOOLS = [
   {
@@ -152,32 +147,18 @@ function planOxcConfig(
     return { problem: manualConnection(file, viteConfig, tool) };
   }
   const modules = readTypeScriptModules(file);
-  const problem = describeImportProblem(
+  const failure = findImportProblem(
     [projectPath, rootDir],
     path.join(projectPath, viteConfig),
-    { file, modules, configKey: tool.configKey },
+    modules,
   );
-  if (problem) {
+  if (failure) {
+    const tsconfig = displayRelative(failure.tsconfigPath);
     return {
-      problem: `${problem} Change that project, then import the file in ${viteConfig} as the ${tool.configKey} config.`,
+      problem: `\`vp ${tool.configKey}\` does not read ${displayRelative(file)}. If ${viteConfig} imported it, the TypeScript project ${tsconfig} would report ${failure.reason}. Change that project, then import the file in ${viteConfig} as the ${tool.configKey} config.`,
     };
   }
   return { tool, file, needsEsm, config, modules, defaults };
-}
-
-/** Why a Vite config must not import this config, if a TypeScript project would then fail. */
-export function describeImportProblem(
-  packageDirs: ReadonlyArray<string>,
-  viteConfigPath: string,
-  { file, modules, configKey }: { file: string; modules: TypeScriptModules; configKey: string },
-): string | undefined {
-  const failure = findImportProblem(packageDirs, viteConfigPath, modules);
-  if (!failure) {
-    return undefined;
-  }
-  const viteConfig = path.basename(viteConfigPath);
-  const tsconfig = displayRelative(failure.tsconfigPath);
-  return `\`vp ${configKey}\` does not read ${displayRelative(file)}. If ${viteConfig} imported it, the TypeScript project ${tsconfig} would report ${failure.reason}.`;
 }
 
 function manualConnection(file: string, viteConfig: string, tool: OxcTool): string {
@@ -832,7 +813,7 @@ type OxcWorkspace = { rootDir: string; packages?: ReadonlyArray<{ path: string }
 export function findKeptOxcTools(
   { rootDir, packages }: OxcWorkspace,
   { merges = 'none', connected = true }: { merges?: OxcMerges; connected?: boolean } = {},
-): KeptTools {
+): KeptOxcTools {
   const byProject = new Map<string, Set<string>>();
   const warnings: Array<string> = [];
   const projectPaths = getWorkspaceProjectPaths({ rootDir, packages });
@@ -875,6 +856,17 @@ export function findKeptOxcTools(
     }
   }
   return { byProject, inDirectory, warnings };
+}
+
+function findUp(dir: string, accepts: (dir: string) => boolean): string | undefined {
+  for (let current = dir; ; current = path.dirname(current)) {
+    if (accepts(current)) {
+      return current;
+    }
+    if (current === path.dirname(current)) {
+      return undefined;
+    }
+  }
 }
 
 interface UnmergedOxcConfig {
@@ -951,10 +943,7 @@ export function checkIgnoresSettings(
   workspace: OxcWorkspace,
   kept = findKeptOxcTools(workspace),
 ): boolean {
-  const rootTools = kept.byProject.get(workspace.rootDir) ?? [];
-  return (
-    Array.from(rootTools).some((name) => OXC_TOOL_NAMES.has(name)) || keepsOxfmt(workspace, kept)
-  );
+  return kept.byProject.has(workspace.rootDir) || keepsOxfmt(workspace, kept);
 }
 
 /** Directories with more than one config for a tool. Oxlint and Oxfmt reject them too. */

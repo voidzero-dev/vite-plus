@@ -99,7 +99,6 @@ import {
   keepsEslint,
   keepsOxfmt,
   keepVitePress1Vite,
-  keptToolDirs,
   migrateEsbuildMinifiers,
   migrateEslintToOxlint,
   migrateNativePreviewPack,
@@ -2019,7 +2018,6 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           oxlintOwnerDirs,
           importRuleConfig: resolvedImportRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
           projectPaths: getWorkspaceProjectPaths(workspaceInfoOptional),
-          tsdownOwnerDirs: keptToolDirs(resolvedDependencies.keptTools, 'tsdown'),
         }) || didMigrate;
     }
 

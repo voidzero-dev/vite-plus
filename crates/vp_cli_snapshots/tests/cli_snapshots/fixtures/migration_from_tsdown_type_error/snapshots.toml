@@ -1,0 +1,15 @@
+[[case]]
+name = "migration_from_tsdown_type_error"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = """
+The TypeScript project of the Vite config does not allow the `.ts` import in the tsdown config. Migration still \
+connects the config, so `vp pack` creates `cli.cjs` as `tsdown` did, and prints a warning about the project.
+"""
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], timeout = 120000 },
+  ["vpt", "print-file", "package.json", "vite.config.ts"],
+  { argv = ["vp", "run", "build"], snapshot = false },
+  ["vpt", "list-dir", "dist"],
+]
