@@ -1,14 +1,33 @@
 import { ignoreInput, ignoreOutput } from '@voidzero-dev/vite-task-client';
 
 import { useCompileCache as enableCompileCache } from '../../../oxc-node/packages/cli/src/compile-cache.ts';
+import { NODE_OPTIONS_WITHOUT_ENTRY, nodeOptionName } from './vpx-script.ts';
+
+/** Options that turn on coverage in the test runner, or can do so. */
+const COVERAGE_OPTION = /^--(?:experimental-)?(?:test-coverage|(?:default-)?config-file)/;
+
+/**
+ * Whether the Node.js option `arg` rules out the cache. Without an entry file, a path on the
+ * command line is data, and can be in another project. Coverage has less detail for a function
+ * from the cache. The test runner sets `NODE_V8_COVERAGE` only for the processes that it starts,
+ * so a test file that runs without `--test` has only the option, or the same in a config file.
+ */
+function rulesOutCache(arg: string): boolean {
+  const name = nodeOptionName(arg);
+  return NODE_OPTIONS_WITHOUT_ENTRY.has(name) || COVERAGE_OPTION.test(name);
+}
 
 /**
  * Keeps the code that V8 compiled for the files of `script`, an absolute path, so its next start
- * does not compile them again. This is the cache of `oxnode`, with the same folder,
- * `node_modules/.cache/oxc-node`, and the same rules: off in CI, for coverage, with
- * `NODE_DISABLE_COMPILE_CACHE`, and when the user has a `NODE_COMPILE_CACHE`.
+ * does not compile them again. `execArgv` has the Node.js options before `script`. This is the
+ * cache of `oxnode`, with the same folder, `node_modules/.cache/oxc-node`, and the same rules: off
+ * in CI, for coverage, with `NODE_DISABLE_COMPILE_CACHE`, and when the user has a
+ * `NODE_COMPILE_CACHE`.
  */
-export function enableScriptCompileCache(script: string): void {
+export function enableScriptCompileCache(script: string, execArgv: Array<string>): void {
+  if (execArgv.some(rulesOutCache)) {
+    return;
+  }
   const folder = enableCompileCache(script);
   if (folder === undefined) {
     return;

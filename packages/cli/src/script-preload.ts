@@ -47,7 +47,7 @@ if (workerThreads.isMainThread) {
 // loads `vite-plus/register`.
 const [, script] = process.argv;
 if (workerThreads.isMainThread && script && process.execArgv.includes(import.meta.filename)) {
-  enableScriptCompileCache(script);
+  enableScriptCompileCache(script, process.execArgv);
 }
 
 // Loaded after the version check so the native addon never loads on an

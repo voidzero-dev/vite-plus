@@ -1,0 +1,8 @@
+{
+  "test": {
+    "experimental-test-coverage": true,
+    "test-coverage-branches": 60,
+    "test-coverage-include": ["pick.ts"],
+    "test-reporter": ["dot"]
+  }
+}
