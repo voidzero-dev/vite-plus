@@ -100,15 +100,15 @@ pub struct InstallArgs {
     pub(crate) save_catalog: bool,
 
     /// Install globally (requires package names)
-    #[arg(short = 'g', long, requires = "packages")]
+    #[arg(short = 'g', long, group = "managed_global", requires = "packages")]
     pub(crate) global: bool,
 
     /// Node.js version to use for global installation (only with -g)
-    #[arg(long, requires = "global")]
+    #[arg(long, requires = "managed_global")]
     pub(crate) node: Option<String>,
 
     /// Number of global package installs to run in parallel (only with -g)
-    #[arg(long, requires = "global", value_parser = parse_positive_usize)]
+    #[arg(long, requires = "managed_global", value_parser = parse_positive_usize)]
     pub(crate) concurrency: Option<usize>,
 
     /// Packages to add (if provided, acts as `vp add`)

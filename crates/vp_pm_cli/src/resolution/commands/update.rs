@@ -13,19 +13,19 @@ pub struct UpdateArgs {
     pub(crate) latest: bool,
 
     /// Update global packages
-    #[arg(short = 'g', long)]
+    #[arg(short = 'g', long, group = "managed_global")]
     pub(crate) global: bool,
 
     /// Number of global package updates to run in parallel (only with -g)
-    #[arg(long, requires = "global", value_parser = parse_positive_usize)]
+    #[arg(long, requires = "managed_global", value_parser = parse_positive_usize)]
     pub(crate) concurrency: Option<usize>,
 
     /// Reinstall up-to-date global packages installed with a different Node.js version
-    #[arg(long, requires = "global")]
+    #[arg(long, requires = "managed_global")]
     pub(crate) reinstall_node_mismatch: bool,
 
     /// Skip up-to-date global packages installed with a different Node.js version
-    #[arg(long, requires = "global")]
+    #[arg(long, requires = "managed_global")]
     pub(crate) ignore_node_mismatch: bool,
 
     /// Update recursively in all workspace packages

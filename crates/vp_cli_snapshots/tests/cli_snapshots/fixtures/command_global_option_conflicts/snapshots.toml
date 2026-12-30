@@ -23,3 +23,13 @@ steps = [
   { argv = ["vp", "outdated", "-g", "--", "--json"], continue-on-failure = true },
   { argv = ["vp", "pm", "list", "-g", "--", "--json"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "global_dry_run_does_not_remove_a_project_dependency"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{\"packageManager\": \"npm@11.16.0\", \"dependencies\": {\"testnpm2\": \"1.0.0\"}}\n"], snapshot = false },
+  { argv = ["vp", "remove", "testnpm2", "--dry-run", "--", "--no-audit"], continue-on-failure = true },
+  { argv = ["vp", "remove", "testnpm2", "--dry-run", "-D"], continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the dependency stays" },
+]

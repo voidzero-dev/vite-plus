@@ -1224,6 +1224,27 @@ mod tests {
         assert!(parse(&["install"]).unwrap().managed_global_command().is_none());
     }
 
+    // For an argument, clap skips `requires` if another option conflicts with it. It does not
+    // skip it for a group.
+    #[test]
+    fn global_only_options_always_require_global() {
+        for (command, options) in [
+            ("install", &["--node=22", "--concurrency=2"][..]),
+            ("add", &["--node=22", "--concurrency=2"]),
+            ("remove", &["--dry-run"]),
+            ("update", &["--concurrency=2", "--reinstall-node-mismatch", "--ignore-node-mismatch"]),
+            ("outdated", &["--concurrency=2"]),
+        ] {
+            for option in options {
+                for project_args in [&["-D"][..], &["--", "--no-audit"]] {
+                    let args = [&[command, option, "react"], project_args].concat();
+                    let error = parse(&args).expect_err(&args.join(" "));
+                    assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+                }
+            }
+        }
+    }
+
     #[test]
     fn save_dependency_targets_are_exclusive() {
         assert!(parse(&["add", "-D", "-O", "react"]).is_err());

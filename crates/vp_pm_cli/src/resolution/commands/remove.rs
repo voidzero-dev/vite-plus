@@ -32,11 +32,11 @@ pub struct RemoveArgs {
     pub(crate) recursive: bool,
 
     /// Remove global packages
-    #[arg(short = 'g', long)]
+    #[arg(short = 'g', long, group = "managed_global")]
     pub(crate) global: bool,
 
     /// Preview what would be removed without actually removing (only with -g)
-    #[arg(long, requires = "global")]
+    #[arg(long, requires = "managed_global")]
     pub(crate) dry_run: bool,
 
     /// Packages to remove
