@@ -11,6 +11,16 @@ steps = [
 ]
 
 [[case]]
+name = "migration_repeat_with_suggested_declaration"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "pnpm-lock.yaml", "lockfileVersion: '9.0'\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "the warning shows the field to add" },
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@11.24.0"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "the field from the warning declares pnpm, so the warning is gone" },
+]
+
+[[case]]
 name = "migration_repeat_without_yarn"
 vp = "local"
 skip-platforms = ["windows"] # The CI image has a system Yarn on PATH.
