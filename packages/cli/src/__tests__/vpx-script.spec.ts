@@ -144,6 +144,14 @@ describe('detectScript', () => {
     );
   });
 
+  it.runIf(process.platform === 'win32')('reports a missing script without a drive letter', () => {
+    const cwd = project({});
+    const rooted = path.join(cwd, 'tools/@scope/missing.js').replace(/^[a-zA-Z]:/, '');
+    expect(() => detectScript([rooted], cwd)).toThrow(
+      new ScriptError(`Script not found: ${rooted}`),
+    );
+  });
+
   it('declares the lists the global CLI declares', () => {
     // vpx_script_cases.json holds the lists; vpx_script.rs checks its own against it too.
     expect(SCRIPT_EXTENSIONS).toEqual(detectionTable.scriptExtensions);
@@ -329,6 +337,14 @@ describe('packageInvocation', () => {
       args: ['x'],
     });
     expect(runPackage(['./tools'], dir)).toEqual({ command: 'dlx', args: ['./tools'] });
+  });
+
+  it('runs a path rooted on the current drive without a drive letter', () => {
+    const dir = project({ '@scope/deploy.cmd': '' });
+    const file = path.join(dir, '@scope/deploy.cmd');
+    chmodSync(file, 0o755);
+    const rooted = file.replace(/^[a-zA-Z]:/, '');
+    expect(runPackage([rooted, 'x'], dir)).toEqual({ command: 'run', file, args: ['x'] });
   });
 
   it('does not take an `@` in an explicit path for a version', () => {

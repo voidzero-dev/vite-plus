@@ -326,7 +326,7 @@ async fn execute_global_binary(bin: GlobalBinary, args: &[String], cwd: &Absolut
 /// A package directory names no program: `vp dlx` runs it. It is checked first because
 /// on Windows the `PATHEXT` lookup, which finds `tool.cmd` for `./tool`, would also find
 /// a `tool.cmd` next to a `tool` directory.
-fn find_explicit_program(path: &str, cwd: &AbsolutePath) -> Option<AbsolutePathBuf> {
+pub(super) fn find_explicit_program(path: &str, cwd: &AbsolutePath) -> Option<AbsolutePathBuf> {
     if cwd.join(path).as_path().is_dir() {
         return None;
     }
@@ -577,6 +577,14 @@ mod tests {
             assert_eq!(has_version_spec(spec), case["versioned"].as_bool().unwrap(), "{spec}");
             assert_eq!(extract_command_name(spec), case["command"].as_str().unwrap(), "{spec}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rooted_path_without_a_drive_keeps_the_scope() {
+        let spec = r"\tools\@scope\deploy.cmd";
+        assert!(!has_version_spec(spec));
+        assert_eq!(extract_command_name(spec), spec);
     }
 
     // =========================================================================

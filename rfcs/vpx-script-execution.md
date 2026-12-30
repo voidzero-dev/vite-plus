@@ -87,7 +87,7 @@ else:
     package mode (existing lookup chain, unchanged)
 
 is_script(token):
-    explicit = token starts with ./ ../ / (Windows: .\ ..\ X:\ \\)
+    explicit = token starts with ./ ../ / (Windows: .\ ..\ \ X:\ \\)
     ext      = token ends with .ts .mts .cts .tsx .js .mjs .cjs .jsx
     ext && cwd/token is a regular file   → script
     ext && (explicit || TS extension)    → error (never a package)
