@@ -2,13 +2,19 @@
 
 use std::{
     fs, io,
-    os::windows::{ffi::OsStrExt, fs::MetadataExt},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::Path,
     ptr,
 };
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_ACCESS_DENIED, ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, ERROR_SUCCESS},
+    Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, ERROR_SUCCESS, GENERIC_WRITE,
+    },
+    Storage::FileSystem::DELETE,
     System::RestartManager::{
         CCH_RM_SESSION_KEY, RmEndSession, RmGetList, RmRegisterResources, RmStartSession,
     },
@@ -39,9 +45,9 @@ pub(super) fn executable_in_use(path: &Path) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     }
-    // Windows denies write access to a mapped executable. Opening without
-    // create or truncate probes the image without changing its contents.
-    match fs::OpenOptions::new().write(true).open(path) {
+    // Mapped images deny writes. Other handles can share writes but deny deletion.
+    // Request both rights without modifying the file or marking it for deletion.
+    match fs::OpenOptions::new().access_mode(GENERIC_WRITE | DELETE).open(path) {
         Ok(_) => Ok(false),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed()) => Ok(true),
@@ -104,7 +110,11 @@ pub(super) fn check_tree(root: &Path, keep_at_root: impl Fn(&str) -> bool) -> Re
             }
             if metadata.is_dir() {
                 pending.push(entry.path());
-            } else if entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+            } else if entry.path().extension().is_some_and(|ext| {
+                // A running JS CLI can map a native addon from the package
+                // even when node.exe itself is installed elsewhere.
+                ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("node")
+            }) {
                 check_executable(&entry.path())?;
             }
         }

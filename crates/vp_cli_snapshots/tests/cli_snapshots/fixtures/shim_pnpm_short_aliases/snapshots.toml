@@ -20,3 +20,23 @@ steps = [
   { argv = ["pn", "--version"], snapshot = false },
   { argv = ["node", "assert-aliases.cjs", "12.0.0"], comment = "Short aliases also dispatch through native pnpm and its dlx wrapper." },
 ]
+
+[[case]]
+name = "env_exec_prefers_selected_pnpm_for_short_aliases"
+vp = "global"
+skip-platforms = ["linux", "macos"]
+seed-runtime = false
+prewarm-package-managers = false
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{}"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/js_runtime/node/22.23.4/node.exe", "fixture"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm", "fixture"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm.ps1", "Write-Output 'managed pnpm'"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm.cmd", "@echo managed pnpm"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpx.cmd", "@echo managed pnpx"], snapshot = false },
+  { argv = ["vpt", "write-file", "external/pn.cmd", "@echo external pn"], snapshot = false },
+  { argv = ["vpt", "write-file", "external/pnx.cmd", "@echo external pnx"], snapshot = false },
+  { argv = ["vp", "env", "off", "pnpm"], snapshot = false },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "--package-manager", "pnpm@10.18.0", "pn", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/external${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]] },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "--package-manager", "pnpm@10.18.0", "pnx", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/external${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]] },
+]
