@@ -595,10 +595,6 @@ function applyBuildAllowanceToWorkspaceYaml(
 // WARNS instead of silently leaving a known-broken layout. See
 // `applyYarnWorkspaceHoistingFix`.
 
-/**
- * Rewrite catalog in pnpm-workspace.yaml or .yarnrc.yml
- * @param doc - The document to rewrite
- */
 export function getCatalogDependencySpec(
   currentValue: string | undefined,
   version: string,
@@ -881,6 +877,10 @@ function pruneYamlMapLegacyWrapperAliases(map: unknown): void {
   }
 }
 
+/**
+ * Rewrite catalog in pnpm-workspace.yaml or .yarnrc.yml
+ * @param doc - The document to rewrite
+ */
 export function rewriteCatalog(
   doc: YamlDocument,
   usesVitest: boolean,
