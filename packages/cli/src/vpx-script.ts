@@ -139,7 +139,7 @@ export const WATCH_OPTIONS_WITH_VALUE = new Set([
  * The option an argument names, without `=value`. Node.js accepts `_` for `-` in long
  * option names, as in `--redirect_warnings`.
  */
-function nodeOptionName(arg: string): string {
+export function nodeOptionName(arg: string): string {
   const name = arg.split('=', 1)[0];
   return name.startsWith('--') ? `--${name.slice(2).replaceAll('_', '-')}` : name;
 }

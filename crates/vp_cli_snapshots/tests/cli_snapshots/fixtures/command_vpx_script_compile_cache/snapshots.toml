@@ -11,3 +11,19 @@ steps = [
   { argv = ["vpt", "rm", "-r", "node_modules/.cache"] },
   { argv = ["vp", "run", "generate"], comment = "The compiled code is no input of a cached task, so this is a cache hit" },
 ]
+
+[[case]]
+name = "vpx_script_compile_cache_options"
+vp = ["local", "global"]
+comment = "Some Node.js options before a path turn the cache off."
+steps = [
+  { argv = ["vpt", "mkdir", "node_modules"] },
+  { argv = ["vpx", "--no-warnings", "./main.ts"], comment = "Most options keep it on" },
+  { argv = ["vpx", "--experimental-test-coverage", "--test-coverage-include=pick.ts", "--test-coverage-branches=60", "--test-reporter=dot", "./pick.test.ts"], comment = "Without --test, the test runner collects coverage in the process of the test file" },
+  { argv = ["vpx", "--experimental-test-coverage", "--test-coverage-include=pick.ts", "--test-coverage-branches=60", "--test-reporter=dot", "./pick.test.ts"], comment = "A function from the cache has less detail, and the branch coverage would be 50%" },
+  { argv = ["vpx", "--experimental-config-file=coverage.json", "./pick.test.ts"], comment = "The same with the options in a config file" },
+  { argv = ["vpx", "--experimental-config-file=coverage.json", "./pick.test.ts"] },
+  { argv = ["vpt", "write-file", "other/node_modules/.cache/oxc-node/2020-01/entry", ""] },
+  { argv = ["vpx", "--eval", "console.log(process.argv[1])", "./other/missing.ts"], comment = "After --eval code, a path is an argument, so the cache of its project stays as it is" },
+  { argv = ["vpt", "list-dir", "other/node_modules/.cache/oxc-node"] },
+]
