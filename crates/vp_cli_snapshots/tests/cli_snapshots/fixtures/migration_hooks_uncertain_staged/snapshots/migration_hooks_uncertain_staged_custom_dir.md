@@ -100,10 +100,10 @@ the failing rule should stop the commit
 **Exit code:** 1
 
 ```
-⚠ Skipping backup because there’s no initial commit yet. This might result in data loss.
-
 ✖ vp fmt --check
 ✖ Failed to run tasks for staged files!
+↓ Skipped staging changes from tasks…
+✔ Done reverting to original state!
 
 ✖ vp fmt --check:
 Checking formatting...

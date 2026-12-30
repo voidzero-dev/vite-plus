@@ -408,7 +408,6 @@
     "es-module-lexer": "^3.0.0",
     "ini": "catalog:",
     "jsonc-parser": "catalog:",
-    "lint-staged": "catalog:",
     "minimatch": "catalog:",
     "nanotar": "catalog:",
     "oxc-parser": "catalog:",

@@ -14,8 +14,6 @@
 the hook leaves formatting to the Prettier that stays
 
 ```
-⚠ Skipping backup because there’s no initial commit yet. This might result in data loss.
-
 ✔ vp check --fix --no-fmt
 ```
 

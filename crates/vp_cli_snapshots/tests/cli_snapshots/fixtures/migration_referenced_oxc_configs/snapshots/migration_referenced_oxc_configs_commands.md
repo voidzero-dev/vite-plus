@@ -88,10 +88,10 @@ The commit hook reports it too
 **Exit code:** 1
 
 ```
-⚠ Skipping backup because there’s no initial commit yet. This might result in data loss.
-
 ✖ oxlint
 ✖ Failed to run tasks for staged files!
+↓ Skipped staging changes from tasks…
+✔ Done reverting to original state!
 
 ✖ oxlint:
 

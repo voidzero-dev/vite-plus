@@ -51,7 +51,6 @@ The staged rule fails in src/b.js, which is not staged.
 
 ✖ vp check:
 pass: All 4 files are correctly formatted (<duration>, <n> threads)
-error: Lint issues found
 × eslint(no-console): Unexpected console statement.
    ╭─[src/b.js:1:1]
  1 │ console.log(1);
@@ -60,6 +59,7 @@ error: Lint issues found
   help: Delete this console statement.
 
 Found 1 error and 0 warnings in 3 files (<duration>, <n> threads)
+error: Lint issues found
 ```
 
 ## `vpt write-file src/b.js 'export const b = 1;

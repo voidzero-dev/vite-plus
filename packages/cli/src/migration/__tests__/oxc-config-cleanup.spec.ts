@@ -1,7 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -22,7 +21,7 @@ import {
 } from '../migrator.ts';
 import { createMigrationReport } from '../report.ts';
 
-const require = createRequire(import.meta.url);
+const CLI = path.resolve(import.meta.dirname, '../../../dist/bin.js');
 const CLI_BIN = path.resolve(import.meta.dirname, '../../../node_modules/.bin');
 
 describe('cleanup of merged Oxc configs', () => {
@@ -122,16 +121,18 @@ describe('cleanup of merged Oxc configs', () => {
     return { ...result, isActionable };
   }
 
-  function lintStaged(...args: Array<string>) {
-    const { status, stdout, stderr } = spawnSync(
-      process.execPath,
-      [require.resolve('lint-staged/bin'), ...args],
-      {
-        cwd: project,
-        encoding: 'utf8',
-        env: { ...process.env, PATH: `${CLI_BIN}${path.delimiter}${process.env.PATH}` },
-      },
+  /** Run the `lint-staged` tasks of a package with `vp staged`. Replaces the Vite config. */
+  function runLintStagedTasks(directory: string, ...args: Array<string>) {
+    const manifest = readJsonFile(path.join(project, directory, 'package.json'));
+    write(
+      'vite.config.ts',
+      `export default ${JSON.stringify({ staged: manifest['lint-staged'] })};\n`,
     );
+    const { status, stdout, stderr } = spawnSync(process.execPath, [CLI, 'staged', ...args], {
+      cwd: project,
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${CLI_BIN}${path.delimiter}${process.env.PATH}` },
+    });
     return { status, output: stdout + stderr };
   }
 
@@ -693,9 +694,9 @@ describe('cleanup of merged Oxc configs', () => {
       execFileSync('git', ['init'], { cwd: project, stdio: 'ignore' });
       execFileSync('git', ['add', '.'], { cwd: project, stdio: 'ignore' });
 
-      expect(lintStaged()).toMatchObject({ status: 0 });
+      expect(runLintStagedTasks('packages/a')).toMatchObject({ status: 0 });
       // Only the package config has the `no-console` rule.
-      expect(lintStaged('--cwd', 'packages/a')).toEqual({
+      expect(runLintStagedTasks('packages/a', '--cwd', 'packages/a')).toEqual({
         status: 1,
         output: expect.stringContaining('no-console'),
       });

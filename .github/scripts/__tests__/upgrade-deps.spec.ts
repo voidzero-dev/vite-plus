@@ -71,7 +71,7 @@ test.each([false, true])(
     writeFileSync(
       workspacePath,
       readFileSync(workspacePath, 'utf8')
-        .replace(/ {2}lint-staged: .+/, '  lint-staged: ^16.2.6')
+        .replace(/ {2}lightningcss: .+/, '  lightningcss: ^1.30.0')
         .replaceAll(/^ {2}oxc-(?:minify|transform): .+\n/gm, ''),
     );
 
@@ -129,9 +129,6 @@ test.each([false, true])(
       }
       if (url === 'https://registry.npmjs.org/@tsdown/css/latest') {
         return Response.json({ dependencies: { lightningcss: '^1.33.0' } });
-      }
-      if (url === 'https://registry.npmjs.org/lint-staged/latest') {
-        return Response.json({ version: '17.5.1' });
       }
       if (url === 'https://registry.npmjs.org/oxlint/latest') {
         return Response.json({ version: '1.88.0' });
@@ -204,7 +201,7 @@ test.each([false, true])(
       failInstall ? '^0.27.0' : '0.29.2',
     );
 
-    expect(readFileSync(workspacePath, 'utf8')).toContain('\n  lint-staged: ^17.5.1\n');
+    expect(readFileSync(workspacePath, 'utf8')).toContain('\n  lightningcss: ^1.33.0\n');
     expect(readFileSync(workspacePath, 'utf8')).toContain("\n  '@oxlint/plugins': =1.88.0\n");
     expect(readFileSync(workspacePath, 'utf8')).toContain('\n  oxlint: =1.88.0\n');
     expect(readFileSync(workspacePath, 'utf8')).toContain('\n  tsrs: =7.1.0-beta.tsrs3\n');
@@ -235,7 +232,7 @@ test.each([false, true])(
       old: oldPnpmIntegrity,
       new: `sha512.${pnpmDigest.toString('hex')}`,
     });
-    expect(versions['lint-staged']).toEqual({ old: '16.2.6', new: '17.5.1' });
+    expect(versions.lightningcss).toEqual({ old: '^1.30.0', new: '^1.33.0' });
     expect(versions['@oxlint/plugins'].new).toBe('1.88.0');
     expect(versions['@oxlint/plugins'].new).toBe(versions.oxlint.new);
     expect(versions.tsrs.new).toBe('7.1.0-beta.tsrs3');
@@ -251,10 +248,10 @@ test.each([false, true])(
       failInstall ? undefined : { old: oldNativeDtsTypeScript, new: '7.1.0-beta' },
     );
     expect(readFileSync(join(metaDir, 'commit-message.txt'), 'utf8')).toContain(
-      '- lint-staged: 16.2.6 -> 17.5.1',
+      '- lightningcss: ^1.30.0 -> ^1.33.0',
     );
     expect(readFileSync(join(metaDir, 'pr-body.md'), 'utf8')).toContain(
-      '| `lint-staged` | `16.2.6` | `17.5.1` |',
+      '| `lightningcss` | `^1.30.0` | `^1.33.0` |',
     );
     expect(readFileSync(join(metaDir, 'pr-body.md'), 'utf8')).toContain(
       `| \`pnpm (installer)\` | \`${oldPnpmVersion}\` | \`10.40.2\` |`,

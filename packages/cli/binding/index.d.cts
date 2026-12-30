@@ -4278,6 +4278,9 @@ export interface BatchRewriteResult {
   warnings: Array<BatchRewriteError>;
 }
 
+/** Stop the run in progress: kill its tasks and restore the original state. */
+export declare function cancelStaged(): void;
+
 /**
  * Whether a bare `vp dev`, `vp build`, or `vp preview` can pick another package than the one in
  * this directory, where Vite runs in place.
@@ -5002,6 +5005,9 @@ export interface RunResult {
   inProcessCommand?: InProcessCommand;
 }
 
+/** Run the staged tasks and return the process exit code. */
+export declare function runStaged(options: StagedRunOptions): Promise<number>;
+
 /**
  * Whether a tip after `vp <command> <args>` can print. The rules for all optional
  * notes of both CLIs are in `vp_shared::OptionalNote`.
@@ -5015,6 +5021,16 @@ export declare function shouldPrintTip(command: string, args: Array<string>): bo
  * the same TTY + git-hook gating without duplicating the rules in JS.
  */
 export declare function shouldPrintVitePlusHeader(): boolean;
+
+/** One action of a step. Exactly one of `command` and `taskId` is set. */
+export interface StagedAction {
+  /** A command. The engine appends the matched files unless `appendFiles` is false. */
+  command?: string;
+  appendFiles?: boolean;
+  /** A `{ title, task }` object, run through `runTask`. */
+  taskId?: number;
+  title?: string;
+}
 
 export interface StagedArgs {
   allowEmpty?: boolean;
@@ -5033,6 +5049,59 @@ export interface StagedArgs {
   stash?: boolean;
   verbose?: boolean;
 }
+
+export interface StagedRule {
+  pattern: string;
+  /** Steps run in order; the actions of one step run in parallel. */
+  steps: Array<Array<StagedAction>>;
+  /** The rule contains functions: call `resolveRule` for its steps. */
+  dynamic: boolean;
+}
+
+export interface StagedRuleRequest {
+  index: number;
+  files: Array<string>;
+  maxArgLength: number;
+}
+
+export interface StagedRunOptions {
+  /** Directory that patterns and relative paths are anchored to. */
+  cwd: string;
+  allowEmpty?: boolean;
+  concurrent?: boolean | number;
+  continueOnError?: boolean;
+  debug?: boolean;
+  diff?: string;
+  diffFilter?: string;
+  failOnChanges?: boolean;
+  hidePartiallyStaged?: boolean;
+  hideUnstaged?: boolean;
+  maxArgLength?: number;
+  quiet?: boolean;
+  relative?: boolean;
+  revert?: boolean;
+  stash?: boolean;
+  verbose?: boolean;
+  rules: Array<StagedRule>;
+  resolveRule: (err: Error | null, arg: StagedRuleRequest) => Promise<Array<Array<StagedAction>>>;
+  runTask: (err: Error | null, arg: StagedTaskRequest) => Promise<StagedTaskResult>;
+}
+
+export interface StagedTaskRequest {
+  id: number;
+  files: Array<string>;
+}
+
+export interface StagedTaskResult {
+  success: boolean;
+  output: string;
+}
+
+/**
+ * Whether the engine is waiting for JavaScript. Cancellation takes effect only after that
+ * JavaScript settles, so a second signal lets the process exit instead of waiting.
+ */
+export declare function stagedWaitingOnJavascript(): boolean;
 
 /**
  * Return the system package manager that `downloadPackageManager` uses in `cwd`,

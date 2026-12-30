@@ -288,6 +288,7 @@ shell-words = "1.1.1"
 simd-utf16-len = "0.4.0"
 simdutf8 = "0.1.5"
 smallvec = { version = "1.16.0", features = ["union"] }
+staged-core = "0.5.0"
 string_cache = "0.11.0"
 sugar_path = { version = "3", features = ["cached_current_dir"] }
 supports-color = "3"
