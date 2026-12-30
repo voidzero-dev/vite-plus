@@ -7,14 +7,14 @@
 
 use std::{
     io::Write,
-    path::Path,
     sync::{Mutex, PoisonError},
     time::Instant,
 };
 
 use console::Style;
 use staged_core::{
-    EngineError, Event, EventSink, RecoveryInfo, ResolveError, RunOutcome, RunStatus,
+    EngineError, Event, EventSink, InterruptedBackup, RecoveryInfo, ResolveError, RunOutcome,
+    RunStatus,
 };
 
 pub(super) struct StagedReporter {
@@ -109,41 +109,34 @@ impl StagedReporter {
 
     /// A killed run left unstaged changes that only exist in its backup. The user has to decide
     /// which version counts, so this prints even with `--quiet`.
-    fn print_interrupted_run(
-        &self,
-        run_dir: &Path,
-        backup_ref: Option<&str>,
-        index_tree: Option<&str>,
-        files: &[String],
-        untracked_files: &[String],
-    ) {
-        let headline = if files.is_empty() && untracked_files.is_empty() {
+    fn print_interrupted_run(&self, backup: &InterruptedBackup) {
+        let headline = if backup.files.is_empty() && backup.untracked_files.is_empty() {
             "⚠ An earlier run was killed. Its backup may have unstaged changes that your files lack."
         } else {
             "⚠ An earlier run was killed. Its backup has unstaged changes that differ from your files."
         };
         self.notice(&self.paint(&Style::new().yellow(), headline));
-        if !files.is_empty() {
-            self.notice(&format!("  Changed files:     {}", shorten(files)));
+        if !backup.files.is_empty() {
+            self.notice(&format!("  Changed files:     {}", shorten(&backup.files)));
         }
-        if let (Some(index_tree), Some(backup_ref)) = (index_tree, backup_ref)
-            && (!files.is_empty() || untracked_files.is_empty())
-        {
-            self.notice(&format!("  See the changes:   git diff {index_tree} {backup_ref}"));
+        if let Some(diff_cmd) = backup.diff_command() {
+            self.notice(&format!("  See the changes:   {diff_cmd}"));
         }
-        if !untracked_files.is_empty() {
-            self.notice(&format!("  Untracked files:   {}", shorten(untracked_files)));
-            let vault = run_dir.join("untracked-vault");
+        if !backup.untracked_files.is_empty() {
+            self.notice(&format!("  Untracked files:   {}", shorten(&backup.untracked_files)));
+            let vault =
+                backup.vault_dir.clone().unwrap_or_else(|| backup.run_dir.join("untracked-vault"));
             self.notice(&format!(
                 "  Their content:     {} (names in manifest.txt)",
                 vault.display()
             ));
         }
-        self.notice(&match backup_ref {
-            Some(backup_ref) => format!("  Delete the backup: git update-ref -d {backup_ref}\n"),
-            None => {
-                format!("  To delete the backup, delete this directory: {}\n", run_dir.display())
-            }
+        self.notice(&match backup.delete_ref_command() {
+            Some(delete_cmd) => format!("  Delete the backup: {delete_cmd}\n"),
+            None => format!(
+                "  To delete the backup, delete this directory: {}\n",
+                backup.run_dir.display()
+            ),
         });
     }
 
@@ -251,6 +244,13 @@ impl StagedReporter {
                 self.print_outputs(&outputs, true);
                 1
             }
+            _ => {
+                self.error(&self.paint(&red, &format!("✖ Unexpected staged status: {status:?}")));
+                reverted();
+                self.print_recovery(result);
+                self.print_outputs(&outputs, true);
+                1
+            }
         }
     }
 
@@ -282,12 +282,14 @@ impl StagedReporter {
     }
 
     fn print_backup(&self, recovery: &RecoveryInfo) {
-        let Some(backup_ref) = &recovery.backup_ref else { return };
-        let mut notice = format!("The original state is backed up in {backup_ref}.");
+        let Some(backup_ref) = recovery.backup.as_ref().and_then(|b| b.backup_ref.as_ref()) else {
+            return;
+        };
+        let mut notice = format!("The original state is backed up in {}.", backup_ref.name);
         // Before the first commit, there is no HEAD to apply it to.
-        if let (Some(commit), true) = (&recovery.backup_commit, recovery.stash_compatible) {
+        if let Some(apply_cmd) = recovery.stash_apply_command() {
             notice.push_str(&format!(
-                " To restore it, create a worktree at HEAD and run there: git stash apply --index {commit}"
+                " To restore it, create a worktree at HEAD and run there: {apply_cmd}"
             ));
         }
         self.notice(&notice);
@@ -417,19 +419,7 @@ impl EventSink for StagedReporter {
                 self.done(),
                 shorten(files)
             )),
-            Event::InterruptedRunFound {
-                run_dir,
-                backup_ref,
-                index_tree,
-                files,
-                untracked_files,
-            } => self.print_interrupted_run(
-                run_dir,
-                backup_ref,
-                index_tree,
-                files,
-                untracked_files,
-            ),
+            Event::InterruptedRunFound { backup } => self.print_interrupted_run(backup),
             Event::MergeConflict { recovery } => self.state().recovery = Some(recovery.clone()),
             Event::ApplyingChanges { .. } => self.state().applied_changes = true,
             Event::RollbackFinished { .. } => self.state().rolled_back = true,

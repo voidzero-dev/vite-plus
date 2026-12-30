@@ -20,8 +20,9 @@ use napi::{
 };
 use napi_derive::napi;
 use staged_core::{
-    CallbackResult, CancelToken, CommandResolver, CommandSpec, FilePatterns, ResolveContext,
-    ResolveError, ResolvedTask, RunOptions, StagedFile, TaskAction, TaskCallback,
+    BackupMode, CallbackResult, CancelToken, ChangePolicy, CommandResolver, CommandSpec,
+    FilePatterns, FileSelection, HideMode, ResolveContext, ResolveError, ResolvedTask, RunOptions,
+    StagedFile, TaskAction, TaskCallback,
 };
 
 use self::report::StagedReporter;
@@ -154,14 +155,16 @@ pub async fn run_staged(options: StagedRunOptions) -> Result<u32> {
     );
     let run_options = run_options(options.cwd.into(), flags, reporter.colors());
 
-    if !run_options.stash {
-        reporter.warn_skipping_backup(if run_options.diff.is_some() {
-            "`--diff` was used"
-        } else {
-            "`--no-stash` was used. This might result in data loss"
-        });
+    if matches!(run_options.backup, BackupMode::None) {
+        reporter.warn_skipping_backup(
+            if matches!(run_options.selection, FileSelection::Diff { .. }) {
+                "`--diff` was used"
+            } else {
+                "`--no-stash` was used. This might result in data loss"
+            },
+        );
     }
-    if !run_options.hide_partially_staged && !run_options.hide_unstaged {
+    if matches!(run_options.hide, HideMode::None) {
         reporter.warn_skipping_hide_partial();
     }
 
@@ -217,33 +220,52 @@ fn run_options(cwd: std::path::PathBuf, flags: StagedFlags, colors: bool) -> Run
     let fail_on_changes = flags.fail_on_changes.unwrap_or(false);
     // As in lint-staged, `--diff` makes no backup by default.
     let stash = flags.stash.unwrap_or(flags.diff.is_none());
-    let hide_unstaged = flags.hide_unstaged.unwrap_or(false);
-    let mut run_options = RunOptions {
-        cwd,
-        allow_empty: flags.allow_empty.unwrap_or(false),
-        continue_on_error: flags.continue_on_error.unwrap_or(false),
-        diff: flags.diff,
-        diff_filter: flags.diff_filter,
-        fail_on_changes,
-        hide_unstaged,
-        // `--hide-unstaged` covers partially staged files too.
-        hide_partially_staged: !hide_unstaged && flags.hide_partially_staged.unwrap_or(true),
-        max_arg_length: flags.max_arg_length.map(|length| length as usize),
-        relative: flags.relative.unwrap_or(false),
-        // `--fail-on-changes` keeps the task fixes in the working tree unless `--revert`.
-        revert: flags.revert.unwrap_or(!fail_on_changes) && stash,
-        stash,
-        // lint-staged tells tasks whether to print colors.
-        task_env: vec![if colors {
-            ("FORCE_COLOR".into(), "true".into())
-        } else {
-            ("NO_COLOR".into(), "true".into())
-        }],
-        ..RunOptions::default()
+    // `--fail-on-changes` keeps the task fixes in the working tree unless `--revert`.
+    let revert = flags.revert.unwrap_or(!fail_on_changes) && stash;
+    let selection = match (flags.diff, flags.diff_filter) {
+        (Some(range), Some(filter)) => FileSelection::diff_with_filter(range, filter),
+        (Some(range), None) => FileSelection::diff(range),
+        (None, Some(filter)) => FileSelection::staged_with_filter(filter),
+        (None, None) => FileSelection::staged(),
     };
+    let backup = if !stash {
+        BackupMode::None
+    } else if revert {
+        BackupMode::StashAndRevert
+    } else {
+        BackupMode::StashOnly
+    };
+    let hide = if flags.hide_unstaged.unwrap_or(false) {
+        // `--hide-unstaged` covers partially staged files too.
+        HideMode::Unstaged
+    } else if flags.hide_partially_staged.unwrap_or(true) {
+        HideMode::PartiallyStaged
+    } else {
+        HideMode::None
+    };
+    let change_policy =
+        if fail_on_changes { ChangePolicy::FailOnUnstaged } else { ChangePolicy::Stage };
+
+    let mut run_options = RunOptions::new(cwd)
+        .with_selection(selection)
+        .with_backup(backup)
+        .with_hide(hide)
+        .with_change_policy(change_policy)
+        .with_allow_empty(flags.allow_empty.unwrap_or(false))
+        .with_continue_on_error(flags.continue_on_error.unwrap_or(false))
+        .with_relative(flags.relative.unwrap_or(false));
+    // lint-staged tells tasks whether to print colors.
+    run_options = if colors {
+        run_options.with_env("FORCE_COLOR", "true")
+    } else {
+        run_options.with_env("NO_COLOR", "true")
+    };
+    if let Some(length) = flags.max_arg_length {
+        run_options = run_options.with_max_arg_length(length as usize);
+    }
     match flags.concurrent {
-        Some(Either::A(false)) => run_options.concurrency = 1,
-        Some(Either::B(limit)) => run_options.concurrency = (limit as usize).max(1),
+        Some(Either::A(false)) => run_options = run_options.with_concurrency(1),
+        Some(Either::B(limit)) => run_options = run_options.with_concurrency(limit as usize),
         Some(Either::A(true)) | None => {}
     }
     run_options
@@ -269,6 +291,9 @@ impl CommandResolver for JsRulesResolver {
     ) -> std::result::Result<Vec<ResolvedTask>, ResolveError> {
         let mut tasks = Vec::new();
         for (index, rule) in self.rules.iter().enumerate() {
+            if ctx.cancel.is_cancelled() {
+                return Ok(Vec::new());
+            }
             let matched = ctx.matching_files(&FilePatterns::glob(&rule.pattern))?;
             if matched.is_empty() {
                 continue;
@@ -313,15 +338,14 @@ impl JsRulesResolver {
 
     fn to_action(&self, action: StagedAction) -> Option<TaskAction> {
         if let Some(id) = action.task_id {
-            return Some(TaskAction::Callback {
-                title: action.title.unwrap_or_default(),
-                callback: Arc::new(JsTask { id, run_task: Arc::clone(&self.run_task) }),
-                cwd: None,
-            });
+            return Some(TaskAction::callback(
+                action.title.unwrap_or_default(),
+                Arc::new(JsTask { id, run_task: Arc::clone(&self.run_task) }),
+            ));
         }
-        let mut spec = CommandSpec::parse_command_string(&action.command?)?;
-        spec.append_files = action.append_files.unwrap_or(true);
-        Some(TaskAction::Command(spec))
+        let spec = CommandSpec::parse_command_string(&action.command?)?
+            .with_append_files(action.append_files.unwrap_or(true));
+        Some(TaskAction::command(spec))
     }
 }
 
@@ -332,7 +356,10 @@ struct JsTask {
 }
 
 impl TaskCallback for JsTask {
-    fn run(&self, files: &[String]) -> CallbackResult {
+    fn run(&self, files: &[String], cancel: &CancelToken) -> CallbackResult {
+        if cancel.is_cancelled() {
+            return CallbackResult::failed(String::new());
+        }
         // lint-staged gives task objects forward-slash paths, like function commands.
         let files = files
             .iter()
@@ -340,8 +367,8 @@ impl TaskCallback for JsTask {
             .collect();
         let request = StagedTaskRequest { id: self.id, files };
         match call_js(&self.run_task, request) {
-            Ok(result) => CallbackResult { success: result.success, output: result.output },
-            Err(message) => CallbackResult { success: false, output: message },
+            Ok(result) => CallbackResult::new(result.success, result.output),
+            Err(message) => CallbackResult::failed(message),
         }
     }
 }
@@ -384,37 +411,36 @@ mod tests {
     #[test]
     fn defaults_match_lint_staged() {
         let options = mapped(StagedFlags::default());
-        assert!(options.stash);
-        assert!(options.revert);
-        assert!(options.hide_partially_staged);
-        assert!(!options.hide_unstaged);
-        assert!(!options.fail_on_changes);
-        assert_eq!(options.task_env, [("NO_COLOR".into(), "true".into())]);
+        assert_eq!(options.selection, FileSelection::staged());
+        assert_eq!(options.backup, BackupMode::StashAndRevert);
+        assert_eq!(options.hide, HideMode::PartiallyStaged);
+        assert_eq!(options.change_policy, ChangePolicy::Stage);
+        assert_eq!(options.task_env, [("NO_COLOR".into(), Some("true".into()))]);
     }
 
     #[test]
     fn fail_on_changes_keeps_fixes_unless_revert_is_passed() {
         let kept = mapped(StagedFlags { fail_on_changes: Some(true), ..StagedFlags::default() });
-        assert!(kept.stash);
-        assert!(!kept.revert);
+        assert_eq!(kept.change_policy, ChangePolicy::FailOnUnstaged);
+        assert_eq!(kept.backup, BackupMode::StashOnly);
 
         let reverted = mapped(StagedFlags {
             fail_on_changes: Some(true),
             revert: Some(true),
             ..StagedFlags::default()
         });
-        assert!(reverted.revert);
+        assert_eq!(reverted.change_policy, ChangePolicy::FailOnUnstaged);
+        assert_eq!(reverted.backup, BackupMode::StashAndRevert);
     }
 
     #[test]
     fn diff_and_no_stash_disable_backup_and_revert() {
         let options = mapped(StagedFlags { diff: Some("HEAD~1".into()), ..StagedFlags::default() });
-        assert!(!options.stash);
-        assert!(!options.revert);
+        assert_eq!(options.selection, FileSelection::diff("HEAD~1"));
+        assert_eq!(options.backup, BackupMode::None);
 
         let options = mapped(StagedFlags { stash: Some(false), ..StagedFlags::default() });
-        assert!(!options.stash);
-        assert!(!options.revert);
+        assert_eq!(options.backup, BackupMode::None);
     }
 
     #[test]
@@ -424,8 +450,7 @@ mod tests {
             hide_partially_staged: Some(true),
             ..StagedFlags::default()
         });
-        assert!(options.hide_unstaged);
-        assert!(!options.hide_partially_staged);
+        assert_eq!(options.hide, HideMode::Unstaged);
     }
 
     #[test]
@@ -443,6 +468,6 @@ mod tests {
     #[test]
     fn colors_reach_tasks() {
         let options = run_options("/repo".into(), StagedFlags::default(), true);
-        assert_eq!(options.task_env, [("FORCE_COLOR".into(), "true".into())]);
+        assert_eq!(options.task_env, [("FORCE_COLOR".into(), Some("true".into()))]);
     }
 }
