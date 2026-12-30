@@ -1,0 +1,12 @@
+{
+  "name": "suite",
+  "version": "1.0.0",
+  "workspaces": [
+    "packages/*"
+  ],
+  "dependencies": {
+    "test-vite-plus-install": "1.0.0",
+    "testnpm2": "1.0.1"
+  },
+  "packageManager": "npm@10.9.4"
+}

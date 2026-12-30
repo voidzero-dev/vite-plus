@@ -16,3 +16,14 @@ steps = [
   { argv = ["vp", "update", "--workspace", "--filter", "app", "@vite-plus-test/utils", "--", "--no-audit"], comment = "reject pnpm-specific workspace dependency selection", continue-on-failure = true },
   { argv = ["vpt", "print-file", "packages/app/package.json"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "npm_update_and_unlink_from_workspace_member"
+vp = "global"
+steps = [
+  { argv = ["vp", "remove", "testnpm2", "-w", "--filter=app", "--", "--no-audit"], snapshot = false },
+  { argv = ["vp", "add", "testnpm2@1.0.0", "--filter=@vite-plus-test/utils", "--", "--no-audit"], snapshot = false },
+  { argv = ["vp", "update", "-r", "testnpm2", "--", "--save", "--no-audit"], cwd = "packages/app", comment = "Only utils has testnpm2, and it is updated." },
+  { argv = ["vp", "unlink", "-r", "testnpm2", "--", "--no-audit"], cwd = "packages/app", comment = "Remove it from utils too." },
+  ["vpt", "print-file", "packages/utils/package.json"],
+]
