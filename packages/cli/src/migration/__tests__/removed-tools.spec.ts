@@ -540,6 +540,7 @@ describe('warnRemovedToolUses', () => {
   it.each([
     [1, 'env -u DEBUG', 'vp run with-env -- oxlint --version'],
     [1, 'dotenv -e .env --', 'vp run --cache app#with-env oxlint'],
+    [1, 'env -u DEBUG', 'vp run --concurrency-limit 2 --log grouped with-env -- oxlint'],
     [1, 'cross-env CI=1', 'pnpm run with-env oxlint'],
     [0, 'vp build', 'vp run with-env -- oxlint'],
     [0, 'cross-env CI=1 vp build', 'vp run with-env -- oxlint'],
@@ -547,6 +548,28 @@ describe('warnRemovedToolUses', () => {
   ])('gives %i warnings for the script `%s` with `%s`', (count, withEnv, check) => {
     const pkg = { name: 'app', scripts: { 'with-env': withEnv, check } };
     expect(warnings({ 'package.json': tools }, { 'package.json': pkg })).toHaveLength(count);
+  });
+
+  it.each([
+    [1, `'env -u DEBUG'`, 'vp run lib#with-env -- oxlint'],
+    [1, `{ command: 'env -u DEBUG', cwd: '../..' }`, 'vp run lib#with-env -- oxlint'],
+    [1, `{ command: 'env -u DEBUG', cwd: process.cwd() }`, 'vp run lib#with-env -- oxlint'],
+    [0, `'env -u DEBUG'`, 'vp run with-env -- oxlint'],
+    [0, `'env -u DEBUG vp build'`, 'vp run lib#with-env -- oxlint'],
+    [0, `'env -u DEBUG'`, 'npm run -w lib with-env -- oxlint'],
+    // A task that starts itself
+    [1, `['vp run with-env -- vp build', 'env -u DEBUG']`, 'vp run lib#with-env -- oxlint'],
+  ])('gives %i warnings for the task %s with `%s`', (count, task, check) => {
+    const files = {
+      'package.json': tools,
+      'packages/lib/package.json': {},
+      'packages/lib/vite.config.ts': `export default { run: { tasks: { 'with-env': ${task} } } };\n`,
+    };
+    const migrated = {
+      'package.json': { scripts: { check } },
+      'packages/lib/package.json': { name: 'lib' },
+    };
+    expect(warnings(files, migrated, ['packages/lib'])).toHaveLength(count);
   });
 
   it('ignores the directories above the project', () => {

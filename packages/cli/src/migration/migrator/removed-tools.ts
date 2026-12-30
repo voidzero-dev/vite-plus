@@ -32,8 +32,10 @@ import {
   COMMAND_LAUNCHERS,
   readCommandRecords,
   readPackageJsonIfExists,
+  safeRealpath,
   warnMigration,
 } from './shared.ts';
+import { readViteConfigTasks } from './static-ast.ts';
 import { findConfigArgs, hasStagedConfigInViteConfig } from './vite-config.ts';
 
 /** The fields of `package.json` with the commands of lint-staged and of hook tools. */
@@ -580,7 +582,8 @@ class ToolUses {
       } else if (
         /^(?:-p|--(?:package|loglevel|registry|reporter|workspace-concurrency|include|exclude|from))$/.test(
           option,
-        )
+        ) ||
+        (runner === 'vp' && /^--(?:concurrency-limit|log|remote-cache)$/.test(option))
       ) {
         value();
       } else if (script !== undefined || option.startsWith('-') || /^\$\w+$/.test(option)) {
@@ -685,6 +688,22 @@ class ToolUses {
           this.running.add(id);
           this.readShell(script, { cwd, hasBin: true });
           this.running.delete(id);
+        }
+      }
+      // `vp run` also runs the tasks in the Vite config.
+      const { viteConfig } = runner === 'vp' && forwarded ? detectConfigs(cwd) : {};
+      if (viteConfig) {
+        const file = path.join(cwd, viteConfig);
+        // The caller names the tool, but the tool is a dependency of the package with the task.
+        this.file = path.dirname(caller) === cwd ? caller : file;
+        for (const { name = '', command, cwd: dir } of readViteConfigTasks(file, cwd)) {
+          const id = `${file}\0${name}`;
+          if (pattern.test(name) && runsItsArguments(command) && !this.running.has(id)) {
+            const start = dir === undefined ? '$x' : path.relative(safeRealpath(cwd), dir);
+            this.running.add(id);
+            this.readShell(command + forwarded, this.enter({ cwd, hasBin: true }, start));
+            this.running.delete(id);
+          }
         }
       }
       this.file = caller;
@@ -1110,10 +1129,28 @@ interface RemainingRunOptions {
   rewritesScripts?: boolean;
 }
 
-// Migration does not move such a command, so it also counts behind a program that is not known
-// here, as in `tsc-watch --onSuccess "tsdown -c umd.config.ts"`.
 const TSDOWN_CONFIG_ARG_RE =
   /(?<![\w@/.-])tsdown(?:\.cmd|\.exe)?\s(?:[^;&|]*?\s)?["']?(?:-c|--config)(?![\w-])/;
+
+/**
+ * Whether a command gives tsdown a config. Migration does not move such a command, so it also counts
+ * behind a program that is not known here, as in `tsc-watch --onSuccess "tsdown -c umd.config.ts"`.
+ */
+function hasTsdownConfigArg(command: string): boolean {
+  return (
+    TSDOWN_CONFIG_ARG_RE.test(command) ||
+    // Quotes can have a separator, as in `env-cmd tsdown --on-success "node a.js && node b.js" -c c.json`.
+    listShellCommands(command).some((words) => {
+      const index = words.findIndex((word) => /^tsdown(?:\.cmd|\.exe)?$/.test(word));
+      return (
+        (index >= 0 && findConfigArgs(words.slice(index + 1)).length > 0) ||
+        words.some(
+          (word) => /\s/.test(word) && word.length < command.length && hasTsdownConfigArg(word),
+        )
+      );
+    })
+  );
+}
 
 /**
  * Each run of one of the `tools` that the migration leaves in a `package.json` script, a
@@ -1145,7 +1182,7 @@ export function collectRemainingRuns(
           const known = uses.runs.length;
           uses.readShell(command, place);
           const isRead = uses.runs.slice(known).some(({ tool }) => tool === 'tsdown');
-          if (!isRead && TSDOWN_CONFIG_ARG_RE.test(command)) {
+          if (!isRead && command.includes('tsdown') && hasTsdownConfigArg(command)) {
             uses.runs.push({ tool: 'tsdown', file, packages: [dir], directory: dir, args: [] });
           }
         }
