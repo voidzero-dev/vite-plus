@@ -200,7 +200,6 @@ pub(super) async fn execute_exec_workspace(
             let path_env = build_package_path_env(pkg_path, &base_path_dirs, &base_path);
             let exec_dir: &vt_path::AbsolutePath =
                 if use_caller_cwd { cwd.as_ref() } else { pkg_path };
-            let mut header = String::new();
             let start = std::time::Instant::now();
             let spawned = build_exec_command(
                 args.shell_mode,
@@ -217,20 +216,22 @@ pub(super) async fn execute_exec_workspace(
                 // Node.js makes a pipe non-blocking for every process that shares it, and then
                 // other commands can fail to write. Give each command its own pipes, except on a
                 // terminal.
-                if vp_shared::is_stdout_terminal() {
+                let header = if vp_shared::is_stdout_terminal() {
                     vp_shared::output::raw(&vt_str::format!("{pkg_name}$ {cmd_display}"));
+                    String::new()
                 } else {
                     // A full pipe would block this loop, so the forwarder writes the line.
-                    header = format!("{pkg_name}$ {cmd_display}\n");
                     cmd.stdout(Stdio::piped());
-                }
+                    format!("{pkg_name}$ {cmd_display}\n")
+                };
                 if !vp_shared::is_stderr_terminal() {
                     cmd.stderr(Stdio::piped());
                 }
-                cmd.spawn().map_err(|e| Error::Anyhow(e.into()))
+                let child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+                Ok((child, header))
             });
-            let mut child = match spawned {
-                Ok(child) => child,
+            let (mut child, header) = match spawned {
+                Ok(spawned) => spawned,
                 Err(error) => {
                     vp_shared::output::error(&vt_str::format!("{pkg_name}: {error}"));
                     handles.push((pkg_name, None));
