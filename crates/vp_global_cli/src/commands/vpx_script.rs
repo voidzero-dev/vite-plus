@@ -713,6 +713,17 @@ mod tests {
         assert_eq!(WATCH_OPTIONS_WITH_VALUE, list("watchOptionsWithValue"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn missing_script_on_the_current_drive_is_not_a_package() {
+        let (_dir, cwd) = project(&[]);
+        let file = cwd.join(r"tools\@scope\missing.js");
+        let mut components = file.as_path().components();
+        components.next(); // Drop the drive prefix, keeping the root separator.
+        let rooted = components.as_path().display().to_string();
+        assert_eq!(detect(std::slice::from_ref(&rooted), &cwd), Err(ScriptError::NotFound(rooted)));
+    }
+
     /// The cases in `vpx_script_cases.json`, which
     /// `packages/cli/src/__tests__/vpx-script.spec.ts` runs against the project-local
     /// bin's detection, so the two implementations cannot drift apart.
