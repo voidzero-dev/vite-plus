@@ -374,7 +374,8 @@ async fn execute_with_version(
             let (program, prefix_args) = if explicit_cmd {
                 (path, Vec::new())
             } else {
-                vp_command::rewrite_cmd_to_powershell(&path).unwrap_or_else(|| (path, Vec::new()))
+                vp_command::rewrite_cmd_to_powershell(&path, args)
+                    .unwrap_or_else(|| (path, Vec::new()))
             };
             let mut child = tokio::process::Command::new(program.as_path());
             child.args(prefix_args);

@@ -21,6 +21,16 @@ launcher=cmd
 arguments, environment, cwd, and Node selection preserved
 ```
 
+## `npm --flag 'value with spaces' path\file --registry=https://example.com`
+
+PowerShell would split this option at the colon, so npm keeps the batch launcher.
+
+```
+launcher=cmd
+arguments, environment, cwd, and Node selection preserved
+extra arguments: ["--registry=https://example.com"]
+```
+
 ## `vp env exec --npm 10.8.2 npm --flag 'value with spaces' path\file`
 
 Explicit npm selection uses the same interactive PowerShell launcher.
@@ -46,4 +56,14 @@ With piped stdin, env exec keeps the batch launcher.
 ```
 launcher=cmd
 arguments, environment, cwd, and Node selection preserved
+```
+
+## `vp env exec --npm 10.8.2 npm --flag 'value with spaces' path\file --registry=https://example.com`
+
+Explicit npm selection preserves an option containing a colon.
+
+```
+launcher=cmd
+arguments, environment, cwd, and Node selection preserved
+extra arguments: ["--registry=https://example.com"]
 ```

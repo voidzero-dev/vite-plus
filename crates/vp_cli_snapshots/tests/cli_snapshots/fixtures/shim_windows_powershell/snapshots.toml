@@ -23,9 +23,11 @@ steps = [
   { argv = ["node", "prepare.cjs", "npm"], snapshot = false },
   { argv = ["npm", "--flag", "value with spaces", 'path\file'], comment = "The npm.exe proxy shares the same managed launcher policy." },
   { argv = ["npm", "--flag", "value with spaces", 'path\file'], tty = false, comment = "Non-interactive npm calls retain the batch launcher." },
+  { argv = ["npm", "--flag", "value with spaces", 'path\file', "--registry=https://example.com"], comment = "PowerShell would split this option at the colon, so npm keeps the batch launcher." },
   { argv = ["vp", "env", "exec", "--npm", "10.8.2", "npm", "--flag", "value with spaces", 'path\file'], comment = "Explicit npm selection uses the same interactive PowerShell launcher." },
   { argv = ["vp", "env", "exec", "--npm", "10.8.2", "npm.cmd", "--flag", "value with spaces", 'path\file'], comment = "Naming npm.cmd explicitly keeps the batch launcher even with interactive stdin." },
   { argv = ["vp", "env", "exec", "--npm", "10.8.2", "npm", "--flag", "value with spaces", 'path\file'], tty = false, comment = "With piped stdin, env exec keeps the batch launcher." },
+  { argv = ["vp", "env", "exec", "--npm", "10.8.2", "npm", "--flag", "value with spaces", 'path\file', "--registry=https://example.com"], comment = "Explicit npm selection preserves an option containing a colon." },
 ]
 
 [[case]]
@@ -53,6 +55,7 @@ env = { SHIM_TEST_VALUE = "inherited value" }
 steps = [
   { argv = ["node", "prepare.cjs", "npm"], snapshot = false },
   ["vp", "run", "probe"],
+  { argv = ["vp", "run", "probe", "--registry=https://example.com"], comment = "An option with a colon keeps the batch launcher." },
 ]
 
 [[case]]
