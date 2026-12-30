@@ -221,8 +221,11 @@ async fn print_env(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitSt
     let scope = EnvScope::parse(scope.as_deref())?;
     let modes = config::load_config().await?;
     let mut bin_dirs = Vec::new();
+    let mut managed_node = None;
     if scope.includes_node() {
-        bin_dirs.push(resolve_node_bin_dir(&cwd, &modes).await?.as_path().display().to_string());
+        let (bin_dir, runtime) = resolve_node_bin_dir(&cwd, &modes).await?;
+        bin_dirs.push(bin_dir.as_path().display().to_string());
+        managed_node = runtime;
     }
     if scope.includes_package_managers() {
         let selected =
@@ -235,17 +238,29 @@ async fn print_env(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitSt
             .as_ref()
             .map(|resolution| resolution.package_manager_type)
             .or_else(|| scope.package_manager());
-        let system_bin_dir = selected_type.and_then(|package_manager| {
+        let system_tool = selected_type.and_then(|package_manager| {
             if modes.package_manager_shim_mode_for(package_manager) == config::ShimMode::SystemFirst
             {
                 crate::shim::dispatch::find_system_tool(&package_manager.to_string())
-                    .and_then(|path| path.parent().map(vt_path::AbsolutePath::to_absolute_path_buf))
             } else {
                 None
             }
         });
-        if let Some(bin_dir) = system_bin_dir {
+        if let Some(tool) = &system_tool
+            && let Some(bin_dir) = tool.parent()
+        {
             bin_dirs.insert(0, bin_dir.as_path().display().to_string());
+            if let Some(runtime) = &managed_node {
+                let path = std::env::join_paths(&bin_dirs)
+                    .map_err(|error| Error::Other(error.to_string().into()))?;
+                let mut env = vp_shared::ToolPathEnv::new(path, "");
+                let npm = (selected_type == Some(vp_pm_cli::PackageManagerType::Npm))
+                    .then_some(tool.as_absolute_path());
+                crate::shim::dispatch::keep_selected_node_first(&mut env, runtime, npm, &cwd)?;
+                bin_dirs = std::env::split_paths(env.path())
+                    .map(|dir| dir.display().to_string())
+                    .collect();
+            }
         } else {
             let resolution = match scope.package_manager() {
                 Some(vp_pm_cli::PackageManagerType::Npm) => {
@@ -272,7 +287,7 @@ async fn print_env(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitSt
                 // Unpinned npm shares Node's bin directory, including in the pm-only scope.
                 // With the default `system`, the npm shim finds the npm of that Node.js.
                 bin_dirs.push(
-                    resolve_node_bin_dir(&cwd, &modes).await?.as_path().display().to_string(),
+                    resolve_node_bin_dir(&cwd, &modes).await?.0.as_path().display().to_string(),
                 );
             }
         }
@@ -294,29 +309,30 @@ async fn print_env(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitSt
 async fn resolve_node_bin_dir(
     cwd: &vt_path::AbsolutePath,
     config: &config::Config,
-) -> Result<AbsolutePathBuf, Error> {
+) -> Result<(AbsolutePathBuf, Option<vp_js_runtime::JsRuntime>), Error> {
     if config.node_shim_mode == config::ShimMode::SystemFirst
         && let Some(path) = crate::shim::dispatch::find_system_tool("node")
         && let Some(bin_dir) = path.parent()
     {
-        return Ok(bin_dir.to_absolute_path_buf());
+        return Ok((bin_dir.to_absolute_path_buf(), None));
     }
     if let Some(node) = config::select_default_system_node(config, cwd).await? {
-        return Ok(crate::shim::system_node::node_directory(&node).unwrap_or_else(|error| {
+        let bin_dir = crate::shim::system_node::node_directory(&node).unwrap_or_else(|error| {
             let directory = node.parent().unwrap_or(&node);
             let path = directory.as_path().display();
             vp_shared::output::warn(&format!(
                 "Failed to create a link to node: {error}. All tools in {path} come before the Vite+ shims."
             ));
             directory.to_absolute_path_buf()
-        }));
+        });
+        return Ok((bin_dir, None));
     }
 
     let resolution = config::resolve_version(cwd).await?;
     let runtime =
         vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, &resolution.version)
             .await?;
-    Ok(runtime.get_bin_prefix())
+    Ok((runtime.get_bin_prefix(), Some(runtime)))
 }
 
 fn format_path_snippet(shell: Shell, bin_dirs: &[String]) -> String {

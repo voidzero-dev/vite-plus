@@ -84,6 +84,7 @@ steps = [
   { argv = ["vp", "env", "exec", "--node", "22.23.4", "npx", "tool"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "npx follows the system npm." },
   { argv = ["vp", "env", "exec", "--node", "22.23.4", "sh", "-c", "node; npm run"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Child processes get the same tools." },
   { argv = ["vp", "env", "exec", "--node", "22.23.4", "vp", "install"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "A nested vp selects the same tools." },
+  { argv = ["sh", "-c", "eval \"$(vp env print)\" && node && npm run"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"], ["VP_NODE_VERSION", "22.23.4"]], comment = "The printed PATH selects the same tools." },
   # A file in the way stands for an install that Vite+ cannot write to.
   { argv = ["vpt", "rm", "-rf", "$VP_HOME/js_runtime/node/22.23.4/binary-only"], snapshot = false },
   { argv = ["vpt", "write-file", "$VP_HOME/js_runtime/node/22.23.4/binary-only", ""], snapshot = false },
