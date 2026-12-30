@@ -325,8 +325,10 @@ existing `packageManager` or `devEngines.packageManager` field remains the
 source of truth, while a project that relies only on its lockfile remains
 unpinned. In particular, migration does not turn the package-manager version
 used for its own install into a new exact requirement for contributors or CI.
-When migration infers an undeclared package manager, it prints a warning and
-points to `vp env pin` for projects that want to opt into an explicit pin.
+When migration infers an undeclared package manager, it prints a warning. To
+declare the package manager, add a `packageManager` field with an exact version
+or a `devEngines.packageManager` field to `package.json`. With the global `vp`
+CLI, you can also run `vp env pin <package-manager>@<version>`.
 
 What happens to each toolchain dependency, at a glance:
 
