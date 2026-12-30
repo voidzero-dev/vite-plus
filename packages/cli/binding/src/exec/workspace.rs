@@ -200,33 +200,43 @@ pub(super) async fn execute_exec_workspace(
             let path_env = build_package_path_env(pkg_path, &base_path_dirs, &base_path);
             let exec_dir: &vt_path::AbsolutePath =
                 if use_caller_cwd { cwd.as_ref() } else { pkg_path };
-            let mut cmd = build_exec_command(
+            let mut header = String::new();
+            let start = std::time::Instant::now();
+            let spawned = build_exec_command(
                 args.shell_mode,
                 &args.command,
                 &cmd_display,
                 &path_env,
                 exec_dir,
-            )?;
-            cmd.env("PATH", &path_env)
-                .env(vp_shared::env_vars::VP_PATH_INJECTED_TOOLS, &injected_tools)
-                .env("VP_PACKAGE_NAME", &pkg_name);
+            )
+            .and_then(|mut cmd| {
+                cmd.env("PATH", &path_env)
+                    .env(vp_shared::env_vars::VP_PATH_INJECTED_TOOLS, &injected_tools)
+                    .env("VP_PACKAGE_NAME", &pkg_name);
 
-            // Node.js makes a pipe non-blocking for every process that shares it, and then other
-            // commands can fail to write. Give each command its own pipes, except on a terminal.
-            let mut header = String::new();
-            if vp_shared::is_stdout_terminal() {
-                vp_shared::output::raw(&vt_str::format!("{pkg_name}$ {cmd_display}"));
-            } else {
-                // A full pipe would block this loop, so the forwarder writes the line.
-                header = format!("{pkg_name}$ {cmd_display}\n");
-                cmd.stdout(Stdio::piped());
-            }
-            if !vp_shared::is_stderr_terminal() {
-                cmd.stderr(Stdio::piped());
-            }
-
-            let start = std::time::Instant::now();
-            let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+                // Node.js makes a pipe non-blocking for every process that shares it, and then
+                // other commands can fail to write. Give each command its own pipes, except on a
+                // terminal.
+                if vp_shared::is_stdout_terminal() {
+                    vp_shared::output::raw(&vt_str::format!("{pkg_name}$ {cmd_display}"));
+                } else {
+                    // A full pipe would block this loop, so the forwarder writes the line.
+                    header = format!("{pkg_name}$ {cmd_display}\n");
+                    cmd.stdout(Stdio::piped());
+                }
+                if !vp_shared::is_stderr_terminal() {
+                    cmd.stderr(Stdio::piped());
+                }
+                cmd.spawn().map_err(|e| Error::Anyhow(e.into()))
+            });
+            let mut child = match spawned {
+                Ok(child) => child,
+                Err(error) => {
+                    vp_shared::output::error(&vt_str::format!("{pkg_name}: {error}"));
+                    handles.push((pkg_name, None));
+                    continue;
+                }
+            };
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
             let (stdout_turn, stderr_turn) = (Arc::clone(&stdout_turn), Arc::clone(&stderr_turn));
@@ -241,17 +251,21 @@ pub(super) async fn execute_exec_workspace(
                 );
                 status.map(|status| (status, duration, stdout.and(stderr)))
             });
-            handles.push((pkg_name, handle));
+            handles.push((pkg_name, Some(handle)));
         }
 
         let mut worst_exit = 0u8;
         for (name, handle) in handles {
-            let (status, duration, output) = handle
-                .await
-                .map_err(|e| Error::Anyhow(e.into()))?
-                .map_err(|e| Error::Anyhow(e.into()))?;
-            forwarded = forwarded.and(output);
-            let code = vp_shared::exit_code_from_status(status) as u8;
+            let (code, duration) = if let Some(handle) = handle {
+                let (status, duration, output) = handle
+                    .await
+                    .map_err(|e| Error::Anyhow(e.into()))?
+                    .map_err(|e| Error::Anyhow(e.into()))?;
+                forwarded = forwarded.and(output);
+                (vp_shared::exit_code_from_status(status) as u8, duration)
+            } else {
+                (1, std::time::Duration::ZERO)
+            };
             if code > worst_exit {
                 worst_exit = code;
             }
