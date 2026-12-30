@@ -63,7 +63,7 @@ pub struct ListArgs {
     pub(crate) global: bool,
 
     /// Additional arguments
-    #[arg(last = true, allow_hyphen_values = true)]
+    #[arg(last = true, allow_hyphen_values = true, conflicts_with = "global")]
     pub(crate) pass_through_args: Vec<String>,
 }
 
