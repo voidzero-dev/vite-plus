@@ -136,7 +136,7 @@ Without the global `vp`, Vite+ does not download package managers. The package m
 - `--no-agent` skips agent instruction setup
 - `--editor <name>` writes editor config files for `vscode`, `zed`, or `jetbrains`
 - `--no-editor` skips editor config setup
-- `--git` runs `git init`, which follows your Git settings. For example, set `init.defaultObjectFormat` to `sha256` to create a SHA-256 repository.
+- `--git` runs `git init`, which follows your global Git settings. For example, with Git 2.47 or later, run `git config --global init.defaultObjectFormat sha256` to create SHA-256 repositories.
 - `--no-git` skips git repository initialization
 - `--package-manager <name>` uses a specified package manager (`pnpm`, `npm`, `yarn`, or `bun`). Outside an existing monorepo, a package manager that the template declares installs the project. See [Package manager selection](#package-manager-selection).
 - `--approve-builds` approves and runs gated dependency build scripts without prompting
