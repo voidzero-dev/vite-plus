@@ -1,0 +1,9 @@
+{
+  "name": "command-vpx-script-compile-cache",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.22.1"
+  }
+}

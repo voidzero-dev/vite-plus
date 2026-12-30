@@ -1,0 +1,13 @@
+[[case]]
+name = "vpx_script_compile_cache"
+vp = ["local", "global"]
+comment = "vpx keeps the compiled code of a script in the project's node_modules, like oxnode."
+steps = [
+  { argv = ["vpt", "mkdir", "node_modules"] },
+  { argv = ["vpx", "./main.ts"] },
+  { argv = ["vpx", "./main.ts"], envs = [["CI", "true"]], comment = "A CI job starts without a cache, so it does not fill one" },
+  { argv = ["node", "--import", "vite-plus/register", "./main.ts"], comment = "Only vpx turns it on" },
+  { argv = ["vp", "run", "generate"] },
+  { argv = ["vpt", "rm", "-r", "node_modules/.cache"] },
+  { argv = ["vp", "run", "generate"], comment = "The compiled code is no input of a cached task, so this is a cache hit" },
+]
