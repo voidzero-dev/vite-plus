@@ -46,6 +46,7 @@ import {
   collectProjectDependencyNames,
   defaultFmtIgnorePatterns,
   ensureViteConfig,
+  findConfigArgs,
   getExistingOxcConfigPreserveReason,
   getWorkspaceProjectPaths,
   hasOnlyInjectedDefaults,
@@ -167,7 +168,11 @@ function manualConnection(file: string, viteConfig: string, tool: OxcTool): stri
 function createResolver(condition: 'import' | 'require'): ResolverFactory {
   return new ResolverFactory({
     extensions: ['.ts', '.mts', '.js', '.mjs', '.json'],
-    extensionAlias: { '.js': ['.ts', '.js'], '.mjs': ['.mts', '.mjs'] },
+    extensionAlias: {
+      '.js': ['.ts', '.js'],
+      '.mjs': ['.mts', '.mjs'],
+      '.cjs': ['.cts', '.cjs'],
+    },
     conditionNames: ['node', condition, 'module-sync', 'default'],
   });
 }
@@ -206,7 +211,8 @@ function readLocalModules(
   return files;
 }
 
-function readTypeScriptModules(config: string): TypeScriptModules {
+/** The TypeScript and JSON files that a file starts to import if it imports this config. */
+export function readTypeScriptModules(config: string): TypeScriptModules {
   const extensionImports = new Map<string, string>();
   const files = readLocalModules(config, true, ({ ast, file }) => {
     // TypeScript accepts any extension if the whole statement imports or exports types.
@@ -222,7 +228,7 @@ function readTypeScriptModules(config: string): TypeScriptModules {
   });
   const modules = new Map<string, string | undefined>();
   for (const file of files) {
-    if (/\.(?:m?ts|json)$/.test(file)) {
+    if (/\.(?:[cm]?ts|json)$/.test(file)) {
       modules.set(file, extensionImports.get(file));
     }
   }
@@ -975,20 +981,19 @@ function replaceConfigArgs(command: string, cwd: string): string {
       continue;
     }
     const start = values.findIndex(
-      (value, index) => value === 'vp' && ['lint', 'fmt'].includes(values[index + 1]),
+      (value, index) => value === 'vp' && ['lint', 'fmt', 'format'].includes(values[index + 1]),
     );
     if (start === -1 || directory === undefined) {
       continue;
     }
-    for (let index = start + 2; index < tokens.length; index++) {
-      const inline = /^(?:-c|--config)=/.exec(values[index])?.[0];
-      if (inline === undefined && !['-c', '--config'].includes(values[index - 1])) {
-        continue;
-      }
-      const file = path.resolve(directory, values[index].slice(inline?.length ?? 0));
+    // `vp` removes the first `--`, so the tool still reads the arguments after it.
+    const args = start + (values[start + 2] === '--' ? 3 : 2);
+    for (const { index, value } of findConfigArgs(values.slice(args))) {
+      const token = tokens[args + index];
+      const file = path.resolve(directory, value);
       const viteConfig = connectedViteConfig(file);
-      const position = command.lastIndexOf(path.basename(file), tokens[index].end);
-      if (viteConfig && position >= tokens[index].start) {
+      const position = command.lastIndexOf(path.basename(file), token.end);
+      if (viteConfig && position >= token.start) {
         const from = position + offset;
         result =
           result.slice(0, from) + viteConfig + result.slice(from + path.basename(file).length);
@@ -1027,7 +1032,7 @@ function replaceOxcConfigArgs(commands: JsonObject, cwd: string): JsonObject {
 }
 
 const UNSUPPORTED_CONFIG_ARG_RE =
-  /\bvp (?:lint|fmt)\b[^&|;\n]*\s(?:-c|--config)[\s=]\S*\b(ox(?:lint|fmt)\.config\.m?ts)\b/;
+  /\bvp (?:lint|fmt|format)\b[^&|;\n]*\s(?:-c|(?:-c[\s=]?|--config[\s=])\S*\b)(ox(?:lint|fmt)\.config\.m?ts)\b/;
 
 function warnConfigArg(source: string, location: string, report?: MigrationReport): void {
   const filename = UNSUPPORTED_CONFIG_ARG_RE.exec(source)?.[1];

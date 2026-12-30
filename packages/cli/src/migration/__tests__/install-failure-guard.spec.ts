@@ -105,6 +105,20 @@ describe('handleInstallResult', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it("adds what to do about pnpm's trust policy to the usual advice", () => {
+    const report = createMigrationReport();
+    const trustPolicyFix =
+      "If pnpm's `trustPolicy` blocks a release named in pnpm's output, allow it.";
+
+    handleInstallResult(
+      { status: 'failed', durationMs: 1234, exitCode: 1, trustPolicyFix },
+      rootDir,
+      report,
+    );
+    expect(report.warnings).toEqual([`${failureMessage(1)} ${trustPolicyFix}`]);
+    expect(process.exitCode).toBe(1);
+  });
+
   it('records each pending build once across installs', () => {
     const report = createMigrationReport();
 

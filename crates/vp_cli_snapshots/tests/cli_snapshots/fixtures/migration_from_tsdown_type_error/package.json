@@ -1,0 +1,12 @@
+{
+  "name": "migration-from-tsdown-type-error",
+  "private": true,
+  "scripts": {
+    "build": "tsdown"
+  },
+  "devDependencies": {
+    "tsdown": "0.22.0",
+    "vite": "^7.0.0"
+  },
+  "packageManager": "pnpm@12.11.2"
+}

@@ -1689,15 +1689,17 @@ fn merge_tsdown_config_content(
     let content_with_import =
         format!("import tsdownConfig from '{import_path}';\n\n{vite_config_content}");
 
-    // Step 2: Add pack: tsdownConfig to defineConfig reachable from the default export
-    let pack_rule = MERGE_CONFIG_RULES.replace("__PROPERTY__", "pack: tsdownConfig");
-    let (final_content, updated) =
-        apply_default_export_merge_rules(&content_with_import, &pack_rule)?;
-    if !updated {
-        return Ok(MergeResult { content: vite_config_content.to_owned(), updated: false });
-    }
-
-    Ok(MergeResult { content: final_content, updated })
+    // Step 2: Add pack: tsdownConfig to the config reachable from the default export
+    let property = "pack: tsdownConfig";
+    let pack_rule = MERGE_CONFIG_RULES.replace("__PROPERTY__", property);
+    let (content, updated) = apply_default_export_merge_rules(&content_with_import, &pack_rule)?;
+    let merged = updated
+        .then_some(content)
+        .or_else(|| add_to_exported_config(&content_with_import, "pack", property));
+    Ok(MergeResult {
+        updated: merged.is_some(),
+        content: merged.unwrap_or_else(|| vite_config_content.to_owned()),
+    })
 }
 
 #[cfg(test)]
@@ -1894,7 +1896,7 @@ export default defineConfig(({ mode }) => {
     }
 
     #[test]
-    fn test_merge_json_config_function_forms() {
+    fn test_merge_config_function_forms() {
         for (source, expected) in [
             // The template of Tauri
             ("defineConfig(() => ({ base: '/' }))", "defineConfig(() => ({ fmt: {}, base: '/' }))"),
@@ -1934,6 +1936,18 @@ export default defineConfig(({ mode }) => {
             assert_eq!(content, expected);
             assert!(result.updated);
             assert!(has_config_key(&result.content, "fmt").unwrap(), "{content}");
+
+            let result = merge_tsdown_config_content(&source, "./tsdown.config.ts").unwrap();
+            let content = result.content.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(
+                content,
+                format!(
+                    "import tsdownConfig from './tsdown.config.js'; {}",
+                    expected.replace("fmt: {}", "pack: tsdownConfig")
+                )
+            );
+            assert!(result.updated);
+            assert!(has_config_key(&result.content, "pack").unwrap(), "{content}");
         }
     }
 

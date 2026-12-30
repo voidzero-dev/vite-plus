@@ -32,11 +32,11 @@ pub struct RemoveArgs {
     pub(crate) recursive: bool,
 
     /// Remove global packages
-    #[arg(short = 'g', long)]
+    #[arg(short = 'g', long, group = "managed_global")]
     pub(crate) global: bool,
 
     /// Preview what would be removed without actually removing (only with -g)
-    #[arg(long, requires = "global")]
+    #[arg(long, requires = "managed_global")]
     pub(crate) dry_run: bool,
 
     /// Packages to remove
@@ -44,7 +44,7 @@ pub struct RemoveArgs {
     pub(crate) packages: Vec<String>,
 
     /// Additional arguments to pass through to the package manager
-    #[arg(last = true, allow_hyphen_values = true)]
+    #[arg(last = true, allow_hyphen_values = true, conflicts_with = "global")]
     pub(crate) pass_through_args: Vec<String>,
 }
 
@@ -81,9 +81,13 @@ impl Npm {
 
         cmd.arg("uninstall").repeated("--workspace", args.filter.iter());
         if args.workspace_root || args.recursive {
+            cmd.npm_workspace_prefix(args.filter.is_empty());
             cmd.arg("--include-workspace-root");
         }
-        cmd.arg_if("--workspaces", args.recursive)
+        // Reset `workspaces=true` from npmrc. `false` would conflict with a forwarded `--workspace`.
+        let root_only = args.workspace_root && !args.recursive && args.filter.is_empty();
+        cmd.arg_if("--workspaces=null", root_only)
+            .arg_if("--workspaces", args.recursive)
             .arg_if("--save-dev", args.save_dev)
             .arg_if("--save-optional", args.save_optional)
             .arg_if("--save-prod", args.save_prod)
@@ -389,7 +393,10 @@ mod tests {
         let command = expect_run(resolution.outcome);
 
         assert_eq!(command.program, "npm");
-        assert_eq!(command.args, vec!["uninstall", "--include-workspace-root", "typescript"]);
+        assert_eq!(
+            command.args,
+            vec!["uninstall", "--include-workspace-root", "--workspaces=null", "typescript"]
+        );
     }
 
     #[test]

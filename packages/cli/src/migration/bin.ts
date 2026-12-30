@@ -880,6 +880,8 @@ async function runMigrationInstall(
     summary = await runViteInstall(workspace.rootDir, interactive, installArgs, {
       silent: true,
       packageManager,
+      // Migration can change which release `trustPolicy` blocks, so only the last install explains it.
+      explainTrustPolicy: options.refreshLockfile && packageManager === PackageManager.pnpm,
       skipLifecycleSetup: true,
     });
     return summary;
@@ -1888,6 +1890,15 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       if (fullConfigResult.needsInstall) {
         needsInstall = true;
       }
+      if (tsupMigrated) {
+        // A script that ran tsup can now need tsdown.
+        retainedImportDependencies = collectRetainedImportDependencies(
+          workspaceInfoOptional,
+          importRuleConfig,
+          report,
+          { rewritesScripts: false },
+        );
+      }
     }
 
     if (plan.shouldSetupHooks) {
@@ -1912,6 +1923,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           workspaceInfoOptional,
           importRuleConfig,
           report,
+          { rewritesScripts: false },
         );
         if (bootstrapPending(retainedImportDependencies)) {
           await reconcileBootstrap(retainedImportDependencies);
@@ -2008,6 +2020,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           workspaceInfoOptional,
           resolvedImportRuleConfig,
           report,
+          { rewritesScripts: false },
         );
       }
       updateMigrationProgress('Rewriting toolchain imports across the workspace');

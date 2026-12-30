@@ -13,19 +13,19 @@ pub struct UpdateArgs {
     pub(crate) latest: bool,
 
     /// Update global packages
-    #[arg(short = 'g', long)]
+    #[arg(short = 'g', long, group = "managed_global")]
     pub(crate) global: bool,
 
     /// Number of global package updates to run in parallel (only with -g)
-    #[arg(long, requires = "global", value_parser = parse_positive_usize)]
+    #[arg(long, requires = "managed_global", value_parser = parse_positive_usize)]
     pub(crate) concurrency: Option<usize>,
 
     /// Reinstall up-to-date global packages installed with a different Node.js version
-    #[arg(long, requires = "global")]
+    #[arg(long, requires = "managed_global")]
     pub(crate) reinstall_node_mismatch: bool,
 
     /// Skip up-to-date global packages installed with a different Node.js version
-    #[arg(long, requires = "global")]
+    #[arg(long, requires = "managed_global")]
     pub(crate) ignore_node_mismatch: bool,
 
     /// Update recursively in all workspace packages
@@ -68,7 +68,7 @@ pub struct UpdateArgs {
     pub(crate) packages: Vec<String>,
 
     /// Additional arguments to pass through to the package manager
-    #[arg(last = true, allow_hyphen_values = true)]
+    #[arg(last = true, allow_hyphen_values = true, conflicts_with = "global")]
     pub(crate) pass_through_args: Vec<String>,
 }
 
@@ -95,7 +95,10 @@ impl Resolve<UpdateArgs> for Pnpm {
 impl Resolve<UpdateArgs> for Npm {
     fn resolve(&self, args: &UpdateArgs, _diag: &mut Diagnostics) -> CommandResolution {
         let mut cmd = CommandBuilder::new("npm");
-        cmd.arg("update").repeated("--workspace", args.filter.iter());
+        // `-w` adds the root to the current member. With the prefix, npm would update every member.
+        cmd.npm_workspace_prefix(args.recursive && args.filter.is_empty())
+            .arg("update")
+            .repeated("--workspace", args.filter.iter());
         if args.workspace_root || args.recursive {
             cmd.arg("--include-workspace-root");
         }

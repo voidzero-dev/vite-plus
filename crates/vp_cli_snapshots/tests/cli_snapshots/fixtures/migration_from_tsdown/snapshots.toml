@@ -14,6 +14,18 @@ steps = [
 ]
 
 [[case]]
+name = "migration_from_tsdown_function_config"
+vp = "global"
+comment = "Add `pack` to a Vite config that exports a function without `defineConfig`, and list the tsdown config in the composite TypeScript project of the Vite config."
+steps = [
+  { argv = ["vpt", "write-file", "tsconfig.node.json", "{ \"compilerOptions\": { \"composite\": true }, \"include\": [\"vite.config.ts\"] }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import type { UserConfig } from 'vite';\n\nexport default ({ mode }: { mode: string }): UserConfig => {\n  return { base: mode === 'production' ? '/app/' : '/' };\n};\n"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts", "tsconfig.node.json"],
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "should not change the project again" },
+]
+
+[[case]]
 name = "migration_from_tsdown_tsgo"
 vp = "global"
 comment = "Convert dts.tsgo to dts.generator and preserve the result on a second migration."
@@ -64,6 +76,18 @@ comment = "Drop the default config file from a script, and keep tsdown for a scr
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "scripts.build", "tsdown --config tsdown.config.ts"], snapshot = false },
   { argv = ["vpt", "json-edit", "package.json", "scripts.build:umd", "tsdown --config tsdown.umd.config.ts"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
+name = "migration_from_tsdown_kept_command"
+vp = "global"
+comment = "Keep tsdown for a command that migration does not rewrite, also on a second migration."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "scripts.release", "env NODE_ENV=production tsdown"], snapshot = false },
   ["vp", "migrate", "--no-interactive"],
   ["vpt", "print-file", "package.json"],
   ["vp", "migrate", "--no-interactive"],

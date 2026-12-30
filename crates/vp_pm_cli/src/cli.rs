@@ -882,6 +882,30 @@ mod tests {
     }
 
     #[test]
+    fn npm_workspace_scopes_pass_the_workspace_prefix() {
+        let manager = package_manager(PackageManagerType::Npm, "11.19.0");
+        for (args, expected) in [
+            (vec!["remove", "react"], false),
+            (vec!["remove", "-w", "react"], true),
+            (vec!["remove", "-r", "react"], true),
+            (vec!["remove", "-w", "--filter", "app", "react"], false),
+            (vec!["add", "react"], false),
+            (vec!["add", "-w", "react"], true),
+            (vec!["add", "-w", "--filter", "app", "react"], false),
+            (vec!["install", "-w", "react"], true),
+            (vec!["install", "-w"], false),
+            (vec!["update", "-w"], false),
+            (vec!["update", "-r"], true),
+            (vec!["update", "-r", "--filter", "app"], false),
+            (vec!["unlink", "-r", "react"], true),
+        ] {
+            let resolution = parse(&args).unwrap().resolve_for_manager(&manager).unwrap();
+            let command = expect_run(resolution.outcome);
+            assert_eq!(command.npm_workspace_prefix, expected, "{args:?}");
+        }
+    }
+
+    #[test]
     fn yarn_before_3_rejects_lockfile_only_when_adding_packages() {
         for version in ["2.4.2", "2.0.0", "1.22.22"] {
             let manager = package_manager(PackageManagerType::Yarn, version);
@@ -1207,6 +1231,27 @@ mod tests {
         ));
 
         assert!(parse(&["install"]).unwrap().managed_global_command().is_none());
+    }
+
+    // For an argument, clap skips `requires` if another option conflicts with it. It does not
+    // skip it for a group.
+    #[test]
+    fn global_only_options_always_require_global() {
+        for (command, options) in [
+            ("install", &["--node=22", "--concurrency=2"][..]),
+            ("add", &["--node=22", "--concurrency=2"]),
+            ("remove", &["--dry-run"]),
+            ("update", &["--concurrency=2", "--reinstall-node-mismatch", "--ignore-node-mismatch"]),
+            ("outdated", &["--concurrency=2"]),
+        ] {
+            for option in options {
+                for project_args in [&["-D"][..], &["--", "--no-audit"]] {
+                    let args = [&[command, option, "react"], project_args].concat();
+                    let error = parse(&args).expect_err(&args.join(" "));
+                    assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+                }
+            }
+        }
     }
 
     #[test]

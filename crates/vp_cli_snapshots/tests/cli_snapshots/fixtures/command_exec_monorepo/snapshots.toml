@@ -85,3 +85,16 @@ steps = [
   { argv = ["sh", "-c", "ulimit -f 1; vp exec --filter 'app-*' --parallel --report-summary -- node -p \"'x'.repeat(4096)\" > output.log"], comment = "Output that cannot be written, as on a full disk, fails the run", continue-on-failure = true },
   { argv = ["node", "-p", "const s = require('./vp-exec-summary.json').executionStatus; Object.keys(s).map((name) => `${name}: ${s[name].status}`).join('\\n')"], comment = "The summary is still written" },
 ]
+
+[[case]]
+name = "exec_parallel_runs_other_packages_without_the_command"
+vp = "local"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["vpt", "write-file", "packages/lib-c/node_modules/.bin/helper", "#!/bin/sh\nsleep 0.5\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app-b/node_modules/.bin/helper", "#!/bin/sh\nsleep 0.5\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "packages/lib-c/node_modules/.bin/helper"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "packages/app-b/node_modules/.bin/helper"], snapshot = false },
+  { argv = ["vp", "exec", "--filter", "./packages/*", "--parallel", "--report-summary", "--", "helper"], comment = "app-a does not have the command, but the other packages run", continue-on-failure = true },
+  { argv = ["node", "-p", "const s = require('./vp-exec-summary.json').executionStatus; Object.keys(s).map((name) => `${name}: ${s[name].status}`).join('\\n')"], continue-on-failure = true },
+]
