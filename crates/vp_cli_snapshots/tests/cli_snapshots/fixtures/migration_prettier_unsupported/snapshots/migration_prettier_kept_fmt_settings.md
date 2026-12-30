@@ -58,8 +58,6 @@ pass: Found no warnings or lint errors in 2 files (<duration>, <n> threads)
 the commit hook
 
 ```
-⚠ Skipping backup because there’s no initial commit yet. This might result in data loss.
-
 ✔ vp check --fix --no-fmt
 ```
 
