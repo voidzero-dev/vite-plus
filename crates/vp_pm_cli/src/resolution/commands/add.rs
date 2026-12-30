@@ -229,9 +229,13 @@ impl Npm {
             return cmd.into();
         }
 
-        cmd.arg("install")
+        let root_only = args.workspace_root && args.filter.is_empty();
+        cmd.npm_workspace_prefix(root_only)
+            .arg("install")
             .repeated("--workspace", args.filter.iter())
-            .arg_if("--include-workspace-root", args.workspace_root);
+            .arg_if("--include-workspace-root", args.workspace_root)
+            // Reset `workspaces=true` from npmrc, as `vp remove -w` does.
+            .arg_if("--workspaces=null", root_only);
         match args.save_dependency.target() {
             Some(SaveDependencyTarget::Production) => {
                 // `--save` overrides npm's `save=false` setting when the user explicitly selects production.
@@ -631,7 +635,10 @@ mod tests {
         let command = expect_run(resolution.outcome);
 
         assert_eq!(command.program, "npm");
-        assert_eq!(command.args, vec!["install", "--include-workspace-root", "typescript"]);
+        assert_eq!(
+            command.args,
+            vec!["install", "--include-workspace-root", "--workspaces=null", "typescript"]
+        );
     }
 
     #[test]
