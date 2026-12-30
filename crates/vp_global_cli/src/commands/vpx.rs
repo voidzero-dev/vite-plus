@@ -326,7 +326,7 @@ async fn execute_global_binary(bin: GlobalBinary, args: &[String], cwd: &Absolut
 /// A package directory names no program: `vp dlx` runs it. It is checked first because
 /// on Windows the `PATHEXT` lookup, which finds `tool.cmd` for `./tool`, would also find
 /// a `tool.cmd` next to a `tool` directory.
-fn find_explicit_program(path: &str, cwd: &AbsolutePath) -> Option<AbsolutePathBuf> {
+pub(super) fn find_explicit_program(path: &str, cwd: &AbsolutePath) -> Option<AbsolutePathBuf> {
     if cwd.join(path).as_path().is_dir() {
         return None;
     }

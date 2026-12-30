@@ -385,6 +385,13 @@ fn is_script(token: &str, cwd: &AbsolutePath) -> Result<bool, ScriptError> {
     }
     // A missing explicit path never falls through to a package download.
     if !path.as_path().exists() {
+        // On Windows, PATHEXT can still resolve an extensionless path to a program.
+        #[cfg(windows)]
+        if path.as_path().extension().is_none()
+            && super::vpx::find_explicit_program(token, cwd).is_some()
+        {
+            return Ok(false);
+        }
         return Err(ScriptError::NotFound(token.to_owned()));
     }
     // `#!/usr/bin/env vpx` in an extensionless file. Without this, the `PATH`
@@ -715,13 +722,24 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn missing_script_on_the_current_drive_is_not_a_package() {
-        let (_dir, cwd) = project(&[]);
-        let file = cwd.join(r"tools\@scope\missing.js");
-        let mut components = file.as_path().components();
-        components.next(); // Drop the drive prefix, keeping the root separator.
-        let rooted = components.as_path().display().to_string();
-        assert_eq!(detect(std::slice::from_ref(&rooted), &cwd), Err(ScriptError::NotFound(rooted)));
+    fn detect_paths_rooted_on_the_current_drive() {
+        let (_dir, cwd) = project(&[
+            (r"tools\deploy.cmd".into(), String::new()),
+            (r"tools\@scope\build.exe".into(), String::new()),
+        ]);
+        let rooted = |relative: &str| {
+            let file = cwd.join(relative);
+            let mut components = file.as_path().components();
+            components.next(); // Drop the drive prefix, keeping the root separator.
+            components.as_path().display().to_string()
+        };
+        for name in [r"tools\deploy", r"tools\@scope\build"] {
+            assert_eq!(detect(&[rooted(name)], &cwd), Ok(None), "{name}");
+        }
+        for name in [r"tools\missing", r"tools\@scope\missing.js"] {
+            let path = rooted(name);
+            assert_eq!(detect(std::slice::from_ref(&path), &cwd), Err(ScriptError::NotFound(path)));
+        }
     }
 
     /// The cases in `vpx_script_cases.json`, which
