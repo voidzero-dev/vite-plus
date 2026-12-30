@@ -233,6 +233,15 @@ describe('runCommandAndDetectProjectDir', () => {
         ).toEqual(project('feature/web'));
       });
 
+      it('selects the first of the new packages at the same depth', async () => {
+        expect(
+          await detectProject(order(['app', 'app-e2e']), () => {
+            writePackageJson('app');
+            writePackageJson('app-e2e');
+          }),
+        ).toEqual(project('app'));
+      });
+
       it.each([undefined, '--overwrite', 'other'])(
         'does not select a replaced package for the target %s',
         async (requestedDir) => {
