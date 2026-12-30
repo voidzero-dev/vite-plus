@@ -25,7 +25,7 @@ import {
 import {
   collectHookTools,
   collectKeptScriptTools,
-  collectRemainingOxcRuns,
+  collectRemainingRuns,
   findKeptOxcTools,
   planVitestDeclarations,
   projectUsesVitestDirectly,
@@ -39,6 +39,7 @@ import {
   findPackageDir,
   MODULE_REFERENCE_START,
   OPT_IN_BROWSER_PROVIDERS,
+  OXC_TOOL_NAMES,
   OXLINT_PLUGINS_PACKAGE,
   packageDeclaresRuntimeDependency,
   packageOwnsOxlintApi,
@@ -49,7 +50,7 @@ import {
 } from './shared.ts';
 
 /** The tools that migration keeps for a Git hook. It moves the config of the other ones. */
-const HOOK_TOOLS = ['oxlint', 'oxfmt', 'vitest'];
+const HOOK_TOOLS = ['oxlint', 'oxfmt', 'tsdown', 'vitest'];
 
 type WorkspaceProjects = { rootDir: string; packages?: ReadonlyArray<{ path: string }> };
 
@@ -62,13 +63,18 @@ export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProject
  * Find the managed packages that supply imports the migration leaves alone: Vitest imports
  * preserved by the lint rule, and `oxlint` or `oxfmt` imports without a Vite+ equivalent.
  * The current Git hooks and their lint-staged commands also need these tools until Vite+ hooks
- * replace them. The tools of {@link findKeptOxcTools} and {@link collectRemainingOxcRuns} also stay.
+ * replace them. The tools of {@link findKeptOxcTools} and {@link collectRemainingRuns} also stay.
+ * Set `rewritesScripts` to `false` after the scripts were migrated.
  */
 export function collectRetainedImportDependencies(
   workspace: WorkspaceProjects,
   importRuleConfig: string | null | undefined,
   report?: MigrationReport,
-  { keepsHooks = true, merges }: { keepsHooks?: boolean; merges?: OxcMerges } = {},
+  {
+    keepsHooks = true,
+    merges,
+    rewritesScripts = true,
+  }: { keepsHooks?: boolean; merges?: OxcMerges; rewritesScripts?: boolean } = {},
 ): RetainedImportDependencies {
   const retained = { vitest: new Set<string>(), bundled: new Map<string, Set<string>>() };
   const ruleConfig = importRuleConfig === null ? DISABLED_IMPORT_RULE_CONFIG : importRuleConfig;
@@ -154,15 +160,20 @@ export function collectRetainedImportDependencies(
     }
   }
   const result = keepsTools ? { ...retained, keptTools } : retained;
-  // Without a declaration there is nothing to keep, so skip the scan of the source tree.
-  if (declaring('oxlint').length + declaring('oxfmt').length === 0) {
+  // Without a declaration there is nothing to keep, so skip the scans.
+  const tools = new Set([...OXC_TOOL_NAMES, 'tsdown'].filter((name) => declaring(name).length > 0));
+  if (tools.size === 0) {
     return result;
   }
-  for (const { tool, file, packages } of collectRemainingOxcRuns(projectPaths)) {
+  const remaining = collectRemainingRuns(projectPaths, tools, { rewritesScripts });
+  for (const { tool, file, packages } of remaining) {
     // `pnpm --filter web exec oxlint` can use the tool of either package.
     for (const dir of [path.dirname(file), ...packages]) {
       retainTool(dir, tool);
     }
+  }
+  if (declaring('oxlint').length + declaring('oxfmt').length === 0) {
+    return result;
   }
   const { packages, unreadablePaths } = findRetainedOxcPackages(
     workspace.rootDir,
