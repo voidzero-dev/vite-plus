@@ -6860,8 +6860,14 @@ function isConfigProperty(editor: SourceEditor, property: Node): boolean {
   return false;
 }
 
-/** Whether consumers of the package can load the file. They do not get `vite-plus`. */
+/**
+ * Whether consumers of the package can load the file. They do not get `vite-plus`. Node.js does
+ * not load TypeScript from `node_modules`, so a TypeScript file does not count.
+ */
 function publishesFile(projectPath: string, filename: string): boolean {
+  if (!filename.endsWith('js')) {
+    return false;
+  }
   const pkg: JsonObject | undefined = readPackageJsonIfExists(
     path.join(projectPath, 'package.json'),
   );
