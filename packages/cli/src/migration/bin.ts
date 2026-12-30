@@ -880,6 +880,8 @@ async function runMigrationInstall(
     summary = await runViteInstall(workspace.rootDir, interactive, installArgs, {
       silent: true,
       packageManager,
+      // Migration can change which release `trustPolicy` blocks, so only the last install explains it.
+      explainTrustPolicy: options.refreshLockfile && packageManager === PackageManager.pnpm,
       skipLifecycleSetup: true,
     });
     return summary;

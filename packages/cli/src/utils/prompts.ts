@@ -14,6 +14,7 @@ import { reconcilePreviewBridgeRegistry } from './preview-registry.ts';
 import { describeReleaseAgeBlock } from './release-age.ts';
 import { getSilentSpinner, getSpinner } from './spinner.ts';
 import { accent } from './terminal.ts';
+import { describeTrustPolicyFix } from './trust-policy.ts';
 
 export interface CommandRunSummary {
   durationMs: number;
@@ -27,6 +28,8 @@ export interface CommandRunSummary {
   pendingBuilds?: Array<string>;
   /** What to do when a release-age policy blocked the install. */
   releaseAgeBlock?: string;
+  /** What to do if pnpm's `trustPolicy` blocks a release that the output names. */
+  trustPolicyFix?: string;
 }
 
 // npm comes before yarn: it ships with Node.js, while a yarn on PATH is often Yarn Classic.
@@ -107,6 +110,8 @@ export async function runViteInstall(
   options?: {
     silent?: boolean;
     packageManager?: PackageManager;
+    /** Add `trustPolicyFix` to a failure. */
+    explainTrustPolicy?: boolean;
     /** Keep creation's resolved version when installation runs in the generated project. */
     packageManagerOverride?: string;
     /**
@@ -174,6 +179,9 @@ export async function runViteInstall(
       exitCode,
       status: 'failed',
       releaseAgeBlock: describeReleaseAgeBlock(combinedOutput),
+      trustPolicyFix: options?.explainTrustPolicy
+        ? describeTrustPolicyFix(combinedOutput)
+        : undefined,
     } satisfies CommandRunSummary;
   }
 }
