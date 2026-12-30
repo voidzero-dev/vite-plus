@@ -2432,10 +2432,11 @@ impl PackageRewriteContext {
     }
 }
 
-/// Whether a file is a Vite config with an option that migration adds. Only the `defineConfig`
-/// of `vite-plus` accepts these options.
+/// Whether a file is the Vite config of a package with an option that migration adds. Only the
+/// `defineConfig` of `vite-plus` accepts these options.
 fn has_vite_plus_options(file_path: &Path) -> bool {
     file_path.file_stem().is_some_and(|name| name == "vite.config")
+        && file_path.with_file_name("package.json").is_file()
         && std::fs::read_to_string(file_path).is_ok_and(|content| {
             ["fmt", "lint", "pack", "staged"]
                 .iter()
@@ -6378,6 +6379,7 @@ export default defineConfig({});"#
             write_pack_fixture(temp.path(), "package.json", manifest);
             write_pack_fixture(temp.path(), "vite.config.ts", &config);
             write_pack_fixture(temp.path(), "vitest.config.ts", &config);
+            write_pack_fixture(temp.path(), "presets/vite.config.ts", &config);
             write_pack_fixture(temp.path(), "src/index.ts", source);
             let import_rule = ImportRuleConfig::from_json(&format!(
                 r#"{{ "enabled": {rule_enabled}, "overrides": [] }}"#
@@ -6395,6 +6397,7 @@ export default defineConfig({});"#
             };
             assert_eq!(read("vite.config.ts"), expected, "{manifest} {options} {rule_enabled}");
             assert_eq!(read("vitest.config.ts"), config);
+            assert_eq!(read("presets/vite.config.ts"), config);
             assert_eq!(read("src/index.ts"), source);
         }
     }
