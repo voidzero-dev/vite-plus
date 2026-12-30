@@ -392,6 +392,7 @@ Related rules:
 
 Migration keeps or adds a package-local `vitest` at the exact bundled version when any of the following is true:
 
+- the package lists `vitest` in `dependencies`, because its consumers do not get the `vite-plus` devDependency;
 - an installed dependency has a non-optional `vitest` peer, whether exact or a range;
 - the package uses Vitest browser mode or an opt-in browser provider;
 - source or TypeScript configuration retains an upstream `vitest` reference;

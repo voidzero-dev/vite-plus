@@ -5509,9 +5509,8 @@ describe('ensureVitePlusBootstrap', () => {
       ['devDependencies', 'vite'],
       'npm:@voidzero-dev/vite-plus-core@latest',
     );
-    // Common case (no @vitest/* dep, no vitest source): the direct `vitest` dep
-    // is removed — it arrives transitively through vite-plus.
-    expect(fixtureObject(pkg, 'dependencies').vitest).toBeUndefined();
+    // A published package needs its `vitest` dependency at runtime.
+    expect(fixtureObject(pkg, 'dependencies').vitest).toBe(VITEST_VERSION);
   });
 
   it('normalizes catalog vite-plus pins for npm projects', () => {

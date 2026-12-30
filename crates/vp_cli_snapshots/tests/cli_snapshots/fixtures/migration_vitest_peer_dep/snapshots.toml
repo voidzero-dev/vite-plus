@@ -7,3 +7,13 @@ steps = [
   { argv = ["vpt", "print-file", "package.json"], comment = "vitest should be in devDependencies", continue-on-failure = true },
   { argv = ["vpt", "print-file", "pnpm-workspace.yaml"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_vitest_runtime_dependency"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{\n  \"name\": \"vitest-runner\",\n  \"version\": \"1.0.0\",\n  \"dependencies\": { \"vitest\": \"4.1.8\" },\n  \"devDependencies\": { \"vite\": \"^8.0.0\" }\n}\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "src/index.ts", "export { startVitest } from 'vitest/node';\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "a published package needs its vitest dependency at runtime", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json", "src/index.ts"] },
+]

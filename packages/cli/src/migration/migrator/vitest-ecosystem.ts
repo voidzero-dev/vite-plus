@@ -513,8 +513,9 @@ export function projectListsRequiredVitestPeer(
   return metadataUnavailable && hasExistingVitest;
 }
 
-// True iff the project uses vitest DIRECTLY — via a dependency that is expected
-// to have a required vitest peer (see `projectListsVitestEcosystemDep`), an
+// True iff the project uses vitest DIRECTLY — via its own runtime dependency, a
+// dependency that is expected to have a required vitest peer (see
+// `projectListsVitestEcosystemDep`), an
 // upstream `vitest` module specifier, a package-level @nuxt/test-utils
 // compatibility boundary, or vitest browser mode. Drives
 // whether the migration keeps `vitest` managed or removes it entirely; the
@@ -538,6 +539,7 @@ export function projectUsesVitestDirectly(
   sourceScans?: PackageSourceScanCache,
 ): boolean {
   return (
+    pkg.dependencies?.vitest !== undefined ||
     projectListsVitestEcosystemDep(pkg) ||
     (requiredVitestPeer ?? projectListsRequiredVitestPeer(projectPath, pkg)) ||
     // Browser packages declared only as peers still become direct installs:
