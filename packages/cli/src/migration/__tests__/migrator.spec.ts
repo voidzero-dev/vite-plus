@@ -66,6 +66,7 @@ const {
   createPackageSourceScanCache,
   collectProjectDependencyNames,
   collectProviderSourceModes,
+  collectRetainedImportDependencies,
   sourceTreeReferencesRetainedVitestModule,
   usesVitestBrowserMode,
   usesWebdriverioProvider,
@@ -907,45 +908,6 @@ describe('rewritePackageJson', () => {
     });
   });
 
-  // `vp pack` has no `--config` option and would bundle the config file itself.
-  it.each([
-    'tsdown --config-loader native -c benchmark/tsdown.config.ts',
-    'tsdown --config=tsdown.umd.config.ts > build.log',
-    'concurrently "tsdown --config tsdown.config.ts --watch" "tsc -w"',
-    'concurrently "node gen.js && tsdown --config tsdown.config.ts --watch" "tsc -w"',
-    'pnpm exec tsdown --config tsdown.config.ts',
-  ])('keeps `%s` and its dependency', (other) => {
-    const pkg = {
-      devDependencies: { tsdown: '^0.23.0' },
-      scripts: { build: 'tsdown', other: `oxlint && ${other}` },
-    };
-    rewritePackageJson(pkg, PackageManager.pnpm);
-    expect(pkg).toEqual({
-      scripts: { build: 'vp pack', other: `vp lint && ${other}` },
-      devDependencies: { tsdown: '^0.23.0', 'vite-plus': 'latest' },
-    });
-  });
-
-  it.each([
-    ['tsdown && tsdown --config other.ts', 'vp pack && tsdown --config other.ts'],
-    ['tsdown -c other.ts; bunx tsdown --minify', 'tsdown -c other.ts; bunx vp pack --minify'],
-    [
-      'cross-env A=1 tsdown || tsdown "--config=b c.ts"',
-      'cross-env A=1 vp pack || tsdown "--config=b c.ts"',
-    ],
-    [
-      '(tsdown $A | tee log) && tsdown $A -c other.ts',
-      '(vp pack $A | tee log) && tsdown $A -c other.ts',
-    ],
-  ])('moves only the command without a config file in `%s` to `vp pack`', (build, expected) => {
-    const pkg = { devDependencies: { tsdown: '^0.15.12' }, scripts: { build } };
-    rewritePackageJson(pkg, PackageManager.pnpm);
-    expect(pkg).toEqual({
-      scripts: { build: expected },
-      devDependencies: { tsdown: '^0.15.12', 'vite-plus': 'latest' },
-    });
-  });
-
   // A published package can list oxfmt at runtime so its consumers can run
   // `oxfmt` without installing Vite+. Migration must keep that script.
   it.each(['dependencies', 'optionalDependencies', 'peerDependencies'] as const)(
@@ -1165,6 +1127,286 @@ describe('runtime tsdown scripts in a workspace', () => {
     );
   });
 
+  // `vp pack` has no `--config` option and would bundle the config file itself.
+  it.each([
+    'tsdown --config-loader native -c benchmark/tsdown.config.ts',
+    'tsdown --config=tsdown.umd.config.ts > build.log',
+    'concurrently "tsdown --config tsdown.umd.config.ts --watch" "tsc -w"',
+    'concurrently "node gen.js && tsdown --config tsdown.umd.config.ts --watch" "tsc -w"',
+    'pnpm exec tsdown --config tsdown.umd.config.ts',
+    // The config argument also shows a command behind a program that migration does not know.
+    'tsc-watch --onSuccess "tsdown -c tsdown.umd.config.ts"',
+    'tsc-watch --onSuccess "./node_modules/.bin/tsdown -c tsdown.umd.config.ts"',
+    'nodemon --exec="tsdown --minify --config=tsdown.umd.config.ts"',
+    'env-cmd -f .env tsdown -c tsdown.umd.config.ts',
+    'env-cmd -f .env tsdown -c tsdown.umd.config.ts --on-success "node a.js && node b.js"',
+    'env-cmd -f .env tsdown --on-success "node a.js && node b.js" -c tsdown.umd.config.ts',
+    'tsc-watch --onSuccess \'tsdown --on-success "node a.js; node b.js" -c tsdown.umd.config.ts\'',
+    "node -e \"require('child_process').execSync('tsdown -c tsdown.umd.config.ts')\"",
+    // Migration does not rewrite these commands.
+    'env NODE_ENV=production tsdown',
+    'command tsdown',
+    'npx tsdown --minify',
+    'pnpm exec tsdown',
+    'concurrently "tsdown --watch" "tsc -w"',
+    'chokidar "src/**" -c "tsdown --minify"',
+    'chokidar "src/**" -c "tsdown"',
+    'node node_modules/tsdown/dist/run.mjs',
+  ])('keeps `%s` and its dependency', (other) => {
+    writePkgAt(tmpDir, {
+      name: 'library',
+      devDependencies: { tsdown: '^0.23.0' },
+      scripts: { build: 'tsdown', other: `oxlint && ${other}` },
+    });
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.npm), true, true);
+    expect(readJson(path.join(tmpDir, 'package.json'))).toMatchObject({
+      scripts: { build: 'vp pack', other: `vp lint && ${other}` },
+      devDependencies: { tsdown: '^0.23.0', 'vite-plus': expect.any(String) },
+    });
+  });
+
+  it.each([
+    ['tsdown && tsdown --config other.ts', 'vp pack && tsdown --config other.ts'],
+    ['tsdown -c other.ts; bunx tsdown --minify', 'tsdown -c other.ts; bunx vp pack --minify'],
+    [
+      'cross-env A=1 tsdown || tsdown "--config=b c.ts"',
+      'cross-env A=1 vp pack || tsdown "--config=b c.ts"',
+    ],
+    [
+      '(tsdown $A | tee log) && tsdown $A -c other.ts',
+      '(vp pack $A | tee log) && tsdown $A -c other.ts',
+    ],
+  ])('moves only the command without a config file in `%s` to `vp pack`', (build, expected) => {
+    const devDependencies = { tsdown: '^0.15.12' };
+    writePkgAt(tmpDir, { name: 'library', devDependencies, scripts: { build } });
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.npm), true, true);
+    expect(readJson(path.join(tmpDir, 'package.json'))).toMatchObject({
+      scripts: { build: expected },
+      devDependencies,
+    });
+  });
+
+  it.each([
+    'npm run tsdown',
+    'echo tsdown',
+    'vp run build -- tsdown',
+    'tsdown-migrate --help',
+    'env-cmd tsdown-migrate --on-success "a && b" -c other.json',
+    'env-cmd echo tsdown && node "a && b.js" -c other.json',
+  ])('removes tsdown when `%s` only names it', (other) => {
+    writePkgAt(tmpDir, {
+      name: 'library',
+      devDependencies: { tsdown: '^0.23.0' },
+      scripts: { tsdown: 'tsdown --minify', other },
+    });
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.npm), true, true);
+    const pkg = readJson(path.join(tmpDir, 'package.json'));
+    expect(pkg.scripts).toEqual({ tsdown: 'vp pack --minify', other });
+    expect(pkg.devDependencies).not.toHaveProperty('tsdown');
+  });
+
+  // Migration does not rewrite a task or a lint-staged config file.
+  it.each([
+    [
+      'vite.config.ts',
+      "import { defineConfig } from 'vite-plus';\nexport default defineConfig({ run: { tasks: { lib: { command: 'tsdown' } } } });\n",
+    ],
+    ['.lintstagedrc.json', '{ "src/**": "env NODE_ENV=production tsdown" }\n'],
+  ])('keeps the tsdown and the JSON config that a command in %s uses', (name, content) => {
+    const devDependencies = { tsdown: '^0.23.0', 'vite-plus': 'latest' };
+    writePkgAt(tmpDir, { name: 'library', devDependencies, scripts: { build: 'tsdown' } });
+    fs.writeFileSync(path.join(tmpDir, name), content);
+    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.json'), '{ "minify": true }');
+    const workspace = makeWorkspaceInfo(tmpDir, PackageManager.npm);
+
+    const retained = collectRetainedImportDependencies(workspace, undefined);
+    finalizeCoreMigrationForExistingVitePlus(workspace, true);
+    ensureVitePlusBootstrap(workspace, undefined, retained);
+
+    const pkg = readJson(path.join(tmpDir, 'package.json'));
+    expect(pkg.scripts).toEqual({ build: 'vp pack' });
+    expect(pkg.devDependencies).toHaveProperty('tsdown', '^0.23.0');
+    expect(fs.existsSync(path.join(tmpDir, 'tsdown.config.json'))).toBe(true);
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain('minify');
+  });
+
+  it.each(
+    [
+      'tsc-watch --onSuccess "./node_modules/.bin/tsdown -c tsdown.config.json"',
+      'env-cmd tsdown --on-success "node a.js && node b.js" -c tsdown.config.json',
+    ].flatMap((dev) => [
+      { dev, isFirst: true },
+      { dev, isFirst: false },
+    ]),
+  )('keeps the binary and the config in `$dev` (first migration: $isFirst)', ({ dev, isFirst }) => {
+    writePkgAt(tmpDir, {
+      name: 'library',
+      devDependencies: { tsdown: '^0.23.0', ...(isFirst ? null : { 'vite-plus': 'latest' }) },
+      scripts: { build: 'tsdown', dev },
+    });
+    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.json'), '{ "minify": true }');
+    const workspace = makeWorkspaceInfo(tmpDir, PackageManager.npm);
+
+    if (isFirst) {
+      rewriteStandaloneProject(tmpDir, workspace, true, true);
+    } else {
+      const retained = collectRetainedImportDependencies(workspace, undefined);
+      finalizeCoreMigrationForExistingVitePlus(workspace, true);
+      ensureVitePlusBootstrap(workspace, undefined, retained);
+    }
+
+    const pkg = readJson(path.join(tmpDir, 'package.json'));
+    expect(pkg.scripts).toEqual({ build: 'vp pack', dev });
+    expect(pkg.devDependencies).toHaveProperty('tsdown', '^0.23.0');
+    expect(fs.existsSync(path.join(tmpDir, 'tsdown.config.json'))).toBe(true);
+  });
+
+  it.each([
+    ['env -u DEBUG', true],
+    ['vp build', false],
+  ])('checks the arguments that `vp run` passes to the script `%s`', (script, isKept) => {
+    writePkgAt(tmpDir, {
+      name: 'library',
+      devDependencies: { oxlint: '^1.70.0' },
+      scripts: { 'with-env': script, check: 'vp run with-env -- oxlint --version' },
+    });
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.npm), true, true);
+    const { devDependencies } = readJson(path.join(tmpDir, 'package.json'));
+    expect('oxlint' in fixtureObject(devDependencies)).toBe(isKept);
+  });
+
+  // `vp run` passes the arguments to a task in the Vite config too.
+  it.each([
+    [`{ command: 'env -u DEBUG' }`, 'vp run with-env -- oxlint index.js', true],
+    [`['node gen.js', 'env -u DEBUG']`, 'vp run with-env oxlint index.js', true],
+    [`'env -u DEBUG'`, 'vp run --concurrency-limit 2 with-env -- oxlint index.js', true],
+    [`'env -u DEBUG'`, 'vp run --remote-cache off --log=grouped with-env oxlint .', true],
+    [`'env -u DEBUG'`, 'vp run other -- oxlint index.js', false],
+    [`'vp build'`, 'vp run with-env -- oxlint index.js', false],
+  ])('with the task %s, checks the arguments in `%s`', (task, check, isKept) => {
+    writePkgAt(tmpDir, {
+      name: 'library',
+      devDependencies: { oxlint: '^1.70.0' },
+      scripts: { check },
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      `import { defineConfig } from 'vite-plus';\nexport default defineConfig({ run: { tasks: { 'with-env': ${task} } } });\n`,
+    );
+    fs.writeFileSync(path.join(tmpDir, '.oxlintrc.json'), '{ "rules": { "no-console": "error" } }');
+    const report = createMigrationReport();
+    const workspace = makeWorkspaceInfo(tmpDir, PackageManager.npm);
+    rewriteStandaloneProject(tmpDir, workspace, true, true, report);
+    const { scripts, devDependencies } = readJson(path.join(tmpDir, 'package.json'));
+    expect(scripts).toEqual({ check });
+    expect('oxlint' in fixtureObject(devDependencies)).toBe(isKept);
+    expect(fs.existsSync(path.join(tmpDir, '.oxlintrc.json'))).toBe(isKept);
+    // The message names the file that the user must change.
+    expect(
+      report.warnings.join('\n').includes('.oxlintrc.json, still in use by package.json'),
+    ).toBe(isKept);
+  });
+
+  it('keeps the tsdown that lint-staged runs in a Git hook', () => {
+    const devDependencies = { tsdown: '^0.23.0', 'lint-staged': '^16.0.0', 'vite-plus': 'latest' };
+    writePkgAt(tmpDir, {
+      name: 'library',
+      devDependencies,
+      scripts: { build: 'tsdown' },
+      'lint-staged': { 'src/**': 'tsdown' },
+    });
+    fs.mkdirSync(path.join(tmpDir, '.husky'));
+    fs.writeFileSync(path.join(tmpDir, '.husky/pre-commit'), 'npx lint-staged\n');
+    const workspace = makeWorkspaceInfo(tmpDir, PackageManager.npm);
+
+    const retainsTsdown = (keepsHooks: boolean) =>
+      collectRetainedImportDependencies(workspace, undefined, undefined, { keepsHooks })
+        .bundled.get(tmpDir)
+        ?.has('tsdown') === true;
+
+    expect(retainsTsdown(true)).toBe(true);
+    // The rule becomes `vp pack` when Vite+ hooks replace the Git hooks.
+    expect(retainsTsdown(false)).toBe(false);
+  });
+
+  it.each([
+    { dev: 'chokidar "src/**" -c "tsdown --minify"', own: {} },
+    { dev: 'cd $(git rev-parse --show-toplevel) && tsdown', own: { tsdown: '^0.23.0' } },
+  ])('keeps the tsdown of the root for `$dev` in a package', ({ dev, own }) => {
+    const devDependencies = { tsdown: '^0.23.0', 'vite-plus': 'latest' };
+    writePkgAt(tmpDir, { name: 'root', private: true, devDependencies });
+    writePkgAt(path.join(tmpDir, 'packages/web'), {
+      name: 'web',
+      scripts: { dev },
+      devDependencies: own,
+    });
+    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.json'), '{ "entry": "src/index.ts" }');
+
+    finalizeExistingVitePlusFullConfigs(
+      {
+        ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+        isMonorepo: true,
+        packages: [{ name: 'web', path: 'packages/web' }],
+      },
+      { eslintMigrated: false, prettierMigrated: false, tsupMigrated: true },
+    );
+
+    expect(readJson(path.join(tmpDir, 'package.json')).devDependencies).toEqual(devDependencies);
+  });
+
+  // The `node_modules/.bin` of the package stays on the `PATH`.
+  it.each([
+    'cd ../.. && command tsdown --version',
+    'cd ../.. && concurrently "c8 tsdown > build.log" "vp dev"',
+    'cd ../.. && c8 tsdown > $LOG',
+  ])('keeps the tsdown of the package that runs `%s`', (build) => {
+    writePkgAt(tmpDir, { name: 'root', private: true, devDependencies: { 'vite-plus': 'latest' } });
+    const lib = path.join(tmpDir, 'packages/lib');
+    const devDependencies = { tsdown: '^0.23.0' };
+    writePkgAt(lib, { name: 'lib', scripts: { build }, devDependencies });
+    fs.writeFileSync(path.join(lib, 'tsdown.config.ts'), 'export default {};\n');
+
+    finalizeExistingVitePlusFullConfigs(
+      {
+        ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+        isMonorepo: true,
+        packages: [{ name: 'lib', path: 'packages/lib' }],
+      },
+      { eslintMigrated: false, prettierMigrated: false, tsupMigrated: true },
+    );
+
+    expect(readJson(path.join(lib, 'package.json'))).toMatchObject({
+      scripts: { build },
+      devDependencies,
+    });
+  });
+
+  it('keeps the JSON config in the package where a command of the root runs tsdown', () => {
+    const devDependencies = { 'vite-plus': 'latest' };
+    writePkgAt(tmpDir, { name: 'root', private: true, devDependencies });
+    const web = path.join(tmpDir, 'packages/web');
+    writePkgAt(web, { name: 'web', devDependencies: { tsdown: '^0.23.0' } });
+    fs.writeFileSync(
+      path.join(tmpDir, '.lintstagedrc.json'),
+      '{ "packages/web/**": "pnpm --filter web exec tsdown" }\n',
+    );
+    const jsonConfigs = [web, tmpDir].map((dir) => path.join(dir, 'tsdown.config.json'));
+    for (const file of jsonConfigs) {
+      fs.writeFileSync(file, '{ "entry": "src/index.ts" }');
+    }
+
+    finalizeCoreMigrationForExistingVitePlus(
+      {
+        ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+        isMonorepo: true,
+        packages: [{ name: 'web', path: 'packages/web' }],
+      },
+      true,
+    );
+
+    expect(fs.existsSync(jsonConfigs[0])).toBe(true);
+  });
+
   it('keeps the tsdown and the JSON configs that kept scripts use', () => {
     writePkgAt(tmpDir, { name: 'root', private: true, devDependencies: { tsdown: '^0.23.0' } });
     const library = path.join(tmpDir, 'packages/library');
@@ -1209,10 +1451,12 @@ describe('runtime tsdown scripts in a workspace', () => {
       scripts: { umd },
       ...(packages.length === 0 && { devDependencies }),
     });
-    ensureVitePlusBootstrap({
+    const workspace = {
       ...makeWorkspaceInfo(tmpDir, PackageManager.npm),
       packages: packages.map((dir) => ({ name: dir, path: dir })),
-    });
+    };
+    const retained = collectRetainedImportDependencies(workspace, undefined);
+    ensureVitePlusBootstrap(workspace, undefined, retained);
     expect(readJson(path.join(tmpDir, 'package.json')).devDependencies).toMatchObject({
       tsdown: '^0.23.0',
     });
@@ -1257,8 +1501,9 @@ describe('runtime tsdown scripts in a workspace', () => {
     }
     expect(fs.existsSync(jsonConfig)).toBe(kept);
     const migrated = readTree();
+    const retained = collectRetainedImportDependencies(workspace, undefined);
     finalizeCoreMigrationForExistingVitePlus(workspace, true);
-    ensureVitePlusBootstrap(workspace);
+    ensureVitePlusBootstrap(workspace, undefined, retained);
     expect(readTree()).toEqual(migrated);
   });
 });
@@ -16270,6 +16515,21 @@ export default { ...options };
           'lint:strict': 'npm run lint -- -c .oxlintrc.json index.js',
         },
       },
+      {
+        name: 'forwarded-args-of-a-shared-task',
+        viteConfig: `const shared = { lint: 'vp lint' };
+export default { run: { tasks: { ...shared } } };
+`,
+        scripts: { 'lint:strict': 'vp run lint -c .oxlintrc.json index.js' },
+      },
+      {
+        name: 'forwarded-args-of-a-task-with-a-common-name',
+        viteConfig: `const tasks = { lint: 'vp lint' };
+const count = (tasks) => tasks.length;
+export default { run: { tasks } };
+`,
+        scripts: { 'lint:strict': 'vp run lint -c .oxlintrc.json index.js' },
+      },
     ];
 
     for (const testCase of cases) {
@@ -16477,6 +16737,64 @@ export default { ...options };
     expect(fs.readFileSync(constOxfmtPath, 'utf8')).toBe(oxfmtContent);
     expect(fs.readFileSync(constViteConfigPath, 'utf8')).toBe(constViteConfig);
   });
+
+  // tsup migration leaves `tsdown` in these scripts for this step.
+  it.each([
+    ['set NODE_ENV=production && tsdown', 'set NODE_ENV=production && vp pack'],
+    ['export A=1; tsdown --minify', 'export A=1; vp pack --minify'],
+    ['cd $DIR && tsdown', undefined],
+    // The subshell does not change the directory of the next command.
+    ['(cd docs && npm run build) && tsdown', '(cd docs && npm run build) && vp pack'],
+    ['(cd docs && tsdown)', undefined],
+    ['cd $(git rev-parse --show-toplevel) && tsdown', undefined],
+    ['cd "$(dirname "$0")" && tsdown', undefined],
+    ['cd `git rev-parse --show-toplevel` && tsdown', undefined],
+    ['echo $(cd docs && ls) && tsdown', 'echo $(cd docs && ls) && vp pack'],
+  ])('keeps the build script `%s` working', (build, expected) => {
+    const devDependencies = { 'vite-plus': 'latest', tsdown: '0.22.14' };
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({ name: 'library', scripts: { build }, devDependencies }),
+    );
+    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.json'), '{ "minify": true }');
+    const workspace = makeWorkspaceInfo(tmpDir, PackageManager.npm);
+
+    finalizeExistingVitePlusFullConfigs(workspace, {
+      eslintMigrated: false,
+      prettierMigrated: false,
+      tsupMigrated: true,
+    });
+    // `vp migrate` checks the dependencies again after this step.
+    const retained = collectRetainedImportDependencies(workspace, undefined, undefined, {
+      rewritesScripts: false,
+    });
+    ensureVitePlusBootstrap(workspace, undefined, retained);
+
+    const pkg = readJson(path.join(tmpDir, 'package.json'));
+    expect(pkg.scripts).toEqual({ build: expected ?? build });
+    expect('tsdown' in fixtureObject(pkg.devDependencies)).toBe(!expected);
+    expect(fs.existsSync(path.join(tmpDir, 'tsdown.config.json'))).toBe(!expected);
+  });
+
+  it.each(['c8 tsdown > $LOG', 'concurrently "c8 tsdown > $LOG" "vp dev"'])(
+    'keeps tsdown for `%s`, which migration cannot read',
+    (build) => {
+      const devDependencies = { 'vite-plus': 'latest', tsdown: '0.22.14' };
+      writePkgAt(tmpDir, { name: 'library', scripts: { build }, devDependencies });
+      const config = path.join(tmpDir, 'tsdown.config.json');
+      fs.writeFileSync(config, '{ "minify": true }');
+
+      finalizeExistingVitePlusFullConfigs(makeWorkspaceInfo(tmpDir, PackageManager.npm), {
+        eslintMigrated: false,
+        prettierMigrated: false,
+        tsupMigrated: true,
+      });
+
+      const pkg = readJson(path.join(tmpDir, 'package.json'));
+      expect(pkg).toMatchObject({ scripts: { build }, devDependencies });
+      expect(fs.existsSync(config)).toBe(true);
+    },
+  );
 
   it('rewrites tsdown > build.log && cd dist when cd follows tsdown, and preserves repeated pnpm filters and computed ignorePatterns reads', () => {
     // Case 1: `tsdown > build.log && cd dist` has `cd` AFTER tsdown so it still rewrites cleanly.

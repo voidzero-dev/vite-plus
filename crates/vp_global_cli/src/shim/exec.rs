@@ -35,7 +35,7 @@ fn spawn(path: &AbsolutePath, args: &[String], env: ToolPathEnv, var: Option<Too
     // Use the same managed .cmd policy as vp_command. Otherwise an interactive
     // package-manager shim leaves cmd.exe waiting at its batch termination
     // prompt after Ctrl+C, even though the trampoline and vp have exited.
-    let mut cmd = match vp_command::rewrite_cmd_to_powershell(path) {
+    let mut cmd = match vp_command::rewrite_cmd_to_powershell(path, args) {
         Some((program, prefix_args)) => {
             let mut cmd = std::process::Command::new(program.as_path());
             cmd.args(prefix_args);

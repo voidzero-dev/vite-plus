@@ -23,6 +23,7 @@ steps = [
   { argv = ["node", "prepare.cjs", "npm"], snapshot = false },
   { argv = ["npm", "--flag", "value with spaces", 'path\file'], comment = "The npm.exe proxy shares the same managed launcher policy." },
   { argv = ["npm", "--flag", "value with spaces", 'path\file'], tty = false, comment = "Non-interactive npm calls retain the batch launcher." },
+  { argv = ["npm", "--flag", "value with spaces", 'path\file', "--registry=https://example.com"], comment = "PowerShell would split this option at the colon, so npm keeps the batch launcher." },
 ]
 
 [[case]]
@@ -50,6 +51,7 @@ env = { SHIM_TEST_VALUE = "inherited value" }
 steps = [
   { argv = ["node", "prepare.cjs", "npm"], snapshot = false },
   ["vp", "run", "probe"],
+  { argv = ["vp", "run", "probe", "--registry=https://example.com"], comment = "An option with a colon keeps the batch launcher." },
 ]
 
 [[case]]

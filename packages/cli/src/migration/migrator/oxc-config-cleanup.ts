@@ -26,9 +26,14 @@ import {
   retainConfigPath,
 } from './oxlint-config.ts';
 import type { ToolRun } from './removed-tools.ts';
-import { collectHookToolRuns, collectRemainingOxcRuns, findGitHookFiles } from './removed-tools.ts';
+import { collectHookToolRuns, collectRemainingRuns, findGitHookFiles } from './removed-tools.ts';
 import type { MergedOxcConfigs, PreparedOxlintConfigs } from './shared.ts';
-import { RETENTION_SCAN_SKIP_DIRS, SHELL_STATE_COMMANDS, warnMigration } from './shared.ts';
+import {
+  OXC_TOOL_NAMES,
+  RETENTION_SCAN_SKIP_DIRS,
+  SHELL_STATE_COMMANDS,
+  warnMigration,
+} from './shared.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from './source-scan.ts';
 import { findConfigArgs, findSelectedOxcConfigs, prependConfigLines } from './vite-config.ts';
 
@@ -381,7 +386,7 @@ export function cleanUpMergedOxcConfigs(
     addDiscoveredConfigs(keepsHooks ? collectHookToolRuns(projects) : [], configs, references);
     // A command such as `npx oxlint` did not use a config that this migration created from ESLint.
     addDiscoveredConfigs(
-      collectRemainingOxcRuns(projects, { movesStaged: !keepsHooks }),
+      collectRemainingRuns(projects, OXC_TOOL_NAMES, { movesStaged: !keepsHooks }),
       configs.filter((config) => config !== report?.generatedOxlintConfig),
       references,
     );
