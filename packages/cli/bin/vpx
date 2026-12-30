@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 
-import module from 'node:module';
-if (module.enableCompileCache) {
-  module.enableCompileCache();
-}
 // Script files run with the loader in this package; package binaries run from
-// node_modules/.bin or with this package's `vp dlx`. See src/vpx-bin.ts.
-await import('../dist/vpx-bin.js');
+// node_modules/.bin or with this package's `vp dlx`. See src/vpx-bin.ts, which also
+// turns the compile cache on: a script that runs in this process has a folder of its own.
+import { createRequire } from 'node:module';
+
+createRequire(import.meta.url)('../dist/vpx-bin.cjs');

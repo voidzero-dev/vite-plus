@@ -110,8 +110,6 @@ export default defineConfig([
       register: './src/register.ts',
       // `vpx --watch`: oxc-node's watcher with that loader.
       'script-watch': './src/script-watch.ts',
-      // Project-local `vpx` bin; kept apart from bin.js so it loads no binding.
-      'vpx-bin': './src/vpx-bin.ts',
     },
     outDir: 'dist',
     format: 'esm',
@@ -122,7 +120,11 @@ export default defineConfig([
     clean: false,
     // `adaptResolve()` has Node.js load this file by its path. The file imports `adaptResolve` and
     // `withLoader` from the chunk with `compiled-file.mjs`, which must keep these names.
-    copy: { from: '../../oxc-node/packages/core/hook-adapter.mjs', to: 'dist' },
+    // `vpx-bin.ts` has a worker of a script preload the second file, also by its path.
+    copy: [
+      { from: '../../oxc-node/packages/core/hook-adapter.mjs', to: 'dist' },
+      { from: '../../oxc-node/packages/cli/worker-env.cjs', to: 'dist' },
+    ],
     deps: {
       alwaysBundle,
       neverBundle: [
@@ -166,6 +168,23 @@ export default defineConfig([
     outputOptions: {
       codeSplitting: false,
     },
+  },
+
+  // Project-local `vpx` bin; kept apart from bin.js so it loads no binding. CommonJS,
+  // which starts faster; see src/vpx-bin.ts.
+  {
+    name: 'vpx-bin',
+    plugins: [bundleSbom('cli-vpx')],
+    entry: {
+      'vpx-bin': './src/vpx-bin.ts',
+    },
+    outDir: 'dist',
+    format: 'cjs',
+    fixedExtension: true,
+    shims: true,
+    dts: false,
+    clean: false,
+    deps: { alwaysBundle },
   },
 
   // Standalone machine protocol shipped with the prebuilt `vp` archive.

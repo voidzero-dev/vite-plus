@@ -1,6 +1,3 @@
-import { getCompileCacheDir } from 'node:module';
-import path from 'node:path';
-
 import { ignoreInput, ignoreOutput } from '@voidzero-dev/vite-task-client';
 
 import { useCompileCache as enableCompileCache } from '../../../oxc-node/packages/cli/src/compile-cache.ts';
@@ -12,15 +9,12 @@ import { useCompileCache as enableCompileCache } from '../../../oxc-node/package
  * `NODE_DISABLE_COMPILE_CACHE`, and when the user has a `NODE_COMPILE_CACHE`.
  */
 export function enableScriptCompileCache(script: string): void {
-  const inherited = getCompileCacheDir();
-  enableCompileCache(script);
-  const dir = getCompileCacheDir();
-  if (dir === undefined || dir === inherited) {
+  const folder = enableCompileCache(script);
+  if (folder === undefined) {
     return;
   }
-  // `dir` is `<folder>/<month>/<Node.js version>`. Its files do not change what the script does.
-  // Without this, a cached `vp run` task would run again when they are gone.
-  const folder = path.dirname(path.dirname(dir));
+  // These files do not change what the script does. Without this, a cached `vp run` task would
+  // run again when they are gone.
   ignoreInput(folder);
   ignoreOutput(folder);
 }

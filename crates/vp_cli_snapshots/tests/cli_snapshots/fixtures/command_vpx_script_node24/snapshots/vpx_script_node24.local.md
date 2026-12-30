@@ -40,14 +40,14 @@ ES module syntax compiled to CommonJS: a decorated field with a quoted name fail
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:2029
+<repo>/packages/cli/dist/script-preload.cjs:2031
         if (typeof source === "string" && source.includes(`${OXC_NODE_HELPERS}decorateElement`) && LOST_FIELD_NAME.test(source)) throw new Error(lostFieldNameMessage(file));
                                                                                                                                        ^
 
 Error: Failed to transform file://<workspace>/commonjs/quoted-field.ts: vpx does not support a standard decorator on an instance field with a quoted name, such as `@column 'first-name'`. Write the name in brackets: `@column ['first-name']`.
-    at rejectLostFieldName (<repo>/packages/cli/dist/script-preload.cjs:2029:129)
-    at check (<repo>/packages/cli/dist/script-preload.cjs:2115:6)
-    at load (<repo>/packages/cli/dist/script-preload.cjs:2119:52)
+    at rejectLostFieldName (<repo>/packages/cli/dist/script-preload.cjs:2031:129)
+    at check (<repo>/packages/cli/dist/script-preload.cjs:2117:6)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:2121:52)
     at <repo>/packages/cli/dist/script-preload.cjs:1618:50
     at callBinding (<repo>/packages/cli/dist/script-preload.cjs:1554:10)
     at load (<repo>/packages/cli/dist/script-preload.cjs:1618:18)
