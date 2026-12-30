@@ -280,6 +280,9 @@ async fn execute_with_version(
             )
         }
     };
+    let (cmd, args) = command.split_first().unwrap();
+    #[cfg(windows)]
+    let mut managed_alias = None;
     let resolved_package_manager = if system_package_manager.is_some() {
         system_package_manager
     } else if let Some((kind, version, hash)) = selected_package_manager {
@@ -302,10 +305,19 @@ async fn execute_with_version(
         } else {
             let (install_dir, _, _) =
                 download_package_manager_for_cwd(cwd, kind, &version, hash.as_deref()).await?;
-            path_prefixes.insert(
-                0,
-                (install_dir.join("bin").into_path_buf(), kind.bin_names().to_vec(), false),
-            );
+            let bin_dir = install_dir.join("bin");
+            // Managed pnpm provides pnpm and pnpx. Resolve pn and pnx here
+            // before an unrelated batch file on PATH can shadow the selection.
+            #[cfg(windows)]
+            if PackageManagerType::from_tool(cmd) == Some(kind) {
+                let name = kind.bin_name_for_tool(cmd);
+                if name != cmd.as_str() {
+                    managed_alias =
+                        vp_command::resolve_bin(name, Some(bin_dir.as_path().as_os_str()), cwd)
+                            .ok();
+                }
+            }
+            path_prefixes.insert(0, (bin_dir.into_path_buf(), kind.bin_names().to_vec(), false));
             Some(format!("{kind}@{version}"))
         }
     } else {
@@ -336,8 +348,6 @@ async fn execute_with_version(
     }
 
     // 5. Execute command
-    let (cmd, args) = command.split_first().unwrap();
-
     // Start a system package manager by path. On Windows, a spawn by name finds
     // only `.exe` files, so it skips `npm.cmd` and starts a Vite+ shim.
     let program = system_bin_dirs
@@ -349,7 +359,7 @@ async fn execute_with_version(
     // For other bare commands, use PATHEXT on the child's PATH. A spawn by
     // name would miss batch files, including those in the selected runtime.
     #[cfg(windows)]
-    let program = program.or_else(|| {
+    let program = program.or(managed_alias).or_else(|| {
         if cmd.contains(['/', '\\', ':']) {
             return None;
         }
@@ -357,10 +367,15 @@ async fn execute_with_version(
     });
     let mut child = match program {
         Some(path) => {
-            // Match shim dispatch so Ctrl+C doesn't leave an interactive
-            // managed batch launcher waiting for confirmation.
-            let (program, prefix_args) =
-                vp_command::rewrite_cmd_to_powershell(&path).unwrap_or_else(|| (path, Vec::new()));
+            // Avoid the Ctrl+C prompt for bare commands, but honor an explicit .cmd launcher.
+            let explicit_cmd = std::path::Path::new(cmd)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"));
+            let (program, prefix_args) = if explicit_cmd {
+                (path, Vec::new())
+            } else {
+                vp_command::rewrite_cmd_to_powershell(&path).unwrap_or_else(|| (path, Vec::new()))
+            };
             let mut child = tokio::process::Command::new(program.as_path());
             child.args(prefix_args);
             child

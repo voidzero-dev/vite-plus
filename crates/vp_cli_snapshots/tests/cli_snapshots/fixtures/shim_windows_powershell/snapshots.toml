@@ -24,6 +24,7 @@ steps = [
   { argv = ["npm", "--flag", "value with spaces", 'path\file'], comment = "The npm.exe proxy shares the same managed launcher policy." },
   { argv = ["npm", "--flag", "value with spaces", 'path\file'], tty = false, comment = "Non-interactive npm calls retain the batch launcher." },
   { argv = ["vp", "env", "exec", "--npm", "10.8.2", "npm", "--flag", "value with spaces", 'path\file'], comment = "Explicit npm selection uses the same interactive PowerShell launcher." },
+  { argv = ["vp", "env", "exec", "--npm", "10.8.2", "npm.cmd", "--flag", "value with spaces", 'path\file'], comment = "Naming npm.cmd explicitly keeps the batch launcher even with interactive stdin." },
   { argv = ["vp", "env", "exec", "--npm", "10.8.2", "npm", "--flag", "value with spaces", 'path\file'], tty = false, comment = "With piped stdin, env exec keeps the batch launcher." },
 ]
 
