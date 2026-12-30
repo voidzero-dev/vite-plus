@@ -894,6 +894,10 @@ mod tests {
             (vec!["add", "-w", "--filter", "app", "react"], false),
             (vec!["install", "-w", "react"], true),
             (vec!["install", "-w"], false),
+            (vec!["update", "-w"], false),
+            (vec!["update", "-r"], true),
+            (vec!["update", "-r", "--filter", "app"], false),
+            (vec!["unlink", "-r", "react"], true),
         ] {
             let resolution = parse(&args).unwrap().resolve_for_manager(&manager).unwrap();
             let command = expect_run(resolution.outcome);
