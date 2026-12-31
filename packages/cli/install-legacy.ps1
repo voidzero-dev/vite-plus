@@ -840,7 +840,7 @@ function Main {
         name = "vp-global"
         version = $ViteVersion
         private = $true
-        packageManager = "pnpm@10.34.10"
+        packageManager = "pnpm@10.34.11"
         dependencies = @{
             "vite-plus" = $vitePlusSpec
         }
