@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn test_rewrite_prettier_compound_commands() {
         // subshell (brush-parser adds spaces inside parentheses)
-        assert_eq!(rewrite_prettier_script("(prettier --write .)"), "( vp fmt . )");
+        assert_eq!(rewrite_prettier_script("(prettier --write .)"), "(vp fmt .)");
 
         // brace group
         assert_eq!(rewrite_prettier_script("{ prettier --write .; }"), "{ vp fmt .; }");

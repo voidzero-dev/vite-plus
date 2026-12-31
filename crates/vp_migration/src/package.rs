@@ -181,31 +181,28 @@ mod tests {
         replacement: &str,
     ) {
         for (input, expected) in [
-            ("[[ -d src ]] 2>/dev/null && COMMAND", "[[ -d src ]] 2> /dev/null && REPLACEMENT"),
+            ("[[ -d src ]] 2>/dev/null && COMMAND", "[[ -d src ]] 2>/dev/null && REPLACEMENT"),
             (
                 "[[ -d src ]] 2>/dev/null 1>&2 && COMMAND",
-                "[[ -d src ]] 2> /dev/null 1>& 2 && REPLACEMENT",
+                "[[ -d src ]] 2>/dev/null 1>&2 && REPLACEMENT",
             ),
-            ("[[ -d src ]] >/dev/null && COMMAND", "[[ -d src ]] > /dev/null && REPLACEMENT"),
+            ("[[ -d src ]] >/dev/null && COMMAND", "[[ -d src ]] >/dev/null && REPLACEMENT"),
             (
                 "if [[ -d src ]] 2>/dev/null; then COMMAND; fi",
-                "if [[ -d src ]] 2> /dev/null; then REPLACEMENT; fi",
+                "if [[ -d src ]] 2>/dev/null; then REPLACEMENT; fi",
             ),
-            (
-                "([[ -d src ]] 2>/dev/null && COMMAND)",
-                "( [[ -d src ]] 2> /dev/null && REPLACEMENT )",
-            ),
+            ("([[ -d src ]] 2>/dev/null && COMMAND)", "([[ -d src ]] 2>/dev/null && REPLACEMENT)"),
             (
                 "[[ -d src ]] 2>/dev/null && bunx COMMAND",
-                "[[ -d src ]] 2> /dev/null && bunx REPLACEMENT",
+                "[[ -d src ]] 2>/dev/null && bunx REPLACEMENT",
             ),
             (
                 "echo '[[ -d src ]]2>/dev/null' && [[ -d src ]] 2>/dev/null && COMMAND",
-                "echo '[[ -d src ]]2>/dev/null' && [[ -d src ]] 2> /dev/null && REPLACEMENT",
+                "echo '[[ -d src ]]2>/dev/null' && [[ -d src ]] 2>/dev/null && REPLACEMENT",
             ),
             (
                 "[[ -n ']]2>' ]] 2>/dev/null && COMMAND",
-                "[[ -n ']]2>' ]] 2> /dev/null && REPLACEMENT",
+                "[[ -n ']]2>' ]] 2>/dev/null && REPLACEMENT",
             ),
             ("echo \"literal ]]2>\" && COMMAND", "echo \"literal ]]2>\" && REPLACEMENT"),
         ] {

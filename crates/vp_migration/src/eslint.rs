@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn test_rewrite_eslint_compound_commands() {
         // subshell (brush-parser adds spaces inside parentheses)
-        assert_eq!(rewrite_eslint_script("(eslint --cache .)"), "( vp lint . )");
+        assert_eq!(rewrite_eslint_script("(eslint --cache .)"), "(vp lint .)");
 
         // brace group: must have ; before }
         assert_eq!(rewrite_eslint_script("{ eslint --cache .; }"), "{ vp lint .; }");
