@@ -25,5 +25,5 @@
     "vitepress": "2.0.0-alpha.21",
     "wrangler": "^4.127.1"
   },
-  "packageManager": "pnpm@12.11.2"
+  "packageManager": "pnpm@12.31.0"
 }
