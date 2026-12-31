@@ -25,7 +25,7 @@ remove dev-only ESLint tooling and keep both declarations of the ESLint peer
     "dev": "vp dev",
     "build": "vp build",
     "lint": "vp lint .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "@nuxt/kit": "^3.13.0",

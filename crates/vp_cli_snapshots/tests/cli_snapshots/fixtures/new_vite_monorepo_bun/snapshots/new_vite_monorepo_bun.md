@@ -37,7 +37,7 @@ check package.json with catalog
   "scripts": {
     "ready": "vp check && vp run -r test && vp run -r build",
     "dev": "vp run website#dev",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "^0.4.0",

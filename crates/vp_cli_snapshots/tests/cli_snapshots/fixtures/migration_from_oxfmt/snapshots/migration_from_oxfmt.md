@@ -20,7 +20,7 @@ VITE+ - The Unified Toolchain for the Web
     "vite-plus": "catalog:"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

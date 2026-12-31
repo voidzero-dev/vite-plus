@@ -751,15 +751,18 @@ export function installGitHooks(
     pkg.scripts = migratedScripts ?? pkg.scripts ?? {};
     if (!hasVpConfigLifecycleScript(pkg.scripts, hooksDir)) {
       // Yarn 2+ does not run prepare on install. Consumers can run a published
-      // package's postinstall, so only private packages get it. Production
-      // installs run postinstall without vite-plus, so a missing vp must not fail.
+      // package's postinstall, so only private packages get it. A production
+      // install can run both without vite-plus, so a missing vp must not fail it.
       const lifecycle =
         pkg.private === true &&
         manager?.packageManager === PackageManager.yarn &&
         (coerce(manager.packageManagerVersion)?.major ?? 0) >= 2
           ? 'postinstall'
           : 'prepare';
-      const command = lifecycle === 'postinstall' ? 'vp config || true' : 'vp config';
+      // Yarn 2+ has its own shell. In `cmd.exe`, there is no `true`, and `a || b && c`
+      // skips `c` if `a` succeeds. The group lets a script add `&& c`.
+      const command =
+        lifecycle === 'postinstall' ? 'vp config || true' : '(vp config || echo skipped)';
       const script = pkg.scripts[lifecycle];
       pkg.scripts[lifecycle] = script
         ? (enableVpConfigHooks(script) ?? `${command} && ${script}`)

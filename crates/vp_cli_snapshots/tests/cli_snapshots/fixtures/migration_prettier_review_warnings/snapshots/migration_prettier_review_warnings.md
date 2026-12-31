@@ -29,7 +29,7 @@ scripts/format.mjs imports prettier, so only the plugin is removed
     "build": "vp build",
     "format": "vp fmt .",
     "format:check": "vp fmt --check .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "prettier": "^3.0.0",

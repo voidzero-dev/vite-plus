@@ -57,7 +57,7 @@ check root package.json (no peerDependencies)
     "vite-plus": "catalog:"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

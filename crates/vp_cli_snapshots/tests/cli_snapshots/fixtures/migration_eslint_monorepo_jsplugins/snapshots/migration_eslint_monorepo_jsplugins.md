@@ -27,7 +27,7 @@ root: eslint is removed
   },
   "packageManager": "pnpm@10.18.0",
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

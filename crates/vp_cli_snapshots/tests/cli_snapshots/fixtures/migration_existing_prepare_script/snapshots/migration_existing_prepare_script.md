@@ -18,14 +18,14 @@ VITE+ - The Unified Toolchain for the Web
 
 ## `vpt print-file package.json`
 
-check prepare script is composed: vp config && npm run build
+check prepare script is composed: the hook setup, then npm run build
 
 ```
 {
   "name": "migration-existing-prepare-script",
   "scripts": {
     "build": "tsc",
-    "prepare": "vp config && npm run build"
+    "prepare": "(vp config || echo skipped) && npm run build"
   },
   "devDependencies": {
     "vite": "catalog:",

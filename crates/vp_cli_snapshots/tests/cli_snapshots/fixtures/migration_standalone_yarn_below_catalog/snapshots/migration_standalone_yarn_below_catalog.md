@@ -24,7 +24,7 @@ concrete specs: `vite` via the @voidzero-dev/vite-plus-core alias, no `catalog:`
   "name": "migration-standalone-yarn-below-catalog",
   "scripts": {
     "test": "vp test run",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "npm:@voidzero-dev/vite-plus-core@<version>",

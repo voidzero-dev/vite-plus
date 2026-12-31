@@ -48,7 +48,7 @@ export default defineConfig({
   "name": "migration-from-tsdown",
   "scripts": {
     "build": "vp build",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

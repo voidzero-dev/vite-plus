@@ -398,7 +398,7 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
       expect(fs.readFileSync(path.join(tmpDir, '.vite-hooks', 'commit-msg'), 'utf8')).toBe(
         'echo msg\n',
       );
-      expect(readPackageJson(tmpDir).scripts?.prepare).toBe('vp config');
+      expect(readPackageJson(tmpDir).scripts?.prepare).toBe('(vp config || echo skipped)');
       expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
     });
 
@@ -424,7 +424,7 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
 
       expect(readPackageJson(tmpDir).scripts).toEqual({
         postinstall: 'vp config --no-hooks',
-        prepare: 'vp config',
+        prepare: '(vp config || echo skipped)',
       });
     });
 
@@ -458,6 +458,11 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
     it.each([
       ['vp config', 'vp config --no-hooks'],
       ['vp config || true', 'vp config --no-hooks || true'],
+      ['(vp config || echo skipped)', '(vp config --no-hooks || echo skipped)'],
+      [
+        ' tsc -b && (vp config || echo skipped) && echo ok',
+        ' tsc -b && (vp config --no-hooks || echo skipped) && echo ok',
+      ],
       [
         'tsc -b && pnpm exec vp config --no-agent && echo ok',
         'tsc -b && pnpm exec vp config --no-agent --no-hooks && echo ok',
@@ -533,14 +538,16 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
 
       expect(installGitHooks(tmpDir, true)).toBe(true);
 
-      expect(readPackageJson(tmpDir).scripts?.prepare).toBe('vp config && tsc -b');
+      expect(readPackageJson(tmpDir).scripts?.prepare).toBe(
+        '(vp config || echo skipped) && tsc -b',
+      );
     });
 
     it.each([
       ['yarn', '4.19.0', true, 'postinstall', 'vp config || true'],
-      ['yarn', '4.19.0', undefined, 'prepare', 'vp config'],
-      ['yarn', '1.22.22', true, 'prepare', 'vp config'],
-      ['pnpm', '12.11.2', true, 'prepare', 'vp config'],
+      ['yarn', '4.19.0', undefined, 'prepare', '(vp config || echo skipped)'],
+      ['yarn', '1.22.22', true, 'prepare', '(vp config || echo skipped)'],
+      ['pnpm', '12.11.2', true, 'prepare', '(vp config || echo skipped)'],
     ] as const)(
       'writes the hook refresh for %s %s with private=%s to %s',
       (packageManager, packageManagerVersion, isPrivate, lifecycle, command) => {
@@ -554,6 +561,21 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
         expect(readPackageJson(tmpDir).scripts).toEqual({ [lifecycle]: command });
       },
     );
+
+    it.each([
+      [undefined, 0],
+      ['exit 5', 5],
+    ])('writes a hook refresh before prepare %j that passes without vp', (prepare, status) => {
+      writePackageJson(tmpDir, { scripts: prepare ? { prepare } : {} });
+      writeProjectHooks();
+      expect(installGitHooks(tmpDir, true)).toBe(true);
+
+      // A production install has no `vp`. Like npm, this uses `sh`, or `cmd.exe` on Windows.
+      const env = { ...process.env, PATH: tmpDir };
+      const run = (script = '') => spawnSync(script, { shell: true, env }).status;
+      expect(run('vp config')).not.toBe(0);
+      expect(run(readPackageJson(tmpDir).scripts?.prepare)).toBe(status);
+    });
 
     it('keeps a Yarn Modern postinstall that already refreshes the hooks', () => {
       writePackageJson(tmpDir, { private: true, scripts: { postinstall: 'vp config || true' } });
@@ -644,15 +666,20 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
       'echo "build && vp config --no-hooks && done"',
       'cd tools && vp config',
       'VP_GIT_HOOKS=0 vp config',
+      '(false && vp config || echo skipped)',
       'echo "$BUILD_STATUS"',
     ])('preserves arguments in %j when adding a refresh command', (prepare) => {
       writePackageJson(tmpDir, { scripts: { prepare } });
       writeProjectHooks();
 
       expect(installGitHooks(tmpDir, true)).toBe(true);
-      expect(readPackageJson(tmpDir).scripts?.prepare).toBe(`vp config && ${prepare}`);
+      expect(readPackageJson(tmpDir).scripts?.prepare).toBe(
+        `(vp config || echo skipped) && ${prepare}`,
+      );
       expect(installGitHooks(tmpDir, true)).toBe(true);
-      expect(readPackageJson(tmpDir).scripts?.prepare).toBe(`vp config && ${prepare}`);
+      expect(readPackageJson(tmpDir).scripts?.prepare).toBe(
+        `(vp config || echo skipped) && ${prepare}`,
+      );
     });
 
     it.each([true, false])('respects --hooks=%s', async (hooks) => {

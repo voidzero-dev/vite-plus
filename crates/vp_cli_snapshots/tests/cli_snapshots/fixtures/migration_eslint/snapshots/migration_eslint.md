@@ -25,7 +25,7 @@ check eslint removed and scripts rewritten
     "build": "vp build",
     "lint": "vp lint .",
     "lint:fix": "vp lint --fix .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

@@ -29,7 +29,7 @@ check eslint removed from devDependencies and scripts rewritten
   "name": "migration-eslint-rerun",
   "scripts": {
     "lint": "vp lint .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite-plus": "catalog:"

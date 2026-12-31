@@ -24,7 +24,7 @@ check package.json has prepare script and lint-staged config
     "vite-plus": "catalog:"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

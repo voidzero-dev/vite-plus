@@ -32,7 +32,7 @@ rewritten directive does not retain a redundant Vitest dependency
     }
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

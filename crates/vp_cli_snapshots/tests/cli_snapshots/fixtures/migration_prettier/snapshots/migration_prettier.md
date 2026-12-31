@@ -29,7 +29,7 @@ check prettier removed and scripts rewritten
     "format:list": "vp fmt .",
     "format:ci": "vp fmt --no-error-on-unmatched-pattern --list-different .",
     "generate": "node generate.js | vp fmt --stdin-filepath types.ts > src/types.ts",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

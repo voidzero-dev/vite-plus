@@ -35,7 +35,7 @@ VITE+ - The Unified Toolchain for the Web
     "build:dts": "vp pack --dts",
     "build:umd": "tsdown --config tsdown.umd.config.ts",
     "build:watch": "vp pack --watch",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```
@@ -64,7 +64,7 @@ This project is already using Vite+! Happy coding!
     "build:dts": "vp pack --dts",
     "build:umd": "tsdown --config tsdown.umd.config.ts",
     "build:watch": "vp pack --watch",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

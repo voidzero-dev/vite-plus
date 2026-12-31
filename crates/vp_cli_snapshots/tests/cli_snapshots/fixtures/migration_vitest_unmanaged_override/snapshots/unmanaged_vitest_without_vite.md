@@ -20,7 +20,7 @@ The project keeps its Vitest and @vitest/ui versions without gaining a direct Vi
   "name": "migration-vitest-unmanaged-override",
   "scripts": {
     "test": "vp test",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```
@@ -40,7 +40,7 @@ The project keeps its Vitest and @vitest/ui versions without gaining a direct Vi
   "name": "migration-vitest-unmanaged-override",
   "scripts": {
     "test": "vp test",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

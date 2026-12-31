@@ -44,7 +44,7 @@ lint-staged should be removed only because it was merged
     "vite": "npm:@voidzero-dev/vite-plus-core@<version>"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

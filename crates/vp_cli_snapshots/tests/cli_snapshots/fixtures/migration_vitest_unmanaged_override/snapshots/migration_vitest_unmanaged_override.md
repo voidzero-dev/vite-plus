@@ -21,7 +21,7 @@ user's Vitest and @vitest/ui stay direct devDependencies (not converted to catal
   "name": "migration-vitest-unmanaged-override",
   "scripts": {
     "test": "vp test",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "@vitest/ui": "<version>",

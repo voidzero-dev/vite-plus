@@ -25,7 +25,7 @@ VITE+ - The Unified Toolchain for the Web
   "name": "migration-eslint-lintstagedrc",
   "scripts": {
     "lint": "vp lint .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "eslint": "^9.0.0",

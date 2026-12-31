@@ -53,7 +53,7 @@ check prettier removed and scripts rewritten
   "scripts": {
     "dev": "vp dev",
     "format": "vp fmt .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

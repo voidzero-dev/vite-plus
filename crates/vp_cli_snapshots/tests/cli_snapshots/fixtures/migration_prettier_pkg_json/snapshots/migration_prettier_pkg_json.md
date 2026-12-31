@@ -24,7 +24,7 @@ check prettier key removed, scripts rewritten, dep removed
   "scripts": {
     "format": "vp fmt .",
     "format:check": "vp fmt --check .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

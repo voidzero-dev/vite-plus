@@ -59,7 +59,7 @@ Creating and migrating a member reuses Bun's named default catalog without creat
     "apps/*"
   ],
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "react": "catalog:default",

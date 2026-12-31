@@ -52,7 +52,7 @@ vite-plus version upgrade is applied
     "node": "24.11.0"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

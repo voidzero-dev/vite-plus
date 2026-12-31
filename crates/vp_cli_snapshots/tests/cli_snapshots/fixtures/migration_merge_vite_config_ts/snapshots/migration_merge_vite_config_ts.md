@@ -138,7 +138,7 @@ check package.json
     "fmt:fix": "vp fmt --fix",
     "fmt:staged": "vp fmt --staged",
     "fmt:staged:fix": "vp fmt --staged --fix",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.2.0",

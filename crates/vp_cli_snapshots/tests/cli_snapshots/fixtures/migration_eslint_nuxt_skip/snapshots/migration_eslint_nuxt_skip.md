@@ -26,7 +26,7 @@ eslint, @nuxt/eslint, and eslint.config.mjs are preserved
     "build": "nuxt build",
     "dev": "nuxt dev",
     "lint": "eslint .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "dependencies": {
     "nuxt": "^4.0.0"

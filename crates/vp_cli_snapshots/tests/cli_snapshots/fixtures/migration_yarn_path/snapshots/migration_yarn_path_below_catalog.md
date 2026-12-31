@@ -33,7 +33,7 @@ Yarn 4.5 has no default catalogs
     "vite": "npm:@voidzero-dev/vite-plus-core@<version>"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

@@ -20,7 +20,7 @@ verify package.json name was rewritten
   "version": "0.0.0",
   "scripts": {
     "dev": "vp dev",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite-plus": "catalog:"

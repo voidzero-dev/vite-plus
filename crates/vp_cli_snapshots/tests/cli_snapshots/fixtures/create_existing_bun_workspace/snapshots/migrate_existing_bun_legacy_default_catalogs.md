@@ -38,7 +38,7 @@ Bun 1.2.14 keeps catalog and catalogs.default separate through migration and a s
     ]
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "react": "catalog:default",

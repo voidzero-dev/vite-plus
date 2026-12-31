@@ -21,7 +21,7 @@ direct dependency and shared pin should be removed
   "name": "migration-vitest-import-only",
   "scripts": {
     "test": "vp test",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

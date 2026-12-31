@@ -39,7 +39,7 @@ volta field is preserved in package.json (not removed)
     "npm": "10.2.5"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

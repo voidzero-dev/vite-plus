@@ -22,6 +22,7 @@ type BashNode<'a> = Node<'a, StrDoc<SupportLang>>;
 /// command formatter, this retains source spelling and byte ranges directly.
 /// Only simple commands separated by `&&`, `||`, or `;` are supported when
 /// `allow_lists` is true. More Bash syntax must not imply more rewrite authority.
+/// The only group that is read is `vp config` with an `echo` or `true` fallback, as `vp config`.
 pub fn parse_literal_commands(
     source: &str,
     allow_lists: bool,
@@ -45,9 +46,8 @@ pub fn parse_literal_commands(
     }
     let mut commands = Vec::new();
     let mut end = 0;
-    for node in nodes {
-        let range = node.range();
-        let gap = &source[end..range.start];
+    for (node, outer) in nodes {
+        let gap = &source[end..outer.start];
         if commands.is_empty() {
             if !is_spacing(gap) {
                 return None;
@@ -56,7 +56,7 @@ pub fn parse_literal_commands(
             return None;
         }
         let mut tokens = Vec::new();
-        let mut word_end = range.start;
+        let mut word_end = node.range().start;
         let words = if node.kind() == "variable_assignment" {
             vec![node.clone()]
         } else {
@@ -78,7 +78,7 @@ pub fn parse_literal_commands(
             return None;
         }
         commands.push(tokens);
-        end = range.end;
+        end = outer.end;
     }
     // Reject comments, newlines and trailing separators, including a single
     // command followed by `;`, even when the parser accepts them.
@@ -183,7 +183,28 @@ fn is_spacing(source: &str) -> bool {
     source.chars().all(|c| matches!(c, ' ' | '\t'))
 }
 
-fn collect_commands<'a>(node: BashNode<'a>, commands: &mut Vec<BashNode<'a>>) -> Option<()> {
+/// `(vp config || echo skipped)`, which `vp create` and `vp migrate` write to `prepare`.
+fn hook_refresh_group<'a>(group: &BashNode<'a>) -> Option<BashNode<'a>> {
+    let [_, list, _] = <[_; 3]>::try_from(group.children().collect::<Vec<_>>()).ok()?;
+    let [refresh, or, fallback] = <[_; 3]>::try_from(list.children().collect::<Vec<_>>()).ok()?;
+    let starts_with = |node: &BashNode<'_>, words: &[&str]| {
+        node.kind() == "command"
+            && words
+                .iter()
+                .enumerate()
+                .all(|(i, word)| node.child(i).is_some_and(|c| c.text() == *word))
+    };
+    (or.kind() == "||"
+        && starts_with(&refresh, &["vp", "config"])
+        && (starts_with(&fallback, &["echo"]) || starts_with(&fallback, &["true"])))
+    .then_some(refresh)
+}
+
+/// Collect the commands, each with the range that it takes up in its list.
+fn collect_commands<'a>(
+    node: BashNode<'a>,
+    commands: &mut Vec<(BashNode<'a>, Range<usize>)>,
+) -> Option<()> {
     match node.kind().as_ref() {
         "program" | "list" => {
             for child in node.children() {
@@ -192,7 +213,11 @@ fn collect_commands<'a>(node: BashNode<'a>, commands: &mut Vec<BashNode<'a>>) ->
         }
         // An assignment without an executable is still returned to the caller,
         // which decides whether it can reason about the resulting shell state.
-        "command" | "variable_assignments" | "variable_assignment" => commands.push(node),
+        "command" | "variable_assignments" | "variable_assignment" => {
+            let range = node.range();
+            commands.push((node, range));
+        }
+        "subshell" => commands.push((hook_refresh_group(&node)?, node.range())),
         "&&" | "||" | ";" => {}
         _ => return None,
     }
@@ -292,6 +317,10 @@ mod tests {
             "&& vp config",
             "vp config 'unterminated",
             "(vp config)",
+            "(vp config || eslint .)",
+            "(vp config-x || echo skipped)",
+            "(false && vp config || echo skipped)",
+            "$(vp config || echo skipped)",
             "{ vp config; }",
             "if true; then vp config; fi",
             "for x in a; do vp config; done",
@@ -301,6 +330,30 @@ mod tests {
         ] {
             assert_eq!(parse_literal_commands(source, true), None, "{source:?}");
         }
+    }
+
+    #[test]
+    fn reads_the_hook_refresh_group_as_its_command() {
+        for (source, expected) in [
+            (
+                "tsc && (vp config --no-agent || echo skipped) && tsx a.ts",
+                &["tsc", "vp config --no-agent", "tsx a.ts"][..],
+            ),
+            // brush-parser prints the spaces when a migration rewrites another command.
+            ("( vp config || echo skipped ) && tsx a.ts", &["vp config", "tsx a.ts"]),
+            ("(vp config || true)", &["vp config"]),
+            (
+                "echo \"(vp config || echo skipped)\" && vp config",
+                &["echo \"(vp config || echo skipped)\"", "vp config"],
+            ),
+        ] {
+            let commands = parse_literal_commands(source, true).unwrap();
+            let texts = commands
+                .iter()
+                .map(|command| &source[command[0].range.start..command.last().unwrap().range.end]);
+            assert_eq!(texts.collect::<Vec<_>>(), expected, "{source:?}");
+        }
+        assert!(parse_literal_commands("(vp config || echo skipped)", false).is_some());
     }
 
     #[test]

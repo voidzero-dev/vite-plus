@@ -13856,7 +13856,7 @@ export default defineConfig(() => ({ ...shared, build: {} }));`,
     );
     expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
     const pkg = readJson(path.join(tmpDir, 'package.json'));
-    expect(pkg).toHaveProperty(['scripts', 'prepare'], 'vp config');
+    expect(pkg).toHaveProperty(['scripts', 'prepare'], '(vp config || echo skipped)');
     expect(pkg).toHaveProperty(['devDependencies', 'lint-staged'], '^16.2.7');
     expect(pkg['lint-staged']).toEqual({ '*.ts': 'eslint --fix' });
   });

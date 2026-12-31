@@ -22,7 +22,7 @@ root: eslint + eslint-config-airbnb removed
   "name": "migration-eslint-monorepo-plugins-in-packages",
   "scripts": {
     "lint": "vp lint .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

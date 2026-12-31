@@ -24,7 +24,7 @@ check typescript-eslint and @typescript-eslint/* are removed; typescript is pres
     "dev": "vp dev",
     "build": "vp build",
     "lint": "vp lint .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "typescript": "^5.6.0",

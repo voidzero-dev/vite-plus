@@ -28,5 +28,5 @@ VITE+ - The Unified Toolchain for the Web
 VitePress 1 keeps Vite 5
 
 ```
-{"name":"root","devDependencies":{"vitepress":"^1.6.4","vite-plus":"1.12.0"},"packageManager":"npm@11.7.0","overrides":{"vite":"npm:@voidzero-dev/vite-plus-core@<version>","vitepress":{"vite":"^5.4.14"}},"scripts":{"prepare":"vp config"}}
+{"name":"root","devDependencies":{"vitepress":"^1.6.4","vite-plus":"1.12.0"},"packageManager":"npm@11.7.0","overrides":{"vite":"npm:@voidzero-dev/vite-plus-core@<version>","vitepress":{"vite":"^5.4.14"}},"scripts":{"prepare":"(vp config || echo skipped)"}}
 ```

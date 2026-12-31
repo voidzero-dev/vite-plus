@@ -28,7 +28,7 @@ check eslint and prettier removed, scripts rewritten
     "lint": "vp lint .",
     "format": "vp fmt .",
     "format:check": "vp fmt --check .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

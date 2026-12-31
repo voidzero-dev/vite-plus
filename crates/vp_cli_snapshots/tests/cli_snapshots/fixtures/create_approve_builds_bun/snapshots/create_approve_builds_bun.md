@@ -21,7 +21,7 @@ core-js recorded under trustedDependencies
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "dependencies": {
     "core-js": "3.39.0"
@@ -69,7 +69,7 @@ no trustedDependencies, the build was not run
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "dependencies": {
     "core-js": "3.39.0"
@@ -114,7 +114,7 @@ core-js is now recorded under trustedDependencies
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "dependencies": {
     "core-js": "3.39.0"

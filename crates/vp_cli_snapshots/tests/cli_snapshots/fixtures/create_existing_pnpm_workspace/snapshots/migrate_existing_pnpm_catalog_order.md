@@ -28,7 +28,7 @@ catalogs:
   "name": "plain-workspace",
   "private": true,
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:legacy",
