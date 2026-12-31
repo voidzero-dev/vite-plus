@@ -1971,6 +1971,7 @@ describe('migrateTsxToVpx', () => {
       },
       devDependencies: { tsx: '^4.20.0' },
     });
+    write('build.mjs', "await transform(code, { loader: 'tsx' });\n");
     const report = createMigrationReport();
     expect(migrateTsxToVpx(root, undefined, report).dependencyRemoved).toBe(true);
     expect(readJson('package.json').scripts).toEqual({
@@ -2459,6 +2460,24 @@ describe('migrateTsxToVpx', () => {
       '.mocharc.cjs',
       "module.exports = { 'node-option': ['import=tsx'] };\n",
       '.mocharc.cjs still uses tsx',
+    ],
+    [
+      'a loader in a Mocha JavaScript config',
+      '.mocharc.cjs',
+      "module.exports = { require: 'tsx/cjs' };\n",
+      '.mocharc.cjs still uses tsx',
+    ],
+    [
+      'a bare loader in a Mocha JavaScript config',
+      '.mocharc.mjs',
+      "export default { import: 'tsx' };\n",
+      '.mocharc.mjs still uses tsx',
+    ],
+    [
+      'a bare loader list in a Mocha JavaScript config',
+      '.mocharc.js',
+      "module.exports = {\n  require: [\n    './setup.js',\n    'tsx',\n  ],\n};\n",
+      '.mocharc.js still uses tsx',
     ],
     [
       'a CI workflow',

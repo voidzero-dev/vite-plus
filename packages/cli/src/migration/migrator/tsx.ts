@@ -109,6 +109,9 @@ const TSX_CODE_REFERENCE = new RegExp(
     TSX_LOADER_FLAG.source,
     /['"`](?:--import|--loader|--experimental-loader|--require|-r)['"`]\s*,\s*['"`]tsx(?:\/(?:esm|cjs))?['"`]/
       .source,
+    // A setting of a tool, as in `require: ['tsx/cjs']`. esbuild has `loader: 'tsx'` for a file type.
+    /['"`]tsx\/(?:esm|cjs)['"`]/.source,
+    /\b(?:import|require)['"]?\s*:\s*(?:\[[^\]]*)?['"`]tsx['"`]/.source,
   ].join('|'),
 );
 // JSDoc types in JavaScript can depend on tsx's declarations without a runtime import.
