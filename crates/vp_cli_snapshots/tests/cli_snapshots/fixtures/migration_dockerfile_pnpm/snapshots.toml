@@ -1,0 +1,14 @@
+[[case]]
+name = "migration_dockerfile_pnpm"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = """
+The lockfile now depends on `pnpm-workspace.yaml`, which the Dockerfile does not copy before its install. Migration \
+says so once and does not edit the Dockerfile.
+"""
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], timeout = 120000 },
+  ["vpt", "print-file", "Dockerfile"],
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], timeout = 120000 },
+]

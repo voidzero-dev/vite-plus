@@ -121,11 +121,14 @@ import {
   resolveImportRuleConfig,
   tryResolveImportRuleConfig,
   planVitestV5Migration,
+  readPnpmWorkspaceOverrides,
   refreshVitestV5Migration,
   retryPreservedOxlintConfigs,
   shouldSkipStagedMigrationForHooks,
   suggestCheckAfterVitePlusUpdate,
   upgradeTypeScriptPrereleasePins,
+  noteDockerPnpmWorkspace,
+  pnpmLockfileMtime,
   warnPackageLevelPrettier,
   warnRemovedToolUses,
   warnUnresolvedImportRuleConfig,
@@ -1257,6 +1260,13 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
   const initialChangedPaths = await collectChangedFormatPaths(workspaceInfoOptional.rootDir);
   const preExistingChangedPaths = initialChangedPaths ? new Set(initialChangedPaths) : undefined;
   const resolvedPackageManager = workspaceInfoOptional.packageManager ?? 'unknown';
+  const pnpmBefore =
+    resolvedPackageManager === PackageManager.pnpm && !process.env.VP_SKIP_INSTALL
+      ? {
+          overrides: readPnpmWorkspaceOverrides(workspaceInfoOptional.rootDir) ?? {},
+          lockfileMtime: pnpmLockfileMtime(workspaceInfoOptional.rootDir),
+        }
+      : undefined;
   let vitestV5Plan = planVitestV5Migration(workspaceInfoOptional);
   const vitestV5Preflight = formatVitestV5Findings(vitestV5Plan);
   if (vitestV5Plan.findings.some((finding) => finding.severity === 'block')) {
@@ -2105,6 +2115,9 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     if (renovateConfigPath && (await addVitePlusRenovatePreset(renovateConfigPath))) {
       didMigrate = true;
     }
+    if (finalInstallOk) {
+      noteDockerPnpmWorkspace(workspaceInfoOptional.rootDir, pnpmBefore, report);
+    }
     warnRemovedToolUses(initialDependencies, report);
     if (didMigrate || hasMigrationWarnings(report)) {
       clearMigrationProgress();
@@ -2148,6 +2161,9 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     vitestV5Plan,
     preExistingChangedPaths,
   );
+  if (result.finalInstallOk) {
+    noteDockerPnpmWorkspace(workspaceInfoOptional.rootDir, pnpmBefore, result.report);
+  }
   warnRemovedToolUses(initialDependencies, result.report);
   showMigrationSummary({
     projectRoot: workspaceInfoOptional.rootDir,

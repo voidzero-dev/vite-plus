@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import type { Argument, ArrayExpression, Node } from '@oxc-project/types';
 import { parse as parseJsonc } from 'jsonc-parser';
@@ -13,7 +14,7 @@ import { listShellCommands } from '../../../binding/index.js';
 import { findGitRoot } from '../../utils/git.ts';
 import type { JsonValue } from '../../utils/json-value.ts';
 import { isJsonObject } from '../../utils/json-value.ts';
-import { displayRelative } from '../../utils/path.ts';
+import { displayRelative, getParentDirectories } from '../../utils/path.ts';
 import { SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
 import { isString, memberName, objectProperty, parseSource, propertyName } from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
@@ -22,14 +23,17 @@ import {
   findGitHookScripts,
   findHookToolConfigs,
   listProjectFiles,
+  readPnpmWorkspaceOverrides,
   rewriteCoreScriptsObject,
   sourceTreeMatches,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { isNode } from '../vitest-v5/ast.ts';
+import { LOCKFILES } from './script-runner.ts';
 import type { DependencyBag } from './shared.ts';
 import {
   COMMAND_LAUNCHERS,
+  infoMigration,
   readCommandRecords,
   readPackageJsonIfExists,
   safeRealpath,
@@ -197,6 +201,11 @@ const COMMAND_KEY = /^(?:bash|cmds?|entry(?:point)?|run|.*commands?|.*script)$/;
 
 // Functions that run a command, such as `execSync` and the `$` of zx.
 const RUNS_COMMAND = /^(?:\$|exec|run|spawn|sh(?:ell)?\b)/;
+const DOCKERFILE_NAME =
+  /(?:^|\.)(?:Docker|Container)file(?:[-_.](?!(?:.*\.)?(?:dockerignore|md)$)|$)/i;
+// Docker accepts only comments and ARG before the first FROM, which tells a Dockerfile from notes.
+const DOCKERFILE_START =
+  /^\s*(?:ARG[ \t][^\n]*\n\s*)*FROM[ \t]+(?:--platform=\S+[ \t]+)?[^\s-]\S*(?:[ \t]+AS[ \t]+[a-z][\w.-]*)?[ \t]*\r?(?:\n|$)/i;
 // Each line of these files has its own shell.
 const LINE_SHELLS = /^(?:Dockerfile|Containerfile|(?:GNU)?[Mm]akefile|[Jj]ustfile)/;
 const LEFTHOOK_CONFIG = /^\.?lefthook(?:-local)?\./;
@@ -1292,5 +1301,65 @@ export function warnRemovedToolUses(
         report,
       );
     }
+  }
+}
+
+/** When the root pnpm-lock.yaml was last written, or undefined if it can't be read. */
+export function pnpmLockfileMtime(rootDir: string): number | undefined {
+  try {
+    return fs.statSync(path.join(rootDir, 'pnpm-lock.yaml')).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `pnpm install --frozen-lockfile` compares the overrides in the lockfile with pnpm-workspace.yaml,
+ * so it now needs both files. List the Dockerfiles that name only the lockfile.
+ */
+export function noteDockerPnpmWorkspace(
+  rootDir: string,
+  before: { overrides: Record<string, string>; lockfileMtime?: number } | undefined,
+  report: MigrationReport,
+): void {
+  if (!before || isDeepStrictEqual(before.overrides, readPnpmWorkspaceOverrides(rootDir) ?? {})) {
+    return;
+  }
+  const lockfileMtime = pnpmLockfileMtime(rootDir);
+  if (lockfileMtime === undefined || lockfileMtime === before.lockfileMtime) {
+    return;
+  }
+  const isOtherProject = (dir: string) =>
+    path.relative(rootDir, path.join(rootDir, dir)) !== '' &&
+    [...LOCKFILES].some((name) => fs.existsSync(path.join(rootDir, dir, name)));
+  const files = (listProjectFiles(rootDir, ['*']) ?? []).filter((file) => {
+    if (
+      !DOCKERFILE_NAME.test(path.basename(file)) ||
+      getParentDirectories(path.dirname(file)).some(isOtherProject)
+    ) {
+      return false;
+    }
+    try {
+      const text = fs
+        .readFileSync(path.join(rootDir, file), 'utf8')
+        .replaceAll(/^[ \t\uFEFF]*#.*$/gm, '');
+      const lockfiles = [...text.matchAll(/(?<![\w./-])([\w./-]*\/)?pnpm-lock\.yaml(?![\w.-])/g)];
+      return (
+        DOCKERFILE_START.test(text.replaceAll(/\\[ \t]*\r?\n/g, '')) &&
+        !text.includes('pnpm-workspace') &&
+        lockfiles.some(([, dir]) => !isOtherProject(dir ?? ''))
+      );
+    } catch {
+      return false;
+    }
+  });
+  if (files.length) {
+    infoMigration(
+      `\`pnpm install --frozen-lockfile\` now needs \`pnpm-workspace.yaml\` next to \`pnpm-lock.yaml\`, and pnpm 10.6.2 or later. Check these files, which name only the lockfile: ${files
+        .toSorted()
+        .map((file) => JSON.stringify(file))
+        .join(', ')}`,
+      report,
+    );
   }
 }
