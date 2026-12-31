@@ -2753,6 +2753,31 @@ export default defineConfig(CONFIG);`,
     );
   });
 
+  it('migrates members that use Vitest only through the globals of the root config', () => {
+    const root = project({
+      'package.json': JSON.stringify({ devDependencies: { vitest: '4.1.8' } }),
+      'vitest.config.ts': 'export default { test: { globals: true } };',
+      'packages/unit/package.json': '{}',
+      'packages/unit/example.test.ts': "test.sequential('works', () => {});",
+      'packages/library/package.json': '{}',
+      'packages/library/index.ts': 'export const value = 1;',
+    });
+    const plan = planVitestV5Migration({
+      rootDir: root,
+      packageManager: PackageManager.pnpm,
+      packages: [
+        { name: 'unit', path: 'packages/unit' },
+        { name: 'library', path: 'packages/library' },
+      ],
+    });
+    expect(plan.projects.map(({ active }) => active)).toEqual([true, true, false]);
+    applyVitestV5Migration(plan);
+    expect(finishVitestV5Migration(plan)).toEqual([]);
+    expect(fs.readFileSync(path.join(root, 'packages/unit/example.test.ts'), 'utf8')).toContain(
+      "test('works', { concurrent: false }",
+    );
+  });
+
   it('migrates Vitest workspace members without activating their plugin package', () => {
     const plugin = "export const NON_RUNTIME_PKGS = ['vite', 'vitest'];";
     const root = project({
