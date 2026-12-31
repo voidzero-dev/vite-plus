@@ -1,4 +1,6 @@
-use brush_parser::ast;
+use std::ops::Range;
+
+use brush_parser::ast::{self, SourceLocation};
 
 /// Without it, Oxlint and Oxfmt fail if they ignore all files that they get.
 pub(crate) const NO_UNMATCHED_ERROR_FLAG: &str = "--no-error-on-unmatched-pattern";
@@ -39,11 +41,8 @@ pub struct ScriptRewriteConfig {
     pub(crate) appends_files: bool,
 }
 
-// Shell keywords after which a newline is cosmetic (not a statement terminator).
-const SHELL_CONTINUATION_KEYWORDS: &[&str] = &["then", "do", "else", "elif", "in"];
-
 /// Rewrite a shell script: find `source_command`, rename to `vp <subcommand>`,
-/// strip tool-specific flags, and normalize the output.
+/// and strip tool-specific flags.
 pub fn rewrite_script(script: &str, config: &ScriptRewriteConfig) -> String {
     let rewritten_bunx = rewrite_simple_commands(script, |cmd, is_piped| {
         !(config.keeps_command)(cmd, is_piped)
@@ -106,8 +105,9 @@ pub(crate) fn parse_program(script: &str) -> Option<ast::Program> {
         .ok()
 }
 
-/// Keep parse failures and unchanged scripts intact. Every rewrite uses the
-/// same command traversal and formatting repairs for brush-parser's output.
+/// Apply `visitor` to each command and replace only the commands that it changed. The rest of the
+/// script stays as it was written, because brush-parser does not print every script back correctly:
+/// `{ a; } >log 2>&1` becomes `{ a; }> log2>& 1`, which writes to `log2`.
 fn rewrite_simple_commands(
     script: &str,
     mut visitor: impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
@@ -115,10 +115,48 @@ fn rewrite_simple_commands(
     let Some(mut program) = parse_program(script) else {
         return script.to_owned();
     };
-    if !visit_simple_commands(&mut program, &mut visitor) {
-        return script.to_owned();
+    let mut edits = Vec::new();
+    visit_simple_commands(&mut program, &mut |cmd, is_piped| {
+        let source = command_source(script, cmd);
+        if !visitor(cmd, is_piped) {
+            return false;
+        }
+        let Some((range, trailing_redirects)) = source else {
+            return false;
+        };
+        // The range does not include the prefix and the trailing redirects.
+        cmd.prefix = None;
+        if let Some(suffix) = &mut cmd.suffix {
+            for _ in 0..trailing_redirects {
+                suffix
+                    .0
+                    .pop_if(|item| matches!(item, ast::CommandPrefixOrSuffixItem::IoRedirect(_)));
+            }
+        }
+        cmd.suffix.take_if(|suffix| suffix.0.is_empty());
+        edits.push((range, cmd.to_string()));
+        true
+    });
+    let mut result = script.to_owned();
+    for (range, command) in edits.into_iter().rev() {
+        result.replace_range(range, &command);
     }
-    collapse_newlines(&normalize_pipe_spacing(&program.to_string()))
+    result
+}
+
+/// The range of a command in `script`, from its name to its last word, and the number of redirects
+/// after that word. brush-parser gives no location for redirects.
+fn command_source(script: &str, cmd: &ast::SimpleCommand) -> Option<(Range<usize>, usize)> {
+    let name = cmd.word_or_name.as_ref()?.location()?;
+    let items = cmd.suffix.as_ref().map_or(&[][..], |suffix| &suffix.0);
+    let last = items.iter().enumerate().rev().find_map(|(i, item)| Some((i, item.location()?)));
+    let (end, trailing_redirects) = match last {
+        Some((index, location)) => (location.end.byte_offset, items.len() - index - 1),
+        None => (name.end.byte_offset, items.len()),
+    };
+    let range = name.start.byte_offset..end;
+    script.get(range.clone())?;
+    Some((range, trailing_redirects))
 }
 
 /// Call `visitor` with each command and whether it is part of a pipe.
@@ -178,23 +216,6 @@ fn visit_command(
 ) -> bool {
     match cmd {
         ast::Command::Simple(simple) => visitor(simple, is_piped),
-        ast::Command::Compound(ast::CompoundCommand::ExtendedTest(test), Some(redirects)) => {
-            // brush-parser joins `]]` and its redirects without spaces.
-            // Use SimpleCommand's formatter for this parsed node so it inserts
-            // a separator before each redirect, without changing quoted text.
-            // This node is only serialized afterwards, not visited as a command.
-            *cmd = ast::Command::Simple(ast::SimpleCommand {
-                prefix: None,
-                word_or_name: Some(ast::Word { value: format!("[[ {test} ]]"), loc: None }),
-                suffix: Some(ast::CommandSuffix(
-                    std::mem::take(&mut redirects.0)
-                        .into_iter()
-                        .map(ast::CommandPrefixOrSuffixItem::IoRedirect)
-                        .collect(),
-                )),
-            });
-            false
-        }
         ast::Command::Compound(compound, _redirects) => visit_compound_command(compound, visitor),
         ast::Command::Function(_) => false,
     }
@@ -630,85 +651,48 @@ fn strip_flags_from_suffix(
     }
 }
 
-/// Collapse newlines and surrounding whitespace into single-line form.
-/// brush-parser reformats compound commands with newlines + indentation,
-/// but package.json scripts must remain single-line.
-fn collapse_newlines(s: &str) -> String {
-    if !s.contains('\n') {
-        return s.to_owned();
-    }
-    let mut result = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\n' {
-            while result.ends_with(' ') || result.ends_with('\t') {
-                result.pop();
-            }
-            while chars.peek().is_some_and(|&ch| ch == ' ' || ch == '\t') {
-                chars.next();
-            }
-            if needs_semicolon(&result) {
-                result.push_str("; ");
-            } else {
-                result.push(' ');
-            }
-        } else {
-            result.push(c);
-        }
-    }
-    result
-}
-
-fn needs_semicolon(before: &str) -> bool {
-    let trimmed = before.trim_end();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let last_byte = trimmed.as_bytes()[trimmed.len() - 1];
-    if matches!(last_byte, b'{' | b'(' | b';' | b'|' | b'&' | b'!') {
-        return false;
-    }
-    for kw in SHELL_CONTINUATION_KEYWORDS {
-        if trimmed.ends_with(kw) {
-            let prefix_len = trimmed.len() - kw.len();
-            if prefix_len == 0 || !trimmed.as_bytes()[prefix_len - 1].is_ascii_alphanumeric() {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// Fix pipe spacing in brush-parser Display output.
-/// brush-parser renders pipes as `cmd1 |cmd2` instead of `cmd1 | cmd2`.
-fn normalize_pipe_spacing(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut result = Vec::with_capacity(bytes.len() + 16);
-    for i in 0..bytes.len() {
-        result.push(bytes[i]);
-        if bytes[i] == b'|'
-            && i > 0
-            && bytes[i - 1] == b' '
-            && i + 1 < bytes.len()
-            && bytes[i + 1] != b'|'
-            && bytes[i + 1] != b' '
-        {
-            result.push(b' ');
-        }
-    }
-    String::from_utf8(result).unwrap_or_else(|_| s.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_normalize_pipe_spacing() {
-        assert_eq!(normalize_pipe_spacing("cmd1 |cmd2"), "cmd1 | cmd2");
-        assert_eq!(normalize_pipe_spacing("cmd1 | cmd2"), "cmd1 | cmd2");
-        assert_eq!(normalize_pipe_spacing("cmd1 || cmd2"), "cmd1 || cmd2");
-        assert_eq!(normalize_pipe_spacing("cmd1 && cmd2"), "cmd1 && cmd2");
+    fn rewrite_changes_only_the_matching_commands() {
+        let config = ScriptRewriteConfig {
+            source_command: "eslint",
+            target_subcommand: "lint",
+            boolean_flags: &["--cache"],
+            value_flags: &["--cache-location"],
+            combinable_flags: "",
+            flag_conversions: &[],
+            keeps_command: |_, _| false,
+            appends_files: false,
+        };
+        for (input, expected) in [
+            // Redirects of a group.
+            ("{ eslint .; tsc; } >log 2>&1", "{ vp lint .; tsc; } >log 2>&1"),
+            ("(eslint . && tsc) >log 2>&1", "(vp lint . && tsc) >log 2>&1"),
+            // Shell syntax around the command.
+            (
+                "case $CI in true) eslint .;; *) eslint --fix .;; esac",
+                "case $CI in true) vp lint .;; *) vp lint --fix .;; esac",
+            ),
+            ("f() { tsc; }; eslint . && f", "f() { tsc; }; vp lint . && f"),
+            ("eslint . & tsc & wait # both", "vp lint . & tsc & wait # both"),
+            // Quoted text and here-documents.
+            ("eslint . && grep -E 'a |b' log", "vp lint . && grep -E 'a |b' log"),
+            ("eslint . && printf 'a\n  b'", "vp lint . && printf 'a\n  b'"),
+            (
+                "cat <<E | eslint --stdin\na |b\n  c\nE\n",
+                "cat <<E | vp lint --stdin\na |b\n  c\nE\n",
+            ),
+            // Redirects of the command itself.
+            ("eslint --cache . >log 2>&1", "vp lint . >log 2>&1"),
+            ("A=1 2>err eslint . >log --cache", "A=1 2>err vp lint . > log"),
+            ("eslint . --cache-location >log", "vp lint . >log"),
+            ("echo 'é' && eslint 'é' && echo 'é'", "echo 'é' && vp lint 'é' && echo 'é'"),
+        ] {
+            assert_eq!(rewrite_script(input, &config), expected, "{input}");
+        }
     }
 
     #[test]
@@ -726,7 +710,7 @@ mod tests {
         for (input, expected) in [
             ("coproc eslint --cache .", "coproc vp lint ."),
             ("coproc lint { eslint --cache .; }", "coproc lint { vp lint .; }"),
-            ("coproc (eslint --cache .)", "coproc ( vp lint . )"),
+            ("coproc (eslint --cache .)", "coproc (vp lint .)"),
             ("coproc echo  eslint --cache .", "coproc echo  eslint --cache ."),
         ] {
             assert_eq!(rewrite_script(input, &config), expected, "{input}");
