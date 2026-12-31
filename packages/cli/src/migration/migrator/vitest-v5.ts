@@ -817,17 +817,6 @@ export function planVitestV5Migration(
     const version = original
       ? original.sourceVersion
       : sourceVersion(directory, workspace.rootDir, pkg, readLockfile, workspace.packageManager);
-    const active =
-      original?.active ??
-      (!!dependency(pkg, 'vitest') ||
-        Object.values(record(pkg.scripts) ?? {}).some(
-          (command) => typeof command === 'string' && VITEST_COMMAND.test(command),
-        ) ||
-        [...sources].some(
-          ([file, source]) =>
-            (CODE_FILE.test(file) && hasVitestV5SourceUsage(file, source)) ||
-            (configFiles.has(file) && /\btest\s*:/.test(source)),
-        ));
     const options: SourceOptions = {
       // Only the resolved source runner authorizes v4 compatibility edits.
       // The final scan disables edits while retaining this run's review context.
@@ -841,6 +830,28 @@ export function planVitestV5Migration(
         ),
       ),
     };
+    let testModes = testModesByVersion.get(options.preserveV4);
+    if (!testModes) {
+      testModes = resolveVitestV5TestModes(
+        allSources,
+        allConfigs,
+        options.preserveV4,
+        configEntries,
+      );
+      testModesByVersion.set(options.preserveV4, testModes);
+    }
+    const active =
+      original?.active ??
+      (!!dependency(pkg, 'vitest') ||
+        Object.values(record(pkg.scripts) ?? {}).some(
+          (command) => typeof command === 'string' && VITEST_COMMAND.test(command),
+        ) ||
+        [...sources].some(
+          ([file, source]) =>
+            testModes.modes.get(file)?.globals ||
+            (CODE_FILE.test(file) && hasVitestV5SourceUsage(file, source)) ||
+            (configFiles.has(file) && /\btest\s*:/.test(source)),
+        ));
     if (active && !version) {
       findings.push(
         finding(
@@ -888,16 +899,6 @@ export function planVitestV5Migration(
       pendingSourceReviews: original?.pendingSourceReviews,
     };
     projects.push(project);
-    let testModes = testModesByVersion.get(options.preserveV4);
-    if (!testModes) {
-      testModes = resolveVitestV5TestModes(
-        allSources,
-        allConfigs,
-        options.preserveV4,
-        configEntries,
-      );
-      testModesByVersion.set(options.preserveV4, testModes);
-    }
     for (const [file, source] of sources) {
       // Ignore lockfile package snapshots; runtime and source checks belong to
       // project files, not thousands of transitive package metadata entries.
