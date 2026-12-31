@@ -109,7 +109,7 @@ check package.json
     "vite-plus": "catalog:"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

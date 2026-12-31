@@ -12,7 +12,7 @@ Use:
 - `vp config` to install the dispatcher (when not disabled) and update agent integration
 - `vp staged` to run checks against the files currently staged in Git
 
-If you use [`vp create`](/guide/create) or [`vp migrate`](/guide/migrate), Vite+ prompts you to set this up for your project automatically. When neither `prepare` nor `postinstall` already runs `vp config`, it adds `vp config || true` to `postinstall` in private Yarn 2+ projects and `vp config` to `prepare` otherwise.
+If you use [`vp create`](/guide/create) or [`vp migrate`](/guide/migrate), Vite+ prompts you to set this up for your project automatically. When neither `prepare` nor `postinstall` already runs `vp config`, it adds `vp config || true` to `postinstall` in private Yarn 2+ projects and `(vp config || echo skipped)` to `prepare` otherwise. The part after `||` lets an install succeed when `vite-plus` is not installed or `vp config` fails. Keep the parentheses if you add a command after them, or `cmd.exe` skips that command.
 
 ### Quick start
 

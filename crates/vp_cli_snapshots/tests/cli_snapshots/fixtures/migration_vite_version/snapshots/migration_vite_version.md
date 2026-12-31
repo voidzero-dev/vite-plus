@@ -22,7 +22,7 @@ check package.json
   "scripts": {
     "version": "vp --version",
     "version:short": "vp -v",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

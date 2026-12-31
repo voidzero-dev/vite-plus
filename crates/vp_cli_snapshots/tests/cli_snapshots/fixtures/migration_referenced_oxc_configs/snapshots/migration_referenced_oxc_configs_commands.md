@@ -43,7 +43,7 @@ VITE+ - The Unified Toolchain for the Web
 The dependency on oxlint stays
 
 ```
-{"private":true,"type":"module","scripts":{"lint":"vp exec oxlint src","prepare":"vp config"},"devDependencies":{"oxlint":"^1.99.0","vite":"catalog:","vite-plus":"catalog:"}}
+{"private":true,"type":"module","scripts":{"lint":"vp exec oxlint src","prepare":"(vp config || echo skipped)"},"devDependencies":{"oxlint":"^1.99.0","vite":"catalog:","vite-plus":"catalog:"}}
 ```
 
 ## `vpt stat-file .oxlintrc.json --assert file`

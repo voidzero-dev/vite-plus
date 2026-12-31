@@ -23,7 +23,7 @@ the latest pnpm gives the Vite+ core to the `vite` peer of Vitest
   },
   "name": "migration-repeat-without-package-manager",
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```
@@ -63,7 +63,7 @@ VITE+ - The Unified Toolchain for the Web
   },
   "name": "migration-repeat-without-package-manager",
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

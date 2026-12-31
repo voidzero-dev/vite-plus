@@ -35,7 +35,7 @@ check eslint kept, bare, bunx and cross-env-launched eslint rewritten, npx/pnpm 
     "lint:cross-env-bunx": "cross-env NODE_ENV=test bunx --bun vp lint .",
     "lint:cross-env-npx": "cross-env NODE_ENV=test npx eslint .",
     "lint:cross-env-arg": "cross-env NODE_ENV=test echo eslint --cache",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "eslint": "^9.0.0",

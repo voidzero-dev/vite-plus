@@ -86,7 +86,7 @@ check package.json preserves workspaces object form
     "test": "vp test",
     "lint": "vp lint",
     "fmt": "vp fmt",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "dependencies": {
     "testnpm2": "1.0.0"

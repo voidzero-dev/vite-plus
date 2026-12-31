@@ -62,7 +62,7 @@ VITE+ - The Unified Toolchain for the Web
   "name": "sourced-hook-tsx",
   "scripts": {
     "seed": "vpx scripts/seed.ts",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

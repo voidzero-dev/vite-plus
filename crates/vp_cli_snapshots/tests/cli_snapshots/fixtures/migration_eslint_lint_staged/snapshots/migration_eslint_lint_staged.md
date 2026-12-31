@@ -22,7 +22,7 @@ check eslint removed, scripts rewritten, lint-staged rewritten
   "name": "migration-eslint-lint-staged",
   "scripts": {
     "lint": "vp lint .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

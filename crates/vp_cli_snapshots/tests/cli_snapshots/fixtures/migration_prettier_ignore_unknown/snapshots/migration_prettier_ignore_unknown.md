@@ -26,7 +26,7 @@ check prettier removed and --ignore-unknown stripped from scripts
     "build": "vp build",
     "format": "vp fmt . --no-error-on-unmatched-pattern",
     "format:check": "vp fmt --check --no-error-on-unmatched-pattern .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

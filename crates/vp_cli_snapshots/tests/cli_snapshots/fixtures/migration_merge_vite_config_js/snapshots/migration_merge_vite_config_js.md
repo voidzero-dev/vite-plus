@@ -65,7 +65,7 @@ check package.json
     "dev": "vp dev --port 3000",
     "build": "vp build",
     "lint": "vp lint",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.2.0",

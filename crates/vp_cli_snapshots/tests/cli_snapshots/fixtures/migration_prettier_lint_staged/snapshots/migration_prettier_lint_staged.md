@@ -23,7 +23,7 @@ check prettier removed, scripts rewritten, lint-staged rewritten
   "name": "migration-prettier-lint-staged",
   "scripts": {
     "format": "vp fmt .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

@@ -23,7 +23,7 @@ check root package.json
   "scripts": {
     "dev": "vp -C . dev",
     "build": "vp -C . build",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

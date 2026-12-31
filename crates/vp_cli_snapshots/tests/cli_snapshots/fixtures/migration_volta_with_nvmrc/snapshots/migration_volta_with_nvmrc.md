@@ -44,7 +44,7 @@ volta field must remain intact
     "npm": "9.0.0"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

@@ -23,7 +23,7 @@ eslint-plugin-survives stays in devDependencies, and eslint stays as its peer be
   "name": "migration-eslint-jsplugins-preserve",
   "scripts": {
     "lint": "vp lint .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "eslint": "^9.0.0",

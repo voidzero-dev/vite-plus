@@ -47,7 +47,7 @@ the options that migration adds to the Vite config need the defineConfig of vite
     "vite-plus": "catalog:"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 export { startVitest } from 'vitest/node';

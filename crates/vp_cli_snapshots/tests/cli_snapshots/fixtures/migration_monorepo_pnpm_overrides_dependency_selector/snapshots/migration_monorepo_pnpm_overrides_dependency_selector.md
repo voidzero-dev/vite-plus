@@ -41,7 +41,7 @@ check package.json
   "version": "1.0.0",
   "scripts": {
     "dev": "vp -C . dev",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "catalog:",

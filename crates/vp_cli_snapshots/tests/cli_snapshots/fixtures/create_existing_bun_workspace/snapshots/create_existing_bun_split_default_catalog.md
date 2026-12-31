@@ -64,7 +64,7 @@ Creating and migrating a member keeps Bun's shared default catalog installable w
     "apps/*"
   ],
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "react": "catalog:default",

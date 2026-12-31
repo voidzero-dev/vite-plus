@@ -29,7 +29,7 @@ check eslint and its lint script are kept
   "name": "migration-eslint-legacy-already-vite-plus",
   "scripts": {
     "lint": "eslint .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "eslint": "^8.23.1",

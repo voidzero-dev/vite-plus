@@ -24,7 +24,7 @@ migrated dependency specs use the Yarn catalog immediately
   "name": "migration-standalone-yarn4-idempotent",
   "scripts": {
     "test": "vp test run",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

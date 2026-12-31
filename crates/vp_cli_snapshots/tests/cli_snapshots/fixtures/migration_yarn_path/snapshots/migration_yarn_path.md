@@ -28,7 +28,7 @@ Yarn 3 has no catalogs
     "vite": "npm:@voidzero-dev/vite-plus-core@<version>"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

@@ -66,7 +66,7 @@ check package.json
     "build": "vp pack --copy public",
     "build:watch": "vp pack --watch",
     "build:dts": "vp pack --dts",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",
@@ -150,7 +150,7 @@ check package.json
     "build": "vp pack --copy public",
     "build:watch": "vp pack --watch",
     "build:dts": "vp pack --dts",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

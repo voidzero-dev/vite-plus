@@ -28,7 +28,7 @@ vitest should be in devDependencies
     "dev": "vp dev",
     "build": "vp build",
     "test": "vp test",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

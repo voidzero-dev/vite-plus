@@ -25,7 +25,7 @@ check package.json
     "test:coverage": "vp test run --coverage",
     "test:watch": "vp test --watch",
     "test": "vp test",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "@vitest/browser-playwright": "catalog:",

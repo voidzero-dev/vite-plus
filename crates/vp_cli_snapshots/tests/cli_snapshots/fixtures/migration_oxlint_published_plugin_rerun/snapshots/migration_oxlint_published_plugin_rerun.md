@@ -38,7 +38,7 @@ the `oxlint` runtime dependency survives both runs. Consumers of a published plu
     "vite-plus": "catalog:"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

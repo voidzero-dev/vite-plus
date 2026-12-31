@@ -24,7 +24,7 @@ check root eslint removed and scripts rewritten
     "dev": "vp -C . dev",
     "build": "vp -C . build",
     "lint": "vp lint .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "catalog:",

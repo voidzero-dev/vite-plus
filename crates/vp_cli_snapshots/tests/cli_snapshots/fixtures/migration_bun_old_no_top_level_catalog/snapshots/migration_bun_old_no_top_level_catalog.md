@@ -37,7 +37,7 @@ toolchain specs stay concrete and no top-level catalog is written
     "vite": "npm:@voidzero-dev/vite-plus-core@<version>"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

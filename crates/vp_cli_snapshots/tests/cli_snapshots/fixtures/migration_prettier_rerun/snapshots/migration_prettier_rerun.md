@@ -30,7 +30,7 @@ check prettier removed from devDependencies and scripts rewritten
   "name": "migration-prettier-rerun",
   "scripts": {
     "format": "vp fmt .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite-plus": "catalog:"

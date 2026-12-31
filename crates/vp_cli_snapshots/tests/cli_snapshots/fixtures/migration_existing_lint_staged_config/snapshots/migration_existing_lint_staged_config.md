@@ -28,7 +28,7 @@ check prepare script added, lint-staged removed from devDeps
     "vite-plus": "catalog:"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

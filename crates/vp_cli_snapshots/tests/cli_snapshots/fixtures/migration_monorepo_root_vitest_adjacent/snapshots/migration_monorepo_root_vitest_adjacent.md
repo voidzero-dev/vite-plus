@@ -27,7 +27,7 @@ vitest pinned at the root even though vite-plus is injected first
   "name": "migration-monorepo-root-vitest-adjacent",
   "scripts": {
     "test": "vp test",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vitest-browser-svelte": "^2.1.0",

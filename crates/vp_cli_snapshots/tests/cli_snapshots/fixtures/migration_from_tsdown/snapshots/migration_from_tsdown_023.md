@@ -73,7 +73,7 @@ export default defineConfig({
     "build": "vp pack --copy public",
     "build:dts": "vp pack --dts",
     "build:watch": "vp pack --watch",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```
@@ -134,7 +134,7 @@ export default defineConfig({
     "build": "vp pack --copy public",
     "build:dts": "vp pack --dts",
     "build:watch": "vp pack --watch",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

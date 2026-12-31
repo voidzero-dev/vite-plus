@@ -21,7 +21,7 @@ VITE+ - The Unified Toolchain for the Web
   "name": "migration-oxlint-js-plugin-imports",
   "scripts": {
     "lint": "vp lint .",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "oxlint": "^1.0.0",

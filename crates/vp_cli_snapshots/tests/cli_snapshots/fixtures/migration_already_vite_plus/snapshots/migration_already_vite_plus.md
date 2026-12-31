@@ -53,7 +53,7 @@ prepare script should be configured for vp config
     }
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

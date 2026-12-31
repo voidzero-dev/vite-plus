@@ -32,7 +32,7 @@ VITE+ - The Unified Toolchain for the Web
   "name": "migration-existing-vite-hooks",
   "packageManager": "pnpm@12.11.2",
   "scripts": {
-    "prepare": "vp config && echo vp config --no-hooks"
+    "prepare": "(vp config || echo skipped) && echo vp config --no-hooks"
   },
   "devDependencies": {
     "vite-plus": "catalog:"
@@ -71,7 +71,7 @@ This project is already using Vite+! Happy coding!
   "name": "migration-existing-vite-hooks",
   "packageManager": "pnpm@12.11.2",
   "scripts": {
-    "prepare": "vp config && echo vp config --no-hooks"
+    "prepare": "(vp config || echo skipped) && echo vp config --no-hooks"
   },
   "devDependencies": {
     "vite-plus": "catalog:"

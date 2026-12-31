@@ -40,7 +40,7 @@ VITE+ - The Unified Toolchain for the Web
     "vite": "npm:@voidzero-dev/vite-plus-core@<version>"
   },
   "scripts": {
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   }
 }
 ```

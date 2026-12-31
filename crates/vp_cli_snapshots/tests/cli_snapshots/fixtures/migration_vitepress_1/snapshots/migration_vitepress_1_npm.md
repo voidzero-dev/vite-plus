@@ -21,7 +21,7 @@ VitePress 1 keeps Vite 5
   "name": "migration-vitepress-1",
   "scripts": {
     "docs:build": "vitepress build docs",
-    "prepare": "vp config"
+    "prepare": "(vp config || echo skipped)"
   },
   "devDependencies": {
     "vite": "npm:@voidzero-dev/vite-plus-core@<version>",
