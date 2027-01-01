@@ -1,0 +1,26 @@
+# The fake create-vite asks for a framework when its input is a terminal. A real create-vite
+# has no milestones, so the runner cannot wait for its prompts.
+[[case]]
+name = "create_application_framework"
+vp = "local"
+comment = "In a terminal, `vite:application` shows the prompts of create-vite unless the command names a template."
+steps = [
+  { argv = ["vp", "create", "vite:application", "--directory", "selected", "--package-manager", "pnpm", "--no-git", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false, interactions = [
+    { "expect-milestone" = "input:framework:ready" },
+    { "write-line" = "vue-ts" },
+  ] },
+  { argv = ["node", "print-framework.cjs", "selected/package.json"], comment = "the project uses the selected framework" },
+  { argv = ["vp", "create", "vite:application", "--directory", "named", "--package-manager", "pnpm", "--no-git", "--no-hooks", "--no-agent", "--no-editor", "--", "--template", "react-ts"], snapshot = false },
+  { argv = ["node", "print-framework.cjs", "named/package.json"], comment = "`--template` needs no prompt" },
+  { argv = ["vp", "create", "vite:application", "--directory", "canceled", "--package-manager", "pnpm", "--no-git", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false, interactions = [
+    { "expect-milestone" = "input:framework:ready" },
+    { "write-line" = "cancel" },
+  ] },
+  { argv = ["vpt", "stat-file", "canceled", "--assert", "missing"], comment = "a cancel creates no project" },
+  ["vpt", "write-file", "existing/LICENSE", "MIT"],
+  { argv = ["vp", "create", "vite:application", "--directory", "existing", "--keep-existing", "--package-manager", "pnpm", "--no-git", "--no-hooks", "--no-agent", "--no-editor"], snapshot = false, interactions = [
+    { "expect-milestone" = "input:framework:ready" },
+    { "write-line" = "cancel" },
+  ] },
+  { argv = ["vpt", "list-dir", "existing"], comment = "a cancel keeps the existing files only" },
+]
