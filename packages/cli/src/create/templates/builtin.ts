@@ -1,4 +1,5 @@
 import assert from 'node:assert';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import type { WorkspaceInfo } from '../../types/index.ts';
@@ -67,6 +68,10 @@ export async function executeBuiltinTemplate(
     return { exitCode: result.exitCode };
   }
   const fullPath = path.join(workspaceInfo.rootDir, templateInfo.targetDir);
+  // create-vite also exits with 0 when the user cancels a prompt.
+  if (!fs.existsSync(path.join(fullPath, 'package.json'))) {
+    return { exitCode: 0 };
+  }
   // set package name in the project directory
   setPackageName(fullPath, templateInfo.packageName);
   ensureGitignoreFolder(fullPath, 'coverage');

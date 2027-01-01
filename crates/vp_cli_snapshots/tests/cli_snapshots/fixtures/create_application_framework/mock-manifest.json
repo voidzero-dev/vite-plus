@@ -1,0 +1,21 @@
+{
+  "create-vite": {
+    "name": "create-vite",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "create-vite",
+        "version": "1.0.0",
+        "bin": {
+          "create-vite": "create-vite.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/create-vite/-/create-vite-1.0.0.tgz",
+          "integrity": "sha512-wQPfPsomId4Mn74xfFSczYTuDQloLvGyWb+O017NbMPv4U27kmzAt2LlEBTcTrCqZw7T1VqsUnfbwS+0l7OaVQ=="
+        }
+      }
+    }
+  }
+}

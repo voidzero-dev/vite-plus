@@ -920,8 +920,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     );
     // executeMonorepoTemplate records the scope on the workspace that it gets.
     workspaceInfo.monorepoScope = scaffoldWorkspace.monorepoScope;
+    // The template failed, or the user canceled it.
+    if (!result.projectDir) {
+      return { result };
+    }
     // The copy appends the rules that an existing `.gitignore` does not have.
-    if (result.exitCode === 0 && addDefaultIgnoreRules) {
+    if (addDefaultIgnoreRules) {
       ensureDefaultGitignoreEntries(staging.projectPath);
     }
     // The project is copied into the target, so the target is the project directory.
@@ -1266,9 +1270,14 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   } else if (templateInfo.type === TemplateType.builtin) {
     const keepExisting = await checkScaffoldDir(targetDir);
     updateCreateProgress('Generating project');
+    // create-vite asks for a framework unless the command names a template.
+    const selectsFramework =
+      templateInfo.command === BuiltinTemplate.application &&
+      options.interactive &&
+      !getTemplateOption(selectedTemplateArgs);
     // The generator prompts for a description before writing files.
-    const isGenerator = templateInfo.command === BuiltinTemplate.generator;
-    if (isGenerator) {
+    const hasPrompts = selectsFramework || templateInfo.command === BuiltinTemplate.generator;
+    if (hasPrompts) {
       pauseCreateProgress();
     }
     ({ result, staging } = await scaffoldTarget(targetDir, keepExisting, (workspace, dir) =>
@@ -1279,10 +1288,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
           packageName,
           targetDir: dir,
         },
-        { silent: compactOutput },
+        { silent: compactOutput && !selectsFramework },
       ),
     ));
-    if (isGenerator) {
+    if (hasPrompts) {
       resumeCreateProgress();
     }
   } else {
