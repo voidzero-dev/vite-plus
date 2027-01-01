@@ -920,7 +920,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     );
     // executeMonorepoTemplate records the scope on the workspace that it gets.
     workspaceInfo.monorepoScope = scaffoldWorkspace.monorepoScope;
-    // The template failed, or the user canceled it.
     if (!result.projectDir) {
       return { result };
     }
