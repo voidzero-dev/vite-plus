@@ -188,14 +188,14 @@ dialoguer = { version = "0.12.1", default-features = false }
 dunce = "1.0.5"
 event-listener = "5.4.2"
 fast-glob = "1.1.0"
-flate2 = { version = "1.1.10", features = ["zlib-rs"] }
+flate2 = { version = "1.2.0", features = ["zlib-rs"] }
 form_urlencoded = "1.2.2"
 fspy = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-e551e4071492ff8558eed5aa3e86c9b61c64a0dc" }
 futures = "0.3.32"
 futures-util = "0.3.34"
 glob = "0.3.3"
-globstar = "0.2.0"
-globstar-walk = "0.2.0"
+globstar = "0.3.0"
+globstar-walk = "0.3.0"
 heck = "0.5.0"
 hex = "0.4.3"
 html5gum = "0.9.2"
@@ -219,7 +219,7 @@ jiff = { version = "1.1.1", default-features = false, features = [
 js-semver = "1.0.2"
 json-escape-simd = "3.1.1"
 json-strip-comments = "3"
-jsonschema = { version = "0.67.0", default-features = false }
+jsonschema = { version = "0.68.0", default-features = false }
 junction = "2.1.0"
 libc = "0.2.191"
 libtest-mimic = "0.8.2"
@@ -307,7 +307,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 ts-rs = "12.0"
 typedmap = "0.6.0"
 url = "2.5.9"
-uuid = "1.27.0"
+uuid = "1.30.0"
 vfs = "0.13.0"
 vp_app_target = { path = "crates/vp_app_target" }
 vp_command = { path = "crates/vp_command" }
@@ -343,7 +343,7 @@ xxhash-rust = "0.8.16"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # oxc crates with the same version
-oxc = { version = "0.164.0", features = [
+oxc = { version = "0.165.1", features = [
   "ast_visit",
   "transformer",
   "minifier",
@@ -355,19 +355,19 @@ oxc = { version = "0.164.0", features = [
   "regular_expression",
   "cfg",
 ] }
-oxc_allocator = { version = "0.164.0", features = ["pool"] }
-oxc_ast = "0.164.0"
-oxc_ecmascript = "0.164.0"
+oxc_allocator = { version = "0.165.1", features = ["pool"] }
+oxc_ast = "0.165.1"
+oxc_ecmascript = "0.165.1"
 # Only `vp_static_config` uses the parser directly. It reads plain config values, so the
 # global `vp` skips the regular expression parser. The `oxc` crate enables it for the binding.
-oxc_parser = { version = "0.164.0", default-features = false }
-oxc_span = "0.164.0"
-oxc_napi = "0.164.0"
-oxc_str = "0.164.0"
-oxc_minify_napi = "0.164.0"
-oxc_parser_napi = "0.164.0"
-oxc_transform_napi = "0.164.0"
-oxc_traverse = "0.164.0"
+oxc_parser = { version = "0.165.1", default-features = false }
+oxc_span = "0.165.1"
+oxc_napi = "0.165.1"
+oxc_str = "0.165.1"
+oxc_minify_napi = "0.165.1"
+oxc_parser_napi = "0.165.1"
+oxc_transform_napi = "0.165.1"
+oxc_traverse = "0.165.1"
 
 # oxc crates in their own repos
 oxc_index = { version = "5", features = ["rayon", "serde"] }
