@@ -181,7 +181,7 @@ only the versioned workspace package is added, with a spec Yarn Classic links
     "shared": "*"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
+    "@types/node": "^26.6.12",
     "typescript": "^7.0.2",
     "vite-plus": "<version>"
   }
