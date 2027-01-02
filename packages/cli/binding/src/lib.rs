@@ -52,7 +52,8 @@ use crate::cli::{
 #[napi_derive::module_init]
 #[allow(clippy::disallowed_macros)]
 pub fn init() {
-    vp_shared::ensure_blocking_stdio();
+    // This runs in every process that imports `vite-plus`, so leave its stdin alone.
+    vp_shared::ensure_blocking_output();
     vp_shared::ensure_windows_pathext();
     vp_shared::set_user_agent_version(env!("CARGO_PKG_VERSION"));
     crate::cli::init_tracing();

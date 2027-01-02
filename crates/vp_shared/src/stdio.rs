@@ -5,17 +5,28 @@
 /// that flag through the shared open file description. Clear `O_NONBLOCK`
 /// once at process entry so unowned writers do not panic or truncate output
 /// when a consumer applies backpressure.
+///
+/// Only call this in a process that Vite+ owns. Node.js can freeze when it reads
+/// a blocking stdin; see [`ensure_blocking_output`].
 #[cfg(unix)]
 pub fn ensure_blocking_stdio() {
     use std::{io, os::fd::AsFd};
 
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let stderr = io::stderr();
+    ensure_blocking_fd(io::stdin().as_fd());
+    ensure_blocking_output();
+}
 
-    for fd in [stdin.as_fd(), stdout.as_fd(), stderr.as_fd()] {
-        ensure_blocking_fd(fd);
-    }
+/// Ensure stdout and stderr block, and leave stdin as it is.
+///
+/// For a process that only loads Vite+, for example through a `vite.config.ts`.
+/// That process can be reading its stdin through Node.js, which expects `EAGAIN`
+/// when a pipe is empty. With a blocking stdin, the read stops its main thread.
+#[cfg(unix)]
+pub fn ensure_blocking_output() {
+    use std::{io, os::fd::AsFd};
+
+    ensure_blocking_fd(io::stdout().as_fd());
+    ensure_blocking_fd(io::stderr().as_fd());
 }
 
 #[cfg(unix)]
@@ -40,6 +51,9 @@ fn ensure_blocking_fd(fd: std::os::fd::BorrowedFd<'_>) {
 
 #[cfg(not(unix))]
 pub fn ensure_blocking_stdio() {}
+
+#[cfg(not(unix))]
+pub fn ensure_blocking_output() {}
 
 #[cfg(all(test, unix))]
 mod tests {
