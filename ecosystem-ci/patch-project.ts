@@ -275,6 +275,13 @@ const migrateEnv: NodeJS.ProcessEnv = {
 if (forceFreshMigration) {
   migrateEnv.VP_FORCE_MIGRATE = '1';
 }
+if (project === 'npmx.dev') {
+  // JSR moves its npm tarballs to new URLs as it rebuilds them, so pnpm rejects
+  // old URLs in the pinned lockfile, although JSR still serves those files. The
+  // migration refreshes these entries, so later installs check the lockfile.
+  // https://github.com/jsr-io/jsr/pull/1508
+  migrateEnv.PNPM_CONFIG_TRUST_LOCKFILE = 'true';
+}
 
 execSync(`${cli} migrate --no-agent --no-interactive`, {
   cwd: repoRoot,
