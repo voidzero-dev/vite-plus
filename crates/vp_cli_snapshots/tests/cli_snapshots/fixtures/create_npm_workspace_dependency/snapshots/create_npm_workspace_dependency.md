@@ -176,7 +176,7 @@ the workspace dependency uses `*`, which npm links to the local package
     "shared": "*"
   },
   "devDependencies": {
-    "@types/node": "^26.6.12",
+    "@types/node": "^26.6.5",
     "typescript": "^7.0.2",
     "vite-plus": "<version>"
   }
