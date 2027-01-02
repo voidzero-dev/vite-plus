@@ -17,7 +17,7 @@ import { errorCode } from './src/utils/error.ts';
 
 export const INSTALL_LOCKFILE = 'vp-install-lock.yaml';
 // Keep in sync with PINNED_PNPM_VERSION in crates/vp_pm_cli/src/package_manager/bootstrap.rs.
-export const INSTALL_PNPM_VERSION = '10.34.10';
+export const INSTALL_PNPM_VERSION = '10.34.11';
 export const PREVIEW_REGISTRY = 'https://registry-bridge.viteplus.dev';
 const exec = promisify(execFile);
 

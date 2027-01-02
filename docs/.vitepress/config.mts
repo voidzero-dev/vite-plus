@@ -267,7 +267,7 @@ export default extendConfig(
         ],
       },
       themeConfig: {
-        variant: 'viteplus' as VoidZeroThemeConfig['variant'],
+        variant: 'viteplus',
         nav: [
           {
             text: 'Guide',
@@ -350,7 +350,7 @@ export default extendConfig(
             { icon: 'bluesky', link: 'https://bsky.app/profile/voidzero.dev' },
           ],
         },
-      },
+      } satisfies VoidZeroThemeConfig,
       transformHead({ page, pageData: { frontmatter } }): Array<HeadConfig> {
         const url = 'https://viteplus.dev/' + page.replace(/\.md$/, '').replace(/index$/, '');
         const title = typeof frontmatter.title === 'string' ? frontmatter.title : 'Vite+';

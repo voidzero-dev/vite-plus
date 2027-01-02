@@ -1050,7 +1050,7 @@ main() {
   "name": "vp-global",
   "version": "$VP_VERSION",
   "private": true,
-  "packageManager": "pnpm@10.34.10",
+  "packageManager": "pnpm@10.34.11",
   "dependencies": {
     "vite-plus": "$vite_plus_spec"
   }
