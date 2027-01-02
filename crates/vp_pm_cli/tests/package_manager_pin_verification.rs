@@ -36,7 +36,7 @@ use vp_pm_cli::{
 use vp_shared::{EnvConfig, env_vars};
 use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 
-const PINNED_PNPM_VERSION: &str = "10.34.10";
+const PINNED_PNPM_VERSION: &str = "10.34.11";
 /// Content marker for bytes that do not match the pin, so a test can tell which
 /// pnpm an install holds.
 const MARKER: &str = "MISMATCHED_PNPM_CONTENT";

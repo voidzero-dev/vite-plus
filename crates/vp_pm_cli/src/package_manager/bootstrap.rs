@@ -14,7 +14,7 @@ use crate::{
 
 /// The pnpm version pinned in the wrapper package.json for global installs.
 /// This ensures consistent install behavior regardless of the user's global pnpm version.
-pub const PINNED_PNPM_VERSION: &str = "10.34.10";
+pub const PINNED_PNPM_VERSION: &str = "10.34.11";
 
 /// Integrity of the pinned pnpm npm tarball, in the `packageManager` hash
 /// format (`sha512.<hex>`). Setup verifies the downloaded pnpm against this
@@ -23,7 +23,7 @@ pub const PINNED_PNPM_VERSION: &str = "10.34.10";
 /// Setup checks the official tarball digest independently of the registry
 /// selected by the user. Mirrors that serve identical bytes work with the
 /// same pin. Update this value together with `PINNED_PNPM_VERSION`.
-pub const PINNED_PNPM_INTEGRITY: &str = "sha512.d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a";
+pub const PINNED_PNPM_INTEGRITY: &str = "sha512.bc4e8c2463d446173e639aec3a8182c91c420c54f168438c6b5f1547067a60a62ce7e120965f3c4d2c0d642864b6c883a73eb2cfb3bd6fe69abe2da83606866c";
 
 #[derive(Deserialize)]
 struct Metadata {
