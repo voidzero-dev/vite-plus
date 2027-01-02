@@ -1146,7 +1146,7 @@ async fn managed_update(
     }
 
     if to_update.is_empty() {
-        if !kept_any {
+        if !kept_any && !incomplete {
             vp_shared::output::raw("All global packages are up to date.");
         }
         return Ok(if incomplete { exit_status(1) } else { ExitStatus::default() });

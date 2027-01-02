@@ -60,7 +60,6 @@ should warn and skip when the recorded version spec no longer resolves
 **Exit code:** 1
 
 ```
-All global packages are up to date.
 warn: npm view failed for testnpm2@no-such-tag: npm error code E404; skipping
 ```
 
@@ -167,7 +166,6 @@ should not persist an explicit spec that fails to resolve
 **Exit code:** 1
 
 ```
-All global packages are up to date.
 warn: npm view failed for testnpm2@no-such-tag: npm error code E404; skipping
 ```
 
