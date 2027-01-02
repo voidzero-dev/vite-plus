@@ -171,8 +171,9 @@ const REFERENCE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.bat',
 ]);
 // Lockfiles name packages without using them.
-const LOCKFILES = new Set([
+export const LOCKFILES = new Set([
   'bun.lock',
+  'bun.lockb',
   'npm-shrinkwrap.json',
   'package-lock.json',
   'pnpm-lock.yaml',

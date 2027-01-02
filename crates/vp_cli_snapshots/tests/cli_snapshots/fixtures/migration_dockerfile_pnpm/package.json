@@ -1,0 +1,11 @@
+{
+  "name": "migration-dockerfile-pnpm",
+  "private": true,
+  "scripts": {
+    "build": "vite build"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0"
+  },
+  "packageManager": "pnpm@12.11.2"
+}
