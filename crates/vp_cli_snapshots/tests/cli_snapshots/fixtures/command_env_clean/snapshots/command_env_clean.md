@@ -21,9 +21,9 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Removed 0 Node.js runtimes
 ```
 
-## `vp env clean pm`
+## `VP_PM_REGISTRY=http://127.0.0.1:9 vp env clean pm`
 
-Clean all package-manager families
+Clean all package-manager families. Without an install, no version lookup is necessary.
 
 ```
 VITE+ - The Unified Toolchain for the Web

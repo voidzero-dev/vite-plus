@@ -48,6 +48,11 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
     if scope.includes_package_managers() {
         let mut removed = 0;
         for kind in package_manager::selected(scope) {
+            // Without an install to remove, do not look up the versions to keep.
+            let family = package_manager_dir.join(kind.to_string());
+            if merged_package_manager_versions(family.as_path()).is_empty() {
+                continue;
+            }
             let protected = match protected_package_manager(&cwd, kind).await {
                 Ok(protected) => protected,
                 Err(error) => {
